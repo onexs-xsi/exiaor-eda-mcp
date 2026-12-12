@@ -1,0 +1,128 @@
+{
+  "name": "otool-eda-link",
+  "uuid": "c6c84daaf76a43428bd91fe1f30462ab",
+  "displayName": "EXIAOR EDA Link",
+  "description": "连接 EXIAOR 工作台，让 AI 参与工程设计、检查与协作。",
+  "images": {
+    "logo": "./images/logo.png"
+  },
+  "version": "0.3.13",
+  "publisher": "EXIAOR",
+  "engines": {
+    "eda": ">=4.1.126"
+  },
+  "license": "AGPL-3.0-only",
+  "categories": "Other",
+  "activationEvents": {
+    "onStartupFinished": true
+  },
+  "entry": "./dist/index",
+  "headerMenus": {
+    "home": [
+      {
+        "id": "otool",
+        "title": "EXIAOR",
+        "menuItems": [
+          {
+            "id": "otool-setup",
+            "title": "连接设置",
+            "registerFn": "configure"
+          },
+          {
+            "id": "otool-status",
+            "title": "连接状态",
+            "registerFn": "status"
+          },
+          {
+            "id": "otool-self-check",
+            "title": "只读自检",
+            "registerFn": "selfCheck"
+          },
+          {
+            "id": "otool-stop",
+            "title": "停止连接／准备卸载",
+            "registerFn": "prepareUninstall"
+          },
+          {
+            "id": "otool-resume",
+            "title": "恢复连接",
+            "registerFn": "resumeConnection"
+          }
+        ]
+      }
+    ],
+    "sch": [
+      {
+        "id": "otool",
+        "title": "EXIAOR",
+        "menuItems": [
+          {
+            "id": "otool-setup",
+            "title": "连接设置",
+            "registerFn": "configure"
+          },
+          {
+            "id": "otool-status",
+            "title": "连接状态",
+            "registerFn": "status"
+          },
+          {
+            "id": "otool-self-check",
+            "title": "只读自检",
+            "registerFn": "selfCheck"
+          },
+          {
+            "id": "otool-stop",
+            "title": "停止连接／准备卸载",
+            "registerFn": "prepareUninstall"
+          },
+          {
+            "id": "otool-resume",
+            "title": "恢复连接",
+            "registerFn": "resumeConnection"
+          }
+        ]
+      }
+    ],
+    "pcb": [
+      {
+        "id": "otool",
+        "title": "EXIAOR",
+        "menuItems": [
+          {
+            "id": "otool-setup",
+            "title": "连接设置",
+            "registerFn": "configure"
+          },
+          {
+            "id": "otool-status",
+            "title": "连接状态",
+            "registerFn": "status"
+          },
+          {
+            "id": "otool-self-check",
+            "title": "只读自检",
+            "registerFn": "selfCheck"
+          },
+          {
+            "id": "otool-stop",
+            "title": "停止连接／准备卸载",
+            "registerFn": "prepareUninstall"
+          },
+          {
+            "id": "otool-resume",
+            "title": "恢复连接",
+            "registerFn": "resumeConnection"
+          }
+        ]
+      }
+    ]
+  },
+  "dependentExtensions": {},
+  "keywords": [
+    "EXIAOR",
+    "Codex",
+    "Python",
+    "EDA"
+  ]
+}

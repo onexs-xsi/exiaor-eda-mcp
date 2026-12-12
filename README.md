@@ -1,0 +1,258 @@
+<h1 align="center">EXIAOR EDA MCP</h1>
+
+<p align="center">
+  <strong>打通 AI 与 EDA 的全流程硬件开发平台</strong><br>
+  by <a href="https://github.com/onexs-xsi">onexs</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/onexs-xsi/exiaor-eda-mcp/releases/latest"><img alt="最新正式版" src="https://img.shields.io/github/v/release/onexs-xsi/exiaor-eda-mcp?label=Release&amp;color=087f73"></a>
+  <a href="#系统架构"><img alt="MCP · stdio" src="https://img.shields.io/badge/MCP-stdio-3579b9"></a>
+  <a href="LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/License-AGPL--3.0--only-596579"></a>
+</p>
+
+<p align="center">
+  <a href="#让-ai-安装"><strong>让 AI 安装</strong></a> ·
+  <a href="https://github.com/onexs-xsi/exiaor-eda-mcp/releases/latest">下载最新版</a> ·
+  <a href="https://exiaor.onexs.xyz/">产品主页</a> ·
+  <a href="https://exiaor.onexs.xyz/#start">图文安装</a> ·
+  <a href="https://exiaor.onexs.xyz/wiki/">使用 Wiki</a>
+</p>
+
+**EXIAOR EDA MCP** 是一个开源的 AI 辅助硬件开发平台。通过模型上下文协议（MCP），AI 助手可以读取本机 EDA 工程，协助你筛选器件、检查原理图、规划 PCB 布局和核对交付文件。
+
+工作台显示当前图纸、任务进度和操作结果。替换器件时，工具会从编辑器读回实际连接，逐项比对替换计划。
+
+## 让 AI 安装
+
+1. 点击下方代码块右上角的复制按钮。默认接入 **ChatGPT / Codex**，安装到当前用户的下载文件夹并创建桌面快捷方式。可在[官网更改平台和安装选项](https://exiaor.onexs.xyz/#ai-install)。
+2. 在可信的 AI 助手中开启**电脑操控**，确认它能操作安装 EDA 的这台电脑。
+3. 粘贴指令并发送，按提示完成登录和授权。若助手无法操控本机，请按[图文教程](https://exiaor.onexs.xyz/#start)手动安装。
+
+```text
+请使用电脑操控，在这台电脑上安装 EXIAOR EDA MCP，接入 ChatGPT / Codex，并验证与嘉立创 EDA 的连接。
+
+1. 检查环境
+确认能操作本机桌面，系统为 Windows x64，已安装嘉立创 EDA 专业版，目标客户端支持本机 stdio MCP。缺少条件时暂停，告诉我如何处理。检查现有安装，跳过已完成的步骤。
+
+2. 下载安装包
+首次安装请直接使用当前用户的下载文件夹（%USERPROFILE%\Downloads，通常为 C:\Users\{用户名}\Downloads），无需询问位置。
+打开 https://github.com/onexs-xsi/exiaor-eda-mcp/releases/latest
+在 Assets 下载以 windows-x64.zip 结尾的文件和 exiaor-release.json。在选定目录下新建 EXIAOR EDA MCP 子文件夹，按发布版本号分目录保存。按清单核对 SHA-256，校验通过后完整解压，保留整个 OToolEDA 文件夹和同级的 exiaor-release.json，不覆盖已有安装。
+
+3. 启动工作台
+请在当前用户的桌面创建「EXIAOR EDA 工作台」快捷方式，指向实际安装的 OToolEDA\OTool-EDA.exe，起始位置为所在文件夹。已有相同快捷方式就复用，不要重复创建或覆盖无关文件。随后直接启动工作台。首次启动时由我阅读并决定是否授权。确认「本机服务已连接」后继续。
+
+4. 导入扩展
+打开 EDA「扩展管理器」，点左下角「导入」，选择随包的 .eext。在「已安装」中启用 EXIAOR EDA Link，打开「配置」，经我确认后勾选「允许外部交互」和「显示在顶部菜单」。
+
+5. 本机配对
+沿用已打开的工程和图纸，目标不明确时请我选择。在工作台「连接设置」点「开启配对并复制」，再到 EDA 顶部「EXIAOR → 连接设置」点「粘贴并连接」。确认工作台显示 EDA 已连接。
+
+6. 配置 MCP
+在工作台「MCP 配置」中选择「ChatGPT / Codex (TOML)」，核对当前用户的 Codex 配置位置。
+点击「复制当前片段」获取本机实际参数。先备份原配置，只添加或更新 otool_eda，保留其他设置。如有冲突先问我。
+
+7. 验证连接
+重载 MCP，只读调用 eda_sessions，确认目标实例在线。报告安装位置、配置位置和验证结果。如需重启或手动操作，说明停在哪一步，未经验证不要声称成功。
+
+登录和授权由我完成。不要修改、保存或关闭工程，不要在对话中发送密码、密钥或配对码。
+```
+
+[手动安装](#安装与连接) · [图文教程](https://exiaor.onexs.xyz/#start)
+
+[![工作台概览，展示示例工程的原理图、PCB、当前图页和协作任务](assets/readme/overview.png)](https://exiaor.onexs.xyz/#demo)
+
+## 核心功能
+
+| 设计环节 | 可以完成的任务 |
+| --- | --- |
+| 工程管理 | 识别多个编辑器实例，按工程、板和原理图查看图页，区分同名图纸。 |
+| 器件选型 | 搜索候选器件，对比参数、封装和数据手册中的规格。 |
+| 原理图 | 核对引脚与网络，按设计约束定位问题，制定器件替换计划并读回连接。 |
+| PCB | 读取焊盘与网络，规划器件布局、指定网络走线和铺铜，调用原生设计规则检查。 |
+| 物料与交付 | 核对 BOM 中的料号、数量及型号冲突，检查已保存的工程并导出 HTML 和 JSON 报告。 |
+
+**🧪 绘板实验**　基于 PCB 快照比较布局和布线方案，结果需人工复核。实验入口默认关闭，详见[自部署说明](experiments/board_lab/README.md)。
+
+<a id="安装与连接"></a>
+
+## 手动安装
+
+当前发布包适用于 **Windows x64**。连接编辑器需要嘉立创 EDA 专业版桌面客户端，接入 AI 需要支持本机 stdio MCP 的客户端。
+
+1. **启动工作台**　在[最新正式版](https://github.com/onexs-xsi/exiaor-eda-mcp/releases/latest)下载以 `windows-x64.zip` 结尾的压缩包，完整解压后运行 `OToolEDA/OTool-EDA.exe`。
+2. **确认授权**　首次启动请阅读[设备识别与使用统计](#统计范围与限制)。确认授权后才会启动服务，拒绝或关闭授权窗口将退出程序。
+3. **导入插件**　在 EDA 的「扩展管理器」左下角点击「导入」，选择解压目录中的 `.eext`。在「已安装」中选中 **EXIAOR EDA Link**，确认状态为「已启用」。
+4. **配置并配对**　打开插件的「配置」页，核对来源后勾选「允许外部交互」和「显示在顶部菜单」，建议同时勾选「自动更新」。打开工程和一张图纸，在工作台「连接设置」点击「开启配对并复制」，再到 EDA 顶部「EXIAOR → 连接设置」点击「粘贴并连接」。
+5. **接入 AI**　在「MCP 配置」选择客户端，点击「复制给 AI」，核对本机路径和端口后，发给已开启电脑操控的可信 AI 助手。也可用「复制当前片段」手动合并配置。保存后重载 MCP。
+
+<details>
+<summary>查看「复制给 AI」的位置和手动配置示例</summary>
+
+![MCP 配置页，右侧显示配置预览和「复制给 AI」按钮，图中为示例路径](assets/readme/guide-mcp.png)
+
+工作台只复制文本。请备份原配置，保留其他服务，使用本机生成的实际路径。以下是 TOML 配置示例。
+
+```toml
+[mcp_servers.otool_eda]
+command = 'C:\path\to\OToolEDA\OTool-EDA-CLI.exe'
+args = ["serve"]
+```
+
+</details>
+
+<a id="live-check"></a>
+
+**第一次读图**　向助手发送这段话，再对照编辑器核对工程名、图纸类型和活动页。
+
+> 请只读调用 `eda_sessions`。如果有多个实例，等我选定目标后再调用 `eda_documents`。按工程列出图纸并标出当前活动页，不要切换、修改或保存图纸。
+
+## 系统架构
+
+```mermaid
+flowchart TD
+    AI["AI 客户端"] -->|stdio| MCP["MCP 服务"]
+    MCP --> Core["EXIAOR 本地工程工具集"]
+    UI["可视化工作台"] --> Core
+    CLI["EXIAOR 命令行"] --> Core
+    Core -->|编辑与读回| Link["本机后台 + EDA Link 插件"]
+    Core -->|会话与格式校验| Official["嘉立创 EDA 官方 CLI"]
+    Core -->|只读检查| Files[".eprj3 目录工程"]
+```
+
+查询已打开的图纸可直接使用官方 CLI，无需配对插件。检查本地工程无需启动编辑器或接入模型。修改工程前先确认目标和备份，操作后从编辑器读回结果。若执行中断，先查任务记录再决定是否重试。
+
+## 参赛项目
+
+**AI 辅助全流程硬件设计** · [嘉立创 EDA AI 驱动硬件开发工具生态热身赛](https://oshwhub.com/activities/ai-hardware-tool-ecosystem) · 工具生态赛道<br>
+`#嘉立创EDA AI生态热身赛`
+
+项目目标是让 AI 参与从方案设计、器件选型、原理图和 PCB 设计到生产交付的各个环节。以下案例覆盖规则检查、器件替换、实机读图和交付验证。
+
+<a id="cases"></a>
+
+### 目标验收表
+
+| 案例 | 输入与操作 | 预期结果 |
+| --- | --- | --- |
+| [A · 供电检查](tests/test_design_review.py) | U1 允许 3.0–3.6 V，将供电从 3.3 V 改为 5 V | 标出引脚 1 并报告 `VOLTAGE_RANGE` |
+| [B · 缺失依据](tests/test_design_review.py) | 移除电压依据和 C1 容量 | 返回 `incomplete`，列出两项未知参数 |
+| [C · 器件替换](tests/test_schematic_replacement.py) | 用相同引脚锚点的器件替换 R1，重复提交 | 连接、身份和 BOM 属性保留，只执行一次 |
+| [D · 过期计划](tests/test_schematic_replacement.py) | 生成计划后修改原图 | 拒绝执行，不备份、不写入 |
+| [E · 复查差异](tests/test_review_followup.py) | 对比两份问题编号变化的报告 | 正确识别保留、修复、新增各一项 |
+| [F · 实机读图](#live-check) | 在已配对的编辑器中打开测试工程 | 工程、图纸和活动页与编辑器一致，全程只读 |
+| [G · 工程交付](#project-check) | 核对示例工程的位号和网络标签 | 已有位号通过，要求不存在的 TP3 时失败 |
+
+<details>
+<summary>A–E · 运行五个自动化案例</summary>
+
+在仓库根目录用独立 PowerShell 窗口执行。需要 Python 3.13 和 uv，首次安装依赖需要联网。A、B 使用合成快照，C、D 模拟编辑器，E 使用合成报告。无需 EDA、模型账号或本机授权信息。
+
+```powershell
+$env:OTOOL_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+$env:EXIAOR_UPDATE_CHECK = '0'
+$env:EXIAOR_TELEMETRY = '0'
+$env:QT_QPA_PLATFORM = 'offscreen'
+uv sync --frozen --all-groups
+
+# A、B
+uv run --frozen python -m pytest -q tests/test_design_review.py::test_wrong_design_detected_even_when_actual_matches_assembly_intent
+uv run --frozen python -m pytest -q tests/test_design_review.py::test_missing_parameters_and_unsupported_values_never_pass
+# C、D
+uv run --frozen python -m pytest -q tests/test_schematic_replacement.py::test_same_anchor_replacement_preserves_identity_without_save_all
+uv run --frozen python -m pytest -q tests/test_schematic_replacement.py::test_stale_page_rejects_replacement_without_native_write
+# E
+uv run --frozen python -m pytest -q tests/test_review_followup.py::test_compare_uses_stable_rule_target_not_sequential_finding_id
+```
+
+每条测试命令应显示 `1 passed`。异常案例通过表示工具识别出了预设问题。完成后关闭测试窗口。
+
+</details>
+
+<a id="project-check"></a>
+
+<details>
+<summary>G · 检查 .eprj3 示例工程与查询官方 CLI 会话</summary>
+
+按[源码运行](#从源码运行)准备环境并确认启动授权。在仓库根目录打开新的 PowerShell 窗口，用[示例生成器](examples/create_demo_project.py)创建测试工程。`demo` 和报告目录应尚不存在。
+
+```powershell
+uv run --frozen python examples/create_demo_project.py demo
+uv run --frozen exiaor-eda-mcp eprj3-check --source .\demo\demo.eprj3 --require-ref TP1 --require-ref TP2 --require-net DEMO_SIGNAL --report-dir .\check-01
+$LASTEXITCODE  # 0，查看 check-01/report.html 或 report.json
+
+uv run --frozen exiaor-eda-mcp eprj3-check --source .\demo --require-ref TP3
+$LASTEXITCODE  # 1，缺少 TP3
+
+# 可选，安装嘉立创 EDA 专业版后调用官方格式校验
+uv run --frozen exiaor-eda-mcp eprj3-check --source .\demo --min-pages 1 --validate --report-dir .\check-02
+$LASTEXITCODE  # 0
+```
+
+退出码 `2` 表示执行错误，`3` 表示检查不完整。保留[目录工程](https://github.com/easyeda/easyeda-eprj3-format)的索引及同级 `sch/` 目录。此项检查只读取 PCB 索引，网络标签存在也不能证明引脚连通。
+
+在工作台「工程与图纸 → 工程检查」可直接选择本地工程。查询编辑器时，在发布包的 `OToolEDA` 目录执行下列命令。请将 `12345` 换为[官方 CLI](https://github.com/easyeda/easyeda-client-cli) 返回的在线会话编号，与插件实例 ID 分开使用。
+
+```powershell
+.\OTool-EDA-CLI.exe jlc-sessions
+.\OTool-EDA-CLI.exe jlc-inspect --session 12345
+```
+
+MCP 对应工具为 `eprj3_check`、`jlceda_cli_sessions` 和 `jlceda_cli_inspect`。详见[图文示例](https://exiaor.onexs.xyz/wiki/#project-check)。
+
+</details>
+
+<details>
+<summary>项目沿革</summary>
+
+仓库创建于 2026 年 8 月 12 日。赛前已有内部原型及实机验证记录。v0.3.7 新增官方 CLI 接入与 `.eprj3` 目录工程检查，当前 Git 历史从 v0.3.9 合并快照开始。详见[历史版本](https://exiaor.onexs.xyz/wiki/#history)。
+
+</details>
+
+## 开发与构建
+
+### 从源码运行
+
+在 Windows x64 上准备 Python 3.13、uv、Node.js 和 npm。在仓库根目录执行以下命令。连接编辑器时按[快速开始](#快速开始)导入 `dist/<版本>/` 下的扩展。
+
+```powershell
+uv sync --frozen --all-groups
+npm ci --prefix extension
+npm run typecheck --prefix extension
+uv run --frozen exiaor-eda-mcp build-extension
+uv run --frozen exiaor-eda-mcp ui
+```
+
+### 测试与构建
+
+先按[贡献指南](CONTRIBUTING.md)隔离测试配置，再在独立终端准备运行时并测试。发布包生成在 `dist/<版本>/`，已有同版本目录时构建会停止。
+
+```powershell
+uv run --frozen python scripts/prepare_python_runtime.py
+uv run --frozen python -m pytest -q
+uv run --frozen python scripts/release.py build
+uv run --frozen python scripts/verify_windows_bundle.py
+```
+
+## 安全与隐私
+
+<a id="统计范围与限制"></a>
+
+**启动授权**　首次启动默认勾选，必须手动确认。授权后向 onexs.xyz 发送可关联同一系统的设备摘要、安装标识、系统类别、组件版本和使用、升级事件，保留 90 天。统计不含工程、账号、路径或日志。在「更新中心」撤回后，程序退出，后台、MCP 和插件连接停用。[统计字段与撤回方式](SECURITY.md#授权与统计)
+
+<a id="问题报告"></a>
+
+**问题反馈**　自动错误报告默认关闭，需另行授权。工作台会先提示可能原因和处理建议。从报错提示或「运行日志」发起反馈，默认附带本次报错日志，可取消。日志列出组件版本、操作条件、失败阶段和复现参考。可粘贴截图，遮挡敏感内容并确认预览后再发送。「发送管理」支持重试和清空队列。[报告范围与保存期限](SECURITY.md#独立问题报告)
+
+<a id="检查与升级"></a>
+
+**界面配色**　点击左侧「EDA 工作台」右边的月亮或太阳图标切换模式。重启或更新后沿用上次选择。
+
+**检查与升级**　保存工程并等待任务结束，点击「更新中心 → 一键更新」。工作台会核验正式版并切换后台，插件外壳和运行代码在空闲时自动跟随。也可单独「同步外壳」。若 EDA 不支持自动安装，请在扩展管理器导入随包的 `.eext`。升级后请核对客户端启动路径。[版本历史](https://exiaor.onexs.xyz/wiki/#history) · [安全说明](SECURITY.md)
+
+## 开源许可
+
+EXIAOR EDA MCP 采用 [GNU AGPLv3（AGPL-3.0-only）](LICENSE)。依赖和第三方材料保留各自的[原始许可](THIRD_PARTY.md)。
+
+Copyright (c) 2026 OTool contributors

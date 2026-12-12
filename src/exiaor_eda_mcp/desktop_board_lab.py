@@ -1,0 +1,771 @@
+"""Board Lab native page for selecting, reviewing and measuring PCB snapshots."""
+from dataclasses import dataclass
+from math import isfinite
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QFontMetrics
+from PySide6.QtWidgets import (
+    QComboBox, QHBoxLayout, QListWidget, QListWidgetItem, QSizePolicy,
+    QSplitter, QTabWidget, QVBoxLayout, QWidget,
+)
+
+from .desktop import button, card, document_parameters, label
+from .desktop_board_canvas import POUR_LAYERS
+from .desktop_board_library import BoardChoiceList, mirror_list_entry
+from .desktop_board_tools import WorkspaceCanvas as BoardCanvas
+from .desktop_board_studio import BoardStudio
+from .desktop_board_iterations import PREFIX as EXPERIMENT_OPERATION, RoutingPanel
+from .desktop_board_sandbox import BoardSandbox
+from .desktop_interaction import action_state
+
+_CATEGORIES = {
+    "outline": "板框与槽", "components": "器件", "pads": "焊盘", "tracks": "走线与圆弧", "vias": "过孔",
+    "copper": "铺铜与填充", "keepouts": "禁布区", "holes": "机械孔", "rules": "规则", "connectivity": "网络与飞线",
+}
+_REPORT_LIMIT = 200
+_HISTORY = 'board_lab.candidate_history'
+_LOCAL = {"board_lab.place", "board_lab.route", "board_lab.drc", "board_lab.score", "board_lab.compare",
+          "board_lab.pours", "board_lab.repour", "board_lab.apply_plan", "board_lab.geometry", _HISTORY}
+
+
+def _combo(name):
+    combo = QComboBox()
+    combo.setAccessibleName(name)
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(9)
+    combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    combo.currentIndexChanged.connect(lambda: combo.setToolTip(combo.currentText()))
+    return combo
+
+
+def _fill_combo(combo, empty, values):
+    current = combo.currentData()
+    if values == getattr(combo, "_values", None):
+        return
+    combo._values = values
+    blocked = combo.blockSignals(True)
+    combo.clear()
+    if not values:
+        combo.addItem(empty, None)
+    for text, item in values:
+        combo.addItem(text, item)
+    index = next((i for i, (_, item) in enumerate(values) if item == current), 0)
+    combo.setCurrentIndex(index)
+    combo.setToolTip(combo.currentText())
+    combo.blockSignals(blocked)
+
+
+@dataclass
+class _PendingMirror:
+    job_id: str | None = None
+    mirror_id: str | None = None
+    branch_id: str | None = None
+    notice: str | None = None
+
+
+class BoardLabPage(QWidget):
+    request = Signal(str, dict)
+    state_changed = Signal()
+
+    def __init__(self, show_design, show_report, submit_scope, parent=None):
+        super().__init__(parent)
+        self.setObjectName("boardLabPage")
+        self._submit_scope = submit_scope
+        self._connected = False
+        self._header = {}
+        self._rules_request = None
+        self._pending = None
+        self._local_pending = None
+        self._resume_view = None
+        self._auto_check = False
+        self._list_revision = 0
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.setInterval(400)
+        self._status_timer.timeout.connect(self._poll_job)
+        self._rule_timer = QTimer(self)
+        self._rule_timer.setSingleShot(True)
+        self._rule_timer.setInterval(180)
+        self._rule_timer.timeout.connect(self._request_rule)
+        self._state_timer = QTimer(self)
+        self._state_timer.setSingleShot(True)
+        self._state_timer.setInterval(130)
+        self._state_timer.timeout.connect(self.state_changed.emit)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+        self.feedback = label("打开 PCB 标签页后可采集新镜像。", "muted")
+        self.feedback.setMinimumHeight(26)
+        outer.addWidget(self.feedback)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(8)
+
+        source, pane = card("PCB 镜像")
+        source.setMinimumWidth(165)
+        pane.setContentsMargins(12, 10, 12, 10)
+        pane.addWidget(label("嘉立创已打开的 PCB", "tiny"))
+        self.target_list = BoardChoiceList("嘉立创已打开的 PCB")
+        self.target_list.setMinimumHeight(50)
+        self.target_list.setMaximumHeight(84)
+        pane.addWidget(self.target_list)
+        self.capture_button = button("从嘉立创采集", lambda: self._start(), True)
+        pane.addWidget(self.capture_button)
+        pane.addWidget(label("已保存镜像", "tiny"))
+        self.saved_list = BoardChoiceList("已保存的 PCB 镜像")
+        self.saved_list.setMinimumHeight(90)
+        self.saved_list.setMaximumHeight(176)
+        pane.addWidget(self.saved_list, 1)
+        mirror_actions = QHBoxLayout()
+        mirror_actions.setSpacing(6)
+        self.open_button = button("打开镜像", lambda: self._open_selected())
+        self.manage_button = button("管理…", lambda: self.studio.open_library())
+        self.manage_button.setAccessibleName("管理 PCB 镜像")
+        mirror_actions.addWidget(self.open_button, 1)
+        mirror_actions.addWidget(self.manage_button)
+        pane.addLayout(mirror_actions)
+        self.target_list.currentItemChanged.connect(self._actions)
+        self.saved_list.currentItemChanged.connect(self._actions)
+        self.saved_list.itemActivated.connect(lambda *_: self._open_selected())
+        pane.addWidget(label("可见图层", "cardTitle"))
+        self.layer_list = QListWidget()
+        self.layer_list.setAccessibleName("可见 PCB 图层")
+        self.layer_list.setMinimumHeight(74)
+        self.layer_list.itemChanged.connect(self._change_layers)
+        pane.addWidget(self.layer_list, 3)
+        self.design_button = button("架构看板", show_design)
+        self.report_button = button("布线调研", show_report)
+        pane.addWidget(self.design_button)
+        pane.addWidget(self.report_button)
+        splitter.addWidget(source)
+
+        center = QWidget()
+        center.setMinimumWidth(288)
+        geometry = QVBoxLayout(center)
+        geometry.setContentsMargins(0, 0, 0, 0)
+        geometry.setSpacing(6)
+        bar = QHBoxLayout()
+        bar.setSpacing(5)
+        self.canvas = BoardCanvas()
+        self.fit_button = button("适合窗口", self.canvas.fit_board)
+        self.in_button = button("放大", lambda: self.canvas.zoom_step(1.2))
+        self.out_button = button("缩小", lambda: self.canvas.zoom_step(1 / 1.2))
+        self.measure_button = button("测距", lambda: None)
+        self.measure_button.setCheckable(True)
+        self.measure_button.toggled.connect(self.canvas.set_measuring)
+        for item in (self.fit_button, self.in_button, self.out_button, self.measure_button):
+            bar.addWidget(item)
+        bar.addStretch()
+        geometry.addLayout(bar)
+        geometry.addWidget(self.canvas, 1)
+        self.measurement = label("毫米坐标 · 只读", "muted")
+        self.measurement.setMinimumHeight(22)
+        geometry.addWidget(self.measurement)
+        self.canvas.ready.connect(self._canvas_ready)
+        self.canvas.view_changed.connect(self._state_timer.start)
+        self.canvas.measurement_changed.connect(lambda value: self.measurement.setText(
+            value or ("毫米坐标 · 本地候选" if self._header.get("branch_id") else "毫米坐标 · 源镜像")))
+        self.canvas.picked.connect(self._show_feature)
+        splitter.addWidget(center)
+
+        info, inspector = card("镜像检查")
+        info.setMinimumWidth(320)
+        info.setMaximumWidth(460)
+        inspector.setContentsMargins(12, 10, 12, 10)
+        self.board_title = label("尚未打开镜像", "connectedTitle")
+        self.board_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        inspector.addWidget(self.board_title)
+        self.board_size = label("尺寸与源指纹", "tiny", True)
+        self.board_size.setMinimumHeight(36)
+        inspector.addWidget(self.board_size)
+        inspector.addWidget(label("按网络高亮", "tiny"))
+        self.network_combo = _combo("要高亮的网络")
+        self.network_combo.currentIndexChanged.connect(self._change_net)
+        inspector.addWidget(self.network_combo)
+        tabs = QTabWidget()
+        tabs.setAccessibleName("镜像检查器")
+        tabs.setUsesScrollButtons(False)
+        tabs.setElideMode(Qt.TextElideMode.ElideNone)
+        self.coverage = QListWidget()
+        self.coverage.setAccessibleName("图元覆盖与警告")
+        self.coverage.setWordWrap(True)
+        tabs.addTab(self.coverage, "覆盖")
+        self.rules = QListWidget()
+        self.rules.setAccessibleName("官方 PCB 规则")
+        self.rules.setWordWrap(True)
+        tabs.addTab(self.rules, "规则")
+        self.sandbox = BoardSandbox(self, tabs)
+        self.routing = RoutingPanel(self,tabs)
+        inspector.addWidget(tabs, 1)
+        splitter.addWidget(info)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 1)
+        splitter.setSizes([262, 803, 336])
+        splitter.splitterMoved.connect(self._elide_title)
+        outer.addWidget(splitter, 1)
+        self.studio = BoardStudio(self, outer, splitter, geometry, bar, tabs, source, info)
+
+        self.target_list.replace([], "暂无已打开的 PCB")
+        self.saved_list.replace([], "暂无保存的镜像")
+        _fill_combo(self.network_combo, "全部网络", [])
+        self._actions()
+
+    @property
+    def connected(self):
+        return self._connected
+
+    def enter(self):
+        if self._connected:
+            self.refresh_mirrors()
+            self.studio.resume_workspace()
+            self.routing.refresh()
+
+    def refresh_mirrors(self):
+        self._list_revision += 1
+        self.request.emit('board_lab.summaries', {'list_revision': self._list_revision})
+
+    def update_context(self, connected, documents):
+        was_connected = self._connected
+        self._connected = connected
+        choices = []
+        for row in documents:
+            if str(row.get("type")) == "3" and (row.get("opened") or row.get("active")):
+                scope = document_parameters(row)
+                if all(scope.values()):
+                    name = row.get("name") or row.get("title") or scope["document_id"]
+                    details = "\n".join(value for value in (name, row.get("project_name"), scope["document_id"]) if value)
+                    choices.append((name, scope, details))
+        self.target_list.replace(choices, "暂无已打开的 PCB")
+        if was_connected and not connected:
+            self.studio.readout.setText('后台已断开 · 资源读数已过期')
+            self.studio.resource_pending=False
+            self.studio.resource_history_due=True
+            if self._pending:
+                self.fail("后台连接中断。原镜像仍可查看。")
+            if self._local_pending:
+                self.fail("后台连接中断。重新连接后可继续核验。", self._local_pending)
+        self._actions()
+
+    def _actions(self, *_):
+        available = self._connected and self._pending is None and self._local_pending is None
+        action_state(self.capture_button, available=available and bool(self.target_list.selected()),
+                     busy=self._local_pending is not None or self._pending is not None and self._pending.mirror_id is None,
+                     reason="在嘉立创打开 PCB，然后刷新工作台的工程列表。")
+        action_state(self.open_button, available=available and bool(self.saved_list.selected()),
+                     busy=self._local_pending is not None or self._pending is not None and self._pending.mirror_id is not None,
+                     reason="先采集或选中一个已保存的镜像。")
+        action_state(self.manage_button, available=available, reason="连接后台后可以管理本地镜像。")
+        self.target_list.setEnabled(available)
+        self.saved_list.setEnabled(available)
+        if self.studio.library and self.studio.library.isVisible():
+            self.studio.library.update_actions()
+        for widget in (self.fit_button, self.in_button, self.out_button, self.measure_button,
+                       self.network_combo, self.layer_list):
+            widget.setEnabled(self.canvas.loaded)
+        self.sandbox.state(self._connected and self.canvas.loaded and self._pending is None,
+                           self._local_pending is not None, self._header.get("branch_id"))
+        self.routing.availability(self._connected,available and self.canvas.loaded)
+
+    def _start(self):
+        target = self.target_list.selected()
+        if not target or not self._connected or self._pending or self._local_pending:
+            return
+        self._pending = _PendingMirror()
+        self.feedback.setText("正在采集 PCB 几何与官方规则…")
+        self._actions()
+        self.request.emit("board_lab.submit", {**target, **self._submit_scope()})
+
+    def _open_selected(self):
+        mirror_id = self.saved_list.selected()
+        if mirror_id and self._connected and self._pending is None and self._local_pending is None:
+            self._open(mirror_id)
+
+    def _open_branch(self, branch):
+        key = self._header.get("mirror_id")
+        if key and self._connected and not self._pending and not self._local_pending:
+            self._open(key, branch)
+
+    def _open(self, mirror_id, branch_id=None, *, notice=None):
+        if (mirror_id, branch_id) == self._snapshot_key() and self.canvas.loaded:
+            self._pending = None
+            if notice:
+                self.feedback.setText(notice)
+                self._refresh_branches()
+            self._actions()
+            return
+        self._pending = _PendingMirror(mirror_id=mirror_id, branch_id=branch_id, notice=notice)
+        self.feedback.setText("正在打开本地候选…" if branch_id else "正在打开镜像…")
+        self._actions()
+        params = {"mirror_id": mirror_id}
+        if branch_id is not None:
+            params["branch_id"] = branch_id
+        self.request.emit("board_lab.open", params)
+
+    def _snapshot_key(self):
+        return self._header.get("mirror_id"), self._header.get("branch_id")
+
+    def mirror_changed(self, result, message):
+        if result['state'] == 'trashed' and result['mirror_id'] == self._header.get('mirror_id'):
+            self._dismiss_snapshot()
+        self.feedback.setText(message)
+        self.feedback.setToolTip('')
+        self.refresh_mirrors()
+        self._actions()
+
+    def _dismiss_snapshot(self):
+        self._header = {}
+        self._resume_view = None
+        self._rule_timer.stop()
+        self._rules_request = None
+        self.measure_button.setChecked(False)
+        self.canvas.set_mirror({}, [], [])
+        self.routing.set_board({})
+        self.studio.settings.remove('lastBoard')
+        self.board_title.setText("尚未打开镜像")
+        self.board_title.setAccessibleName("尚未打开镜像")
+        self.board_title.setToolTip("")
+        self.board_size.setText("尺寸与源指纹")
+        self.board_size.setToolTip("")
+        self.measurement.setText("毫米坐标 · 只读")
+        self.layer_list.clear()
+        self.coverage.clear()
+        self.rules.clear()
+        _fill_combo(self.network_combo, "全部网络", [])
+        self.sandbox.load([], None, False)
+        self.sandbox.branches({'mirror_id': None, 'items': []}, None)
+        self.studio.set_board({}, [])
+        self._state_timer.start()
+
+    def _local(self, kind, values):
+        if not self.canvas.loaded or not self._connected or self._pending or self._local_pending:
+            return False
+        mirror, branch = self._snapshot_key()
+        operation = "board_lab." + kind
+        scope = self._submit_scope() if kind in ("place", "route", "repour", "candidate_history", "geometry") else {}
+        self._local_pending = operation
+        self.feedback.setText({"place":"正在更新布局…", "route":"正在计算布线…", "drc":"正在检查 PCB…",
+                               "score":"正在计算评分…", "compare":"正在对比候选…",
+                               "pours":"正在核对铺铜…", "repour":"正在重建本地实填…",
+                               "geometry":"正在计算编辑后的铜形与净空…", "apply_plan":"正在检查离线提议…", "candidate_history":"正在处理本地候选与迭代历史…"}[kind])
+        self._actions()
+        self.request.emit(operation, {"mirror_id": mirror, "branch_id": branch, **values, **scope})
+        return True
+
+    def _local_result(self, operation, result, params):
+        if operation != self._local_pending or (params.get("mirror_id"), params.get("branch_id")) != self._snapshot_key():
+            return
+        self._local_pending = None
+        if operation == _HISTORY:
+            self._history_result(result, params)
+        elif operation == 'board_lab.geometry' and result.get('state') in ('preview','blocked'):
+            details = result['result']
+            self.studio.quality_mode='edit'
+            self.studio.show(self.studio.quality_tab)
+            self.studio.quality.clear()
+            self.studio.clear_overlay()
+            self.canvas.set_differences(details.get('geometry',[]))
+            self.canvas.heat_marks=[(r['at_mm'],'#ef7863') for r in details.get('regressions',[]) if r.get('at_mm')]
+            for row in details.get('regressions', []):
+                self.studio.quality.addItem(f"{row['severity']} · {row['code']} · {row.get('layer') or ''} · {row.get('nets')}")
+            if details['ready']:
+                from PySide6.QtWidgets import QMessageBox
+                affected = len(details['affected_ids'])
+                response = QMessageBox.question(self,'保存本地候选',f'将修改 {affected} 个铜图元。局部编辑核验通过，保存为新的本地候选？')
+                self.studio.clear_overlay()
+                if response == QMessageBox.StandardButton.Yes:
+                    self._local('geometry',{k:v for k,v in params.items() if k not in ('preview','workbench_id','expected_revision')})
+                    return
+            else:
+                self.feedback.setText(f"编辑预览发现 {len(details['regressions'])} 项新增或加重的违规。")
+        elif operation in ("board_lab.place", "board_lab.route", "board_lab.repour", "board_lab.geometry"):
+            state = result.get("state")
+            if state == "completed":
+                self.studio.redo_stack.clear()
+                self._auto_check = True
+                self._open(result["mirror_id"], result["branch_id"])
+                return
+            if state == "no_change":
+                details = result.get('result', {})
+                rows = details.get('nets', ())
+                reasons = [f"{row['net']} {row['detail']}" for row in rows]
+                reasons.extend(dict.fromkeys(details.get('skipped', {}).values()))
+                message = " · ".join(reasons) or "候选几何没有变化。"
+            else:
+                message = "当前协同模式限制候选编辑，请刷新工作台状态。"
+            self.feedback.setText(message[:140])
+            self.feedback.setToolTip(message)
+        elif operation == "board_lab.drc":
+            self.sandbox.show_drc(result)
+            if contacts:=result.get('pad_contacts'):
+                markers=[{'at_mm': row['at_mm'], 'severity':'warning'} for row in contacts['items']]
+                self.canvas.set_local_drc({**result,'violations':markers})
+                self.feedback.setText(f"接点检查 · 未居中 {contacts['weak_contacts']} 处 · 居中 {contacts['centered_pads']} 个焊盘")
+            elif fabrication:=result.get('manufacturing'):
+                self.canvas.set_local_drc({**result,'violations':fabrication['violations']})
+                self.feedback.setText(f"制板校核 · 本地改动 {fabrication['routing_findings']} 项 · 源几何 {fabrication['fixed_findings']} 项")
+            elif paths:=result.get('return_paths'):
+                self.canvas.set_local_drc({**result,'violations':[]})
+                self.feedback.setText(f"参考铜 · {paths['reference_net']} · {len(paths['signals'])} 个信号网络")
+            else:
+                self.canvas.set_local_drc(result)
+                counts = result["checks"]
+                self.feedback.setText(f"本地 DRC · {counts['fatal']} 致命 · {counts['error']} 错误 · {counts['warning']} 提示")
+        elif operation == "board_lab.compare":
+            self.sandbox.show_score(result["candidate"], result["delta"])
+            self.feedback.setText("候选对比已更新。")
+        elif operation == "board_lab.pours":
+            self.sandbox.show_pours(result["pours"])
+            self.feedback.setText("铺铜检查已更新。")
+        elif operation == "board_lab.apply_plan":
+            self.sandbox.show_plan(result)
+            self.feedback.setText("离线提议已核验。")
+        else:
+            self.sandbox.show_score(result)
+            self.feedback.setText("质量评分已更新。")
+        self._actions()
+
+    def _refresh_branches(self):
+        mirror, branch = self._snapshot_key()
+        self.request.emit('board_lab.branches', {'mirror_id': mirror, 'branch_id': branch})
+
+    def _history_result(self, result, params):
+        if result.get('state') == 'rejected':
+            message = '当前协同模式限制候选管理。'
+            self.sandbox.retention_result(message)
+            self.feedback.setText(message)
+            return
+        action = params['action']
+        if action == 'preview':
+            self.feedback.setText('已读取本地迭代历史。')
+            self.sandbox.show_history(result)
+        elif action in ('retain', 'release'):
+            self.sandbox.retention_result()
+            name = result.get('retained_name')
+            self.feedback.setText(f'已保留候选「{name}」' if name else '已取消候选保留。')
+            self._refresh_branches()
+        elif action == 'archive':
+            self.routing.history_changed(archived=True)
+            notice = f"已归档 {result['candidate_count']} 个候选、{result['run_count']} 次迭代。已回到源镜像。"
+            self._open(params['mirror_id'], notice=notice)
+        elif action == 'restore':
+            self.routing.history_changed()
+            self._refresh_branches()
+            self.feedback.setText(f"已恢复 {result['restored_count']} 项本地历史。")
+
+    def _poll_job(self):
+        if self._pending and self._pending.job_id:
+            self.request.emit("board_lab.job_status", {"job_id": self._pending.job_id})
+
+    def accept(self, operation, result, params):
+        if self.studio.response(operation,result,params):
+            return
+        if operation.startswith(EXPERIMENT_OPERATION):
+            self.routing.response(operation,result,params)
+            return
+        if operation in _LOCAL:
+            self._local_result(operation, result, params)
+            return
+        if operation == "board_lab.branches":
+            if (params.get('mirror_id'), params.get('branch_id')) == self._snapshot_key():
+                self.sandbox.branches(result, self._header.get("branch_id"))
+                self.studio.branches(result)
+                self._actions()
+            return
+        if operation == "board_lab.summaries":
+            if params.get('list_revision', self._list_revision) != self._list_revision:
+                return
+            rows = result["items"]
+            self.saved_list.replace([mirror_list_entry(row) for row in rows], "暂无保存的镜像")
+            count = result.get('total', len(rows))
+            self.manage_button.setToolTip(f"管理全部 {count} 个已保存镜像、归档和回收站")
+            self._actions()
+            return
+        if operation == "board_lab.rules":
+            current = self._header.get("mirror_id"), self.network_combo.currentData()
+            incoming = params.get("mirror_id"), params.get("net")
+            self._rules_request = None
+            if current == incoming:
+                if params.get('net'): self.canvas.rules_by_net[params['net']]=(result.get('net_rules') or {}).get(params['net'],{})
+                self._show_rules(params["net"], result.get("net_rules", {}).get(params["net"]), result)
+            elif current[1]:
+                self._rule_timer.start()
+            return
+        if self._pending is None:
+            return
+        if operation == "board_lab.submit":
+            key = result.get("job_id")
+            if key:
+                self._pending.job_id = key
+                self._status_timer.start()
+            else:
+                self.fail("采集未开始，请核对协同模式或目标 PCB。")
+        elif operation == "board_lab.job_status" and params["job_id"] == self._pending.job_id:
+            state = result.get("execution_state") or result.get("state")
+            if state in {"queued", "running", "cancelling"}:
+                self._status_timer.start()
+                return
+            board = (result.get("result") or {}).get("mirror_id")
+            if state == "finished" and board:
+                self.refresh_mirrors()
+                self._open(board)
+            else:
+                self.fail(result.get("error") or "采集未完成。")
+        elif operation == "board_lab.open" and (
+            params.get("mirror_id"), params.get("branch_id")
+        ) == (self._pending.mirror_id, self._pending.branch_id):
+            self.set_snapshot(result["header"], result["features"])
+
+    def fail(self, message, operation=None, params=None):
+        if self.studio.failure(operation,message,params):
+            return
+        if operation and operation.startswith(EXPERIMENT_OPERATION):
+            self.routing.fail(operation,message)
+            return
+        if operation in _LOCAL:
+            if self._local_pending == operation:
+                self._local_pending = None
+                if operation == _HISTORY:
+                    self.sandbox.retention_result(message)
+                self.feedback.setText(message[:140])
+                self.feedback.setToolTip(message)
+                self._actions()
+            return
+        if operation == "board_lab.branches":
+            return
+        if operation == "board_lab.rules":
+            requested, self._rules_request = self._rules_request, None
+            current = self._header.get("mirror_id"), self.network_combo.currentData()
+            if current == requested:
+                self.rules.clear()
+                self.rules.addItem("该网络的规则暂不可用。")
+            elif current[1]:
+                self._rule_timer.start()
+            return
+        if operation == "board_lab.summaries":
+            if not self._pending:
+                self.feedback.setText(message[:140])
+                self.feedback.setToolTip(message)
+            return
+        self._status_timer.stop()
+        self._pending = None
+        self._auto_check = False
+        self.feedback.setText(message[:140])
+        self.feedback.setToolTip(message)
+        self._actions()
+
+    def set_snapshot(self, header, features):
+        preserve = bool(self.canvas.loaded and self._header.get("mirror_id") == header["mirror_id"])
+        self._resume_view = self.canvas.ui_state() if preserve else None
+        keep_net = self.network_combo.currentData() if preserve else ""
+        previous_layers = set(self._resume_view["visible_layers"]) if self._resume_view else None
+        self._header = header
+        self.routing.set_board(header)
+        name = header["board_name"]
+        self.board_title.setAccessibleName(name)
+        self.board_title.setToolTip(name)
+        self._elide_title()
+        bounds = header.get("outline_bounds_mm")
+        dims = f"{bounds[2]-bounds[0]:.2f} × {bounds[3]-bounds[1]:.2f} mm" if bounds else "板框尺寸未知"
+        copper = sum(layer.get("copper_index") is not None for layer in header["layers"])
+        self.board_size.setText(f"{dims} · {copper} 层铜\n源指纹 {header['source_fingerprint'][:12]}")
+        self.board_size.setToolTip(header["source_fingerprint"])
+        _fill_combo(self.network_combo, "全部网络", [("全部网络", ""), *((n, n) for n in header["nets"])])
+        self.network_combo.setCurrentIndex(max(0, self.network_combo.findData(keep_net)))
+        used = {key for item in features for key in self.canvas.layer_keys(item)}
+        used.update(POUR_LAYERS[item["kind"]] for item in features if item["kind"] in POUR_LAYERS)
+        used.update(layer["id"] for layer in header["layers"] if layer.get("copper_index") is not None)
+        blocked = self.layer_list.blockSignals(True)
+        self.layer_list.clear()
+        enabled = []
+        local_layers = [{"id":POUR_LAYERS["poured"],"name":"实填覆铜","visible":True,"role":"local"},
+                        {"id":POUR_LAYERS["pour"],"name":"铺铜边界","visible":False,"role":"local"},
+                        {"id":"local-fly","name":"本地飞线","visible":True,"role":"local"},
+                        {"id":"drc","name":"本地 DRC","visible":True,"role":"local"}]
+        used.update(("local-fly", "drc"))
+        for layer in [*header["layers"], *local_layers]:
+            if layer["id"] not in used:
+                continue
+            key = layer["id"]
+            item = QListWidgetItem("文档（辅助）" if key == "document" else layer["name"], self.layer_list)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            checked = key in previous_layers if previous_layers is not None else (
+                layer["visible"] or layer["role"] in {"copper", "outline", "through", "protection"})
+            item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+            if checked:
+                enabled.append(key)
+        self.layer_list.blockSignals(blocked)
+        self.studio.set_board(header,features)
+        self._show_coverage()
+        sample = header["rules"]
+        self._show_rules(sample.get("sample_net"), sample.get("sample"), sample)
+        self.measure_button.setChecked(False)
+        self.canvas.set_mirror(header, features, enabled)
+        self.sandbox.load(features, header.get("branch_id"), preserve)
+        self.feedback.setText("正在绘制候选…" if header.get("branch_id") else "正在绘制镜像…")
+        self.feedback.setToolTip("")
+        self._actions()
+
+    def _canvas_ready(self):
+        notice = self._pending.notice if self._pending else None
+        self._pending = None
+        warnings = self._header["coverage_warning_count"]
+        detail = f" · {warnings} 项覆盖提示" if warnings else ""
+        self.saved_list.select_id(self._header.get("mirror_id"))
+        branch = self._header.get("branch_id")
+        self.feedback.setText(notice or (f"已打开本地候选 {branch[:7]}{detail}" if branch else f"已打开只读镜像{detail}"))
+        self.measurement.setText("毫米坐标 · 本地候选" if branch else "毫米坐标 · 源镜像")
+        if self._resume_view and self._resume_view.get("viewport_mm"):
+            self.canvas.focus_viewport(self._resume_view["viewport_mm"])
+        if not self._resume_view:
+            self.studio.restore_view()
+        else:
+            self.studio.restore_selection(self._resume_view)
+        import json
+        self.studio.settings.setValue('lastBoard',json.dumps(self._snapshot_key()))
+        self.studio.ext.request_notes()
+        self._resume_view = None
+        self.canvas.set_guide(self.sandbox.waypoints)
+        self.canvas.highlight(self.network_combo.currentData() or "")
+        if self._connected:
+            self._refresh_branches()
+        if self._auto_check:
+            self._auto_check = False
+            self._local('drc', {})
+        self._actions()
+        self._state_timer.start()
+
+    def _change_layers(self, *_):
+        enabled = [self.layer_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.layer_list.count())
+                   if self.layer_list.item(i).checkState() == Qt.CheckState.Checked]
+        self.canvas.set_layers(enabled)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'board_title'):
+            self._elide_title()
+
+    def _elide_title(self):
+        name = self.board_title.toolTip()
+        if name:
+            self.board_title.setText(QFontMetrics(self.board_title.font()).elidedText(
+                name, Qt.TextElideMode.ElideMiddle, self.board_title.contentsRect().width()))
+
+    def _change_net(self, *_):
+        name = self.network_combo.currentData() or ""
+        self.canvas.net = name
+        self.canvas.highlight(name)
+        sample = self._header.get("rules") or {}
+        if name and self._connected and self.canvas.loaded:
+            self.rules.clear()
+            self.rules.addItem("正在读取该网络的规则")
+            self._rule_timer.start()
+        elif not name and sample:
+            self._rule_timer.stop()
+            self._show_rules(sample.get("sample_net"), sample.get("sample"), sample)
+        self._actions()
+
+    def _request_rule(self):
+        net = self.network_combo.currentData()
+        mirror = self._header.get("mirror_id")
+        if self._connected and mirror and net and self._rules_request is None:
+            self._rules_request = mirror, net
+            self.request.emit("board_lab.rules", {"mirror_id": mirror, "net": net})
+
+    def _show_coverage(self):
+        self.coverage.clear()
+        from collections import Counter
+        counts = Counter(f['kind'] for f in self.studio.raw)
+        identity = '当前候选' if self._header.get('branch_id') else '源镜像'
+        self.coverage.addItem(f"{identity} · 走线 {counts['track']} · 过孔 {counts['via']}")
+        detail = (self._header.get('candidate') or {}).get('result') or {}
+        if detail.get('split_pad_groups'):
+            self.coverage.addItem('重铺拆分了已有平面连通 · ' + '、'.join(sorted(detail['split_pad_groups'])))
+        for reason in dict.fromkeys(detail.get('skipped', {}).values()):
+            self.coverage.addItem(reason)
+        copper = self._header.get("copper_pours") or {}
+        if copper.get("defined"):
+            self.coverage.addItem(f"铺铜 · {copper['filled']} / {copper['defined']} 处有实填数据")
+            if copper.get('preview_count'):
+                self.coverage.addItem(f"{copper['preview_count']} 处采用本地让线预览")
+            names = {layer["id"]: layer["name"] for layer in self._header["layers"]}
+            for layer, counts in copper["layers"].items():
+                name = names.get(layer, layer)
+                empty = counts.get('rebuilt_empty', 0)
+                missing = counts['defined'] - counts['filled'] - empty
+                if missing:
+                    self.coverage.addItem(f"{name} · {missing} 处缺少实填")
+                if counts.get('rebuilt'):
+                    self.coverage.addItem(f"{name} · {counts['rebuilt']} 处本地重铺 · {empty} 处无铜岛")
+        self.coverage.addItem("源镜像采集覆盖审计")
+        for label_key, counts in self._header["coverage_audit"].items():
+            name = _CATEGORIES.get(label_key, label_key)
+            extra = "  ·  ".join(f"{counts[k]} {text}" for k, text in (("protected", "保护"), ("missing", "缺口")) if counts[k])
+            self.coverage.addItem(f"{name}  {counts['decoded']}" + (f"  ·  {extra}" if extra else ""))
+        warnings = self._header.get("coverage_warnings", ())
+        groups = {}
+        for warning in warnings:
+            groups.setdefault(warning.get('code') or warning['message'], []).append(warning)
+        for rows in list(groups.values())[:_REPORT_LIMIT]:
+            item = QListWidgetItem(f"{len(rows)} 项 · {rows[0]['message']}", self.coverage)
+            item.setToolTip('\n'.join(f"{w['message']} · {w.get('source_ref') or ''}" for w in rows))
+        if len(warnings) > _REPORT_LIMIT:
+            self.coverage.addItem(f"其余 {len(warnings) - _REPORT_LIMIT} 项见镜像审计记录")
+
+    def _show_rules(self, net, rule, evidence):
+        self.rules.clear()
+        source = evidence.get("source_api")
+        if source:
+            item = QListWidgetItem("嘉立创官方自动布线导出", self.rules)
+            item.setToolTip(source)
+        if not rule:
+            self.rules.addItem("该镜像暂无已核验的规则。")
+            return
+        self.rules.addItem(f"网络 {net}")
+        names = {layer["id"]: layer["name"] for layer in self._header["layers"]}
+        for layer, data in rule["layers"].items():
+            track = data["track_width"]
+            spaces = data["clearances_mm"]
+            self.rules.addItem(f"{names.get(layer, layer)} · 线宽 {track['preferred_mm']:g} mm")
+            self.rules.addItem(f"线宽范围 {track['minimum_mm']:g}–{track['maximum_mm']:g} mm")
+            self.rules.addItem(f"线到线 {spaces['trackToTrack']:g} mm · 板边 {data['edge_clearance_mm']:g} mm")
+        hole = rule["via"]
+        self.rules.addItem(f"过孔首选 {hole['preferred_diameter_mm']:g} / {hole['preferred_hole_mm']:g} mm")
+        if not (hole["minimums_known"] and hole["maximums_known"]):
+            self.rules.addItem("过孔上下限未知")
+        if rule.get("differential_pair"):
+            self.rules.addItem(f"差分对 {rule['differential_pair']}")
+
+    def _show_feature(self, item):
+        self.sandbox.select_item(item)
+        pour = {"pour": "铺铜边界", "poured": "实填覆铜"}.get(item.get("kind"))
+        layers = {row['id']:row['name'] for row in self._header.get('layers',())}
+        ref = '.'.join(str(value) for value in (item.get('ref'),item.get('number')) if value)
+        via = item.get('via_mm')
+        size = f'过孔外径 {via[0]:.3f} / 孔径 {via[1]:.3f} mm' if via else None
+        items = (pour, ref, item.get("net"), layers.get(item.get('layer')), size, item.get("label"))
+        self.measurement.setText(" · ".join(str(i) for i in items if i)[:100] or "毫米坐标 · 只读")
+
+    def navigate(self, params):
+        if not self.canvas.loaded:
+            raise ValueError("请先打开 PCB 镜像")
+        net = params.get("board_net")
+        if net is not None:
+            index = self.network_combo.findData(net)
+            if index < 0:
+                raise ValueError("当前镜像没有该网络")
+            self.network_combo.setCurrentIndex(index)
+        if params.get("board_ref"):
+            self.canvas.focus_ref(params["board_ref"])
+        area = params.get("board_viewport_mm")
+        if area is not None:
+            if (not isinstance(area, (list, tuple)) or len(area) != 4
+                    or any(type(v) not in (int, float) or not isfinite(v) for v in area)
+                    or area[2] <= area[0] or area[3] <= area[1]):
+                raise ValueError("PCB 视口须为有效的毫米矩形")
+            self.canvas.focus_viewport(area)
+
+    def ui_state(self):
+        key = self._header.get("mirror_id")
+        return {"active_mirror_id": key, "active_branch_id": self._header.get("branch_id") or key,
+                "routing_run_id":self.routing.active, **self.canvas.ui_state()}

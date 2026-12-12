@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "exiaor-eda-mcp"
+version = "0.3.13"
+authors = [{ name = "onexs" }]
+description = "Local MCP service and desktop workbench for JLCEDA Pro"
+readme = "README.md"
+requires-python = ">=3.13"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "THIRD_PARTY.md"]
+dependencies = [
+    "mcp==2.3.0",
+    "cryptography>=50.0.2,<51",
+    "pydantic>=2.11,<3",
+    "websockets>=17.1,<18",
+    "numpy>=2,<3",
+    "shapely>=2.1,<3",
+    "pyside6-essentials>=6.8,<7",
+    "tomlkit>=0.13,<1",
+    "pypdf>=6.20.0",
+    "fonttools>=4.66.1",
+    "pypdfium2>=5.14.0",
+    "pillow>=12.3.0",
+    "openpyxl>=3.1.5",
+]
+
+[project.scripts]
+exiaor-eda-mcp = "exiaor_eda_mcp.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/exiaor_eda_mcp"]
+exclude = ["**/__pycache__/**", "*.pyc", "**/build-info.json"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/exiaor_eda_mcp/**/*.py",
+    "/src/exiaor_eda_mcp/data/api.json",
+    "/src/exiaor_eda_mcp/data/exiaor.png",
+    "/src/exiaor_eda_mcp/data/pcb_grid_search.cpp",
+    "/src/exiaor_eda_mcp/data/licenses/*.txt",
+    "/README.md", "/LICENSE", "/THIRD_PARTY.md", "/pyproject.toml",
+]
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.15,<7",
+    "pytest>=8,<10",
+    "pytest-asyncio>=1,<2",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

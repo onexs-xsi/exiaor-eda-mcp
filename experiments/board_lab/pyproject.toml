@@ -1,0 +1,16 @@
+[project]
+name = "exiaor-board-lab-cuda"
+version = "1.0.0"
+license = "AGPL-3.0-only"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "cupy-cuda12x==14.2.0",
+    "cuda-pathfinder==1.9.1",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+    "nvidia-cuda-nvrtc-cu12==12.9.86",
+    "numpy==2.5.5",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]

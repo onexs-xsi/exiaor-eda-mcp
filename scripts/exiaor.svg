@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512">
+  <rect width="256" height="256" rx="46" fill="#0b1621"/>
+  <!-- Keep the same 24-unit chip geometry as desktop_widgets.native_icon. -->
+  <g transform="translate(46.4 5) scale(6.8)" fill="none" stroke="#e4f0f9" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="5" y="5" width="14" height="14" rx="3"/>
+    <rect x="9" y="9" width="6" height="6"/>
+    <path d="M8 2v3 M12 2v3 M16 2v3 M8 19v3 M12 19v3 M16 19v3 M2 8h3 M2 12h3 M2 16h3 M19 8h3 M19 12h3 M19 16h3"/>
+  </g>
+  <g fill="none" stroke-width="8">
+    <path stroke="#81b6e3" d="M53 181H27v37h26 M27 199h23 M58 178l28 43 M86 178l-28 43 M97 177v45 M108 221l15-40h4l15 40 M114 208h22"/>
+    <path stroke="#e19984" d="M185 199.5a18.5 19.5 0 1 1-37 0a18.5 19.5 0 1 1 37 0 M198 222v-41h15q12 0 12 10t-12 10h-15 M210 201l18 20"/>
+  </g>
+</svg>

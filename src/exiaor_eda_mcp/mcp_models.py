@@ -1,0 +1,109 @@
+"""Typed MCP inputs; preserve native field names and omission semantics."""
+from typing import Annotated, Any, Literal
+from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
+from .jobs import Jobs
+from .sequences import TARGET_KEYS
+
+Identifier = Annotated[str, Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')]
+Finite = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+SmallLimit = Annotated[int, Field(strict=True, ge=1, le=10)]
+FirstPage = Annotated[int, Field(strict=True, ge=1, le=1)]
+Offset = Annotated[int, Field(strict=True, ge=0)]
+JobOperation = Literal[tuple(sorted(Jobs.ALLOWED))]
+
+class Contract(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
+
+    @model_validator(mode='after')
+    def no_explicit_nulls(self):
+        if any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError('Omit optional fields instead of passing null')
+        return self
+
+class LibraryReference(Contract):
+    uuid: Identifier
+    libraryUuid: Identifier = Field(description='Actual library UUID paired with this asset; not a project/original mixed pair.')
+
+
+class LocalFootprintHole(Contract):
+    x_mm: Finite
+    y_mm: Finite
+    diameter_mm: Finite = Field(gt=0)
+
+
+class LayoutBounds(Contract):
+    minX: Finite
+    maxX: Finite
+    minY: Finite
+    maxY: Finite
+
+    @model_validator(mode='after')
+    def nonempty(self):
+        if self.minX >= self.maxX or self.minY >= self.maxY:
+            raise ValueError('Layout region must be nonempty')
+        return self
+
+
+class ViewportRegion(Contract):
+    left: Finite
+    right: Finite
+    top: Finite
+    bottom: Finite
+
+    @model_validator(mode='after')
+    def nonempty(self):
+        if self.left >= self.right or self.top <= self.bottom:
+            raise ValueError('Viewport requires left < right and top > bottom')
+        return self
+
+class ComponentPlacement(LibraryReference):
+    x: Finite | None = Field(default=None, description='Native schematic 10mil units; required for fixed placement.')
+    y: Finite | None = Field(default=None, description='Native schematic 10mil units; required for fixed placement.')
+    rotation: Finite | None = Field(default=None, description='Degrees.')
+    designator: str | None = Field(default=None, pattern=r'^[A-Za-z][A-Za-z0-9_]*$')
+    sub_part: str | None = Field(default=None, max_length=128)
+    supplierId: str | None = Field(default=None, max_length=128)
+    addIntoBom: bool | None = None
+    addIntoPcb: bool | None = None
+
+class ComponentTransform(Contract):
+    primitive_id: Identifier
+    x: Finite | None = Field(default=None, description='Native schematic 10mil units.')
+    y: Finite | None = Field(default=None, description='Native schematic 10mil units.')
+    rotation: Finite | None = Field(default=None, description='Degrees.')
+    mirror: bool | None = None
+
+    @model_validator(mode='after')
+    def has_change(self):
+        if self.model_fields_set == {'primitive_id'}:
+            raise ValueError('At least one geometry change is required')
+        return self
+
+class ProcurementProperties(Contract):
+    manufacturer: str | None = None
+    manufacturerId: str | None = None
+    supplier: str | None = None
+    supplierId: str | None = None
+    Datasheet: str | None = None
+
+    @field_validator('*')
+    @classmethod
+    def printable(cls, value):
+        if value is not None and (len(value.encode('utf-16-le')) > 510 or any(ord(c) < 32 for c in value)):
+            raise ValueError('Use printable strings of at most 255 UTF-16 units')
+        return value
+
+class WorkflowStep(Contract):
+    id: str = Field(pattern=r'^[A-Za-z][A-Za-z0-9_-]{0,39}$')
+    operation: Literal['snapshot', 'document.backup', 'component.place', 'circuit.plan',
+                       'circuit.apply', 'circuit.finalize', 'circuit.verify', 'visual.review', 'document.text_patch', 'netlabel.place']
+    parameters: dict[str, Any] = Field(default_factory=dict, description='Operation inputs; may reference earlier scalar results via {$step,field}; cannot override workflow target/identity.')
+
+    @model_validator(mode='after')
+    def no_target_override(self):
+        if TARGET_KEYS.intersection(self.parameters):
+            raise ValueError('Step cannot override workflow target or identity')
+        return self
+
+def payload(model: Contract):
+    return model.model_dump(exclude_unset=True, exclude_none=True)

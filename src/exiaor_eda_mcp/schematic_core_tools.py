@@ -1,0 +1,164 @@
+"""Core schematic capture, circuit planning, visual/text/port layout and design review MCP tools."""
+import json
+from typing import Annotated, Any, Literal
+from pydantic import Field, StrictBool
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations, TextContent, ImageContent
+
+from .review_models import ReviewConstraints
+from .mcp_models import ComponentTransform, payload
+
+
+def register(registrar, settings, request):
+    read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False)
+    write = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
+    create = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+
+    # --- schematic ---
+
+    @registrar.tool(domain='schematic', annotations=read, structured_output=True)
+    async def schematic_native_plan(session: str, project_id: str, document_id: str, mode: Literal['routing', 'layout', 'layout_and_routing'] = 'routing') -> dict[str, Any]:
+        """Prepare one explicit schematic PAGE for official BETA layout/routing with source and manufacturing-netlist fingerprints. Does not invoke the native writer. layout_and_routing reconnects moved parts; bare layout is restricted to unwired pages."""
+        return await request(settings, 'job.submit', {'operation': 'sch.native_plan', 'parameters': dict(session=session, project_id=project_id, document_id=document_id, mode=mode)})
+
+    @registrar.tool(domain='schematic', annotations=write, structured_output=True)
+    async def schematic_native_apply(session: str, project_id: str, document_id: str, plan_id: str) -> dict[str, Any]:
+        """Run a planned official BETA operation on exactly one unchanged schematic page, with backup and component/NC/netlist read-back. A null native return is not success; inspect job result and native image. No write retry."""
+        return await request(settings, 'job.submit', {'operation': 'sch.native_apply', 'parameters': dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id)})
+
+    @registrar.tool(domain='schematic', annotations=read, structured_output=True)
+    async def schematic_circuit_plan(session: str, document_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+        """Save explicit parts/pin-net intent before assembly. spec.network_expression defaults to ports_only; only explicit_labels permits requested wire labels/flags. New parts require official uuid/libraryUuid/supplierId, ref, x/y, pins; existing parts use existing_id. Null net means NC. Optional wiring_policy={mode:'local_first',blocks:[{id,anchor,members}],boundary_nets:[...]} requires physical local wiring and explicit signal boundaries. Does not infer electrical design."""
+        return await request(settings, 'circuit.plan', dict(session=session, document_id=document_id, spec=spec))
+
+    @registrar.tool(domain='schematic', annotations=write, structured_output=True)
+    async def schematic_snapshot(session: str, document_id: str, include_semantics: bool = True, include_pins: bool = False,
+                                 project_id: str = '', as_job: StrictBool = False) -> dict[str, Any]:
+        """Persist geometry and optional device/netlist data. Semantic capture requires exact project/document and runs as a durable job. Use as_job=True for an immediate job ID, then engineering_job_status to get the original receipt and observed source effects. Native generation can annotate and Save All under existing scope and backup checks. For a read-only cross-page parts list use schematic_part_inventory. Geometry-only capture stays inline."""
+        if include_semantics and (not project_id.strip() or not document_id.strip()):
+            raise ToolError('Semantic schematic snapshot requires explicit project_id and document_id')
+        if as_job and not include_semantics:
+            raise ToolError('as_job is for semantic schematic snapshots')
+        parameters = {'session': session, 'document_id': document_id, 'kind': 'sch',
+                      'semantic': include_semantics, 'include_pins': include_pins}
+        if project_id:
+            parameters['project_id'] = project_id
+        if as_job:
+            parameters['as_job'] = True
+        return await request(settings, 'snapshot', parameters)
+
+    @registrar.tool(domain='schematic', annotations=create, structured_output=True)
+    async def netlabel_place(session: str, project_id: str, document_id: str, placements: list[dict[str, Any]]) -> dict[str, Any]:
+        """Place real network ports through a persistent job, at x/y or component_id+pin_number. Each item needs net; direction IN/OUT/BI defaults to power IN, signal/ground BI. Only explicit style='flag' creates a flag. Signal ports require scope='boundary'; physical wires remain. Inspect job steps and native source/type/angle proof. Fonts default/minimum to 0.1 inch; saving is not close/reopen proof."""
+        return await request(settings, 'job.submit', {'operation': 'workflow.run', 'parameters': dict(
+            session=session, project_id=project_id, document_id=document_id,
+            steps=[{'id': 'network_markers', 'operation': 'netlabel.place', 'parameters': {'placements': placements}}])})
+
+    @registrar.tool(domain='schematic', annotations=write, structured_output=True)
+    async def netlabel_modify(session: str, project_id: str, document_id: str, primitive_id: str, new_net: str) -> dict[str, Any]:
+        """Rename a network flag/port through its name attribute and verify the resulting net. Backs up the document first."""
+        return await request(settings, 'netlabel.modify', dict(session=session, project_id=project_id, document_id=document_id, primitive_id=primitive_id, new_net=new_net))
+
+    # --- review ---
+
+    @registrar.tool(domain='review', annotations=write, structured_output=True)
+    async def schematic_design_review(session: str, project_id: str, document_id: str, constraints: ReviewConstraints, include_native_drc: bool = True) -> dict[str, Any]:
+        """Start a read-only job capturing the current page and checking independent pin, voltage, bias, capacitance and LDO constraints. Query engineering_job_status. esp32_s3_refs opts into the exact bare-chip supply/EN profile; it does not validate RF, eFuses or every pin. Inputs must cite their source."""
+        return await request(settings, 'job.submit', {'operation': 'design.review', 'parameters': {
+            'session': session, 'project_id': project_id, 'document_id': document_id, 'constraints': constraints.model_dump(), 'include_native_drc': include_native_drc}})
+
+    @registrar.tool(domain='review', annotations=read, structured_output=True)
+    async def schematic_review_snapshot(snapshot_id: str, constraints: ReviewConstraints) -> dict[str, Any]:
+        """Run independent rules on an existing semantic snapshot/graph/review without reading or writing EDA. Returns a saved report; freshness is the stored snapshot, not the live page."""
+        return await request(settings, 'design.review', {'snapshot_id': snapshot_id, 'constraints': constraints.model_dump()})
+
+    @registrar.tool(domain='review', annotations=read, structured_output=True)
+    async def schematic_query(snapshot_id: str, refs: list[str] | None = None, nets: list[str] | None = None, hops: int = 0, offset: int = 0, limit: int = 20, include_pins: bool = False) -> dict[str, Any]:
+        """Query a saved semantic snapshot/graph/review by exact designator or net, with 0..2 network hops and 1..50 components per page. Pins optional. Ground/power hops may select many parts; results remain paginated. No live freshness claim."""
+        return await request(settings, 'design.query', dict(snapshot_id=snapshot_id, refs=refs, nets=nets, hops=hops, offset=offset, limit=limit, include_pins=include_pins))
+
+    @registrar.tool(domain='review', annotations=read, structured_output=True)
+    async def schematic_review_findings(review_id: str, severity: str = '', offset: int = 0, limit: int = 20) -> dict[str, Any]:
+        """Read a saved independent design review's error/warning/unknown findings, with source, component/pin/net and bounded pagination."""
+        return await request(settings, 'design.findings', dict(review_id=review_id, severity=severity, offset=offset, limit=limit))
+
+    @registrar.tool(domain='review', annotations=read, structured_output=True)
+    async def engineering_review(session: str, document_id: str, kind: str = 'sch', include_drc: bool = True) -> dict[str, Any]:
+        """Collect official DRC and manufacturing netlist for review; this does not certify circuit design."""
+        return await request(settings, 'review', {'session': session, 'document_id': document_id, 'kind': kind, 'include_drc': include_drc})
+
+    # --- layout ---
+
+    @registrar.tool(domain='layout', annotations=read, structured_output=True)
+    async def schematic_native_check(session: str, project_id: str, document_id: str) -> dict[str, Any]:
+        """Check canvas consistency, folder persistence queue and native component overlaps on the already active schematic. Incomplete coverage is reported explicitly."""
+        return await request(settings, 'schematic.native_check', dict(session=session, project_id=project_id, document_id=document_id))
+
+    @registrar.tool(domain='layout', annotations=read, structured_output=True)
+    async def schematic_visual_review(session: str, document_id: str, max_objects: int = 400) -> dict[str, Any]:
+        """Measure schematic body/text/wire/pin geometry and report collisions. Saves an SVG envelope preview. Incomplete coverage is never a pass."""
+        return await request(settings, 'visual.review', dict(session=session, document_id=document_id, max_objects=max_objects))
+
+    @registrar.tool(domain='layout', annotations=read, structured_output=False)
+    async def schematic_view_image(session: str, document_id: str, region: dict[str, float] | None = None):
+        """Return the actual EDA viewport as an MCP image. Optional region={left,right,top,bottom} uses editor coordinates (schematic 0.01 inch units), left<right/top=maxY>bottom=minY, and an explicit tab. No full-sheet coverage claim."""
+        result = await request(settings, 'visual.image', dict(session=session, document_id=document_id, region=region))
+        return [TextContent(type='text', text=json.dumps({k: v for k, v in result.items() if k != 'base64'}, ensure_ascii=False)),
+                ImageContent(type='image', data=result['base64'], mime_type=result['mime'])]
+
+    @registrar.tool(domain='layout', annotations=read, structured_output=True)
+    async def schematic_port_layout_plan(session: str, project_id: str, document_id: str, primitive_ids: list[str] | None = None, body_sides: dict[str, str] | None = None, gap: float = 5) -> dict[str, Any]:
+        """Plan net-port body orientation and attached Name positions from measured pins/wires. Keeps electrical anchors and IN/OUT/BI identity. Optional body_sides selects left/right/up/down per port; ambiguous approaches or new collisions block apply. Inspect warnings/preview."""
+        return await request(settings, 'visual.port_plan', dict(session=session, project_id=project_id, document_id=document_id, primitive_ids=primitive_ids, body_sides=body_sides, gap=gap))
+
+    @registrar.tool(domain='layout', annotations=write, structured_output=True)
+    async def schematic_port_layout_apply(session: str, project_id: str, document_id: str, plan_id: str) -> dict[str, Any]:
+        """Apply a fresh port-layout plan once, with backup and durable write receipt. Verify saved source, unchanged pin anchors and native project netlist, then review geometry. No automatic replay or persistence/reopen claim; inspect native images."""
+        return await request(settings, 'visual.port_apply', dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id))
+
+    @registrar.tool(domain='layout', annotations=read, structured_output=True)
+    async def schematic_text_plan(session: str, document_id: str, primitive_ids: list[str] | None = None, max_shift: float = 100) -> dict[str, Any]:
+        """Preview visible-attribute avoidance against full-sheet geometry. Optional IDs select attributes or their parent components. No writes; preserves text, fonts and electrical geometry."""
+        return await request(settings, 'visual.plan', dict(session=session, document_id=document_id, primitive_ids=primitive_ids, max_shift=max_shift))
+
+    @registrar.tool(domain='layout', annotations=write, structured_output=True)
+    async def schematic_text_apply(session: str, project_id: str, document_id: str, plan_id: str) -> dict[str, Any]:
+        """Apply a stored text-position plan to unchanged content, back up first, verify only planned X/Y changed and repeat collision review. Inspect returned state and native image."""
+        return await request(settings, 'visual.apply', dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id))
+
+    @registrar.tool(domain='layout', annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False), structured_output=True)
+    async def schematic_text_patch(session: str, project_id: str, document_id: str, expected_fingerprint: str,
+                                   updates: list[dict[str, Any]] | None = None, delete_ids: list[str] | None = None,
+                                   reconcile_artifact_id: str = '') -> dict[str, Any]:
+        """Start a persistent job to patch/delete up to 500 exact existing free TEXT records using a current snapshot fingerprint. Returns job_id; inspect engineering_job_status/steps and the saved result before acceptance. reconcile_artifact_id explicitly repairs only an observed partial TEXT source handoff at its exact fingerprint, without repeating TEXT edits; updates/deletions must be empty. Native device caches are hydrated from independent references and only proven NET display drift is restored. updates=[{primitive_id,content?,x?,y?,fontSize?}], API coordinates; Y is converted to source coordinates. fontSize uses 0.01 inch units, positive sizes below 10 clamp to 10 (0.1 inch), null selects 10, omission preserves existing size. Zero coordinates and empty content are explicit values; unsupported native empty TEXT can be rejected with a partial receipt. Back up current source, preserve all other records, call the native source writer once and verify full readback. No automatic retry/rollback. Save and reopen before claiming persistence; do not use legacy Text.modify/delete on affected V3 hosts."""
+        # Full native source verification may exceed the short control socket.
+        # Persist the intent first and return a job; never repeat the source write
+        # merely because the caller stopped waiting for its acknowledgement.
+        patch = dict(expected_fingerprint=expected_fingerprint,
+                     updates=updates if updates is not None else [],
+                     delete_ids=delete_ids if delete_ids is not None else [],
+                     **({'reconcile_artifact_id': reconcile_artifact_id} if reconcile_artifact_id else {}))
+        return await request(settings, 'job.submit', {'operation': 'workflow.run', 'parameters': dict(
+            session=session, project_id=project_id, document_id=document_id,
+            steps=[{'id': 'text_patch', 'operation': 'document.text_patch', 'parameters': patch}])})
+
+    @registrar.tool(domain='layout', annotations=read, structured_output=True)
+    async def schematic_layout_plan(session: str, document_id: str, region: dict[str, float], primitive_ids: list[str] | None = None, columns: int = 5, gap: float = 20, escape: float = 20) -> dict[str, Any]:
+        """Preview independent measured-envelope packing of unconnected devices. Region requires minX/minY/maxX/maxY in API coordinates. Includes visible text/pins and escape clearance. Connected/locked devices remain fixed; unresolved means preview-only."""
+        return await request(settings, 'layout.plan', dict(session=session, document_id=document_id, region=region,
+                             primitive_ids=primitive_ids, columns=columns, gap=gap, escape=escape))
+
+    @registrar.tool(domain='layout', annotations=write, structured_output=True)
+    async def schematic_layout_apply(session: str, project_id: str, document_id: str, plan_id: str) -> dict[str, Any]:
+        """Apply a complete measured layout plan to unchanged content. Backs up, preserves device metadata and relative text positions, verifies full source diff and reviews geometry. Stops and attempts recovery on failure."""
+        return await request(settings, 'layout.apply', dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id))
+
+    @registrar.tool(domain='layout', annotations=read, structured_output=True)
+    async def schematic_component_transform_plan(session: str, project_id: str, document_id: str, changes: Annotated[list[ComponentTransform], Field(min_length=1, max_length=100)]) -> dict[str, Any]:
+        """Plan geometry-only changes [{primitive_id,x?,y?,rotation?,mirror?}] on an unwired page. Preserves effective metadata and checks all schematic instances. Runtime >=0.1.19 required."""
+        return await request(settings, 'component.transform_plan', dict(session=session, project_id=project_id, document_id=document_id, changes=[payload(change) for change in changes]))
+
+    @registrar.tool(domain='layout', annotations=write, structured_output=True)
+    async def schematic_component_transform_apply(session: str, project_id: str, document_id: str, plan_id: str) -> dict[str, Any]:
+        """Apply a verified transform plan with backup and metadata/pin/source read-back. Returns a job. Inspect result.state; connected pages are not supported."""
+        return await request(settings, 'job.submit', {'operation': 'component.transform_apply', 'parameters': dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id)})
