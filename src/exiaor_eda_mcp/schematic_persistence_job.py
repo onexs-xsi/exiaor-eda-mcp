@@ -124,11 +124,12 @@ async def verify(service, p, *, mutation=None):
     checkpoint('preflight')
     from .schematic_persistence_review import window_key
     service.jobs.update(job, save_window_digest=window_key(service, p))
-    receipts = {'text_patch_job_id', 'placement_job_id'} & p.keys()
+    receipts = {'text_patch_job_id', 'placement_job_id', 'replacement_job_id'} & p.keys()
     if receipts and (mutation or len(receipts) != 1):
         raise ValueError('Cannot combine a persistence receipt with another edit')
-    if scope and 'placement_job_id' in p:
-        raise ValueError('Placement verification requires the only editable page')
+    if scope and receipts.intersection({'placement_job_id', 'replacement_job_id'}):
+        raise ValueError('Placement or replacement verification requires the only editable page')
+    replacement = None
     placement = None
     edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None
     group, opened = await exact_scope()
@@ -169,6 +170,12 @@ async def verify(service, p, *, mutation=None):
         embedded = await embedded_devices.capture(w, p, edited['source'], native, renames=renames, track_all=True)
         if any(embedded[k] != v for k, v in prior.items() if k not in ('binding_digest', 'component_digest')):
             raise ValueError('Annotation update changed pins, wires or active project')
+    elif 'replacement_job_id' in p:
+        from . import schematic_replacement_receipt
+        replacement, pairs = schematic_replacement_receipt.validate(service, p, edited, native)
+        progress.update(replacement)
+        checkpoint('checking_replacement')
+        embedded = await embedded_devices.capture(w, p, edited['source'], native, track_all=True, replaced=pairs)
     elif 'placement_job_id' in p:
         from . import schematic_placement_receipt
         placement = schematic_placement_receipt.validate(service, p, edited, native)
@@ -207,8 +214,11 @@ async def verify(service, p, *, mutation=None):
     saved = await check_source()
     if embedded:
         await embedded_devices.recheck(w, p, saved['source'], embedded)
+
     async def verify_disk():
-        if mutation == 'remove':
+        if replacement:
+            await schematic_replacement_receipt.check_disk(w, p, group, native, pairs)
+        elif mutation == 'remove':
             await schematic_removal.check_disk(w, p, group, native, edit_details)
         elif mutation == 'wires':
             await schematic_wire_job.check_disk(w, p, group, native, edit_details)
@@ -219,7 +229,10 @@ async def verify(service, p, *, mutation=None):
     owners = schematic_reopen_defaults.attribute_owners(native) if embedded else {}
 
     async def verify_defaults(current):
-        return await schematic_reopen_defaults.compare(w, p, group, saved, current, owners)
+        references = {c['PrimitiveId']: c['Component'] for c in native
+                      if c.get('ComponentType') == 'part' and c['PrimitiveId'] in owners}
+        return await schematic_reopen_defaults.compare(w, p, group, saved, current, owners, references,
+                                                       replacement['replacement_ids'] if replacement else ())
 
     readback = None
     saved_fingerprint = expected
@@ -259,6 +272,8 @@ async def verify(service, p, *, mutation=None):
             result.update(edit_backup_id=progress['edit_backup_id'], original_fingerprint=p['expected_fingerprint'],
                           updated_ids=[step['id'] for step in steps], annotations_verified=len(steps),
                           pins_and_wires_unchanged=True)
+        if replacement:
+            result.update(replacement, replacement_on_disk_verified=True)
         if placement:
             result.update(placement)
         if edit:

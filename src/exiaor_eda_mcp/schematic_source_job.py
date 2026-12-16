@@ -30,7 +30,7 @@ def load(service, p, workflow):
 
 def prepare(service, p, workflow):
     plan = load(service, p, workflow)
-    if any(k in p for k in ('changes', 'scope_id', 'sibling_fingerprints', 'text_patch_job_id', 'placement_job_id')):
+    if any(k in p for k in ('changes', 'scope_id', 'sibling_fingerprints', 'text_patch_job_id', 'placement_job_id', 'replacement_job_id')):
         raise ValueError('Use only the reviewed plan and its exact active page')
     return schematic_persistence_job.prepare(service, {**p, 'expected_fingerprint': plan['fingerprint']})
 

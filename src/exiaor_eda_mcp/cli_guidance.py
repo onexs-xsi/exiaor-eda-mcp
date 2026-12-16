@@ -17,6 +17,17 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
 5. To check persistence of an edited local schematic, keep only that editable tab open.
    Hold eda_document_claim through completion and prevent manual edits. Use the post-edit
    schematic_snapshot(include_semantics=False) fingerprint with schematic_save_reopen_verify.
-   After a patched schematic_text_patch step, also pass its job_id as text_patch_job_id.
-   Inspect engineering_job_status for result.persistence_verified and, for linked edits,
-   result.edit_receipt_verified. Embedded device checks require saved local definitions."""
+   Include just one matching job receipt from the same client and window. For a patched
+   schematic_text_patch step pass text_patch_job_id and verify edit_receipt_verified.
+   For component_place use placement_job_id and check placement_layout_review_required.
+   For a complete schematic_component_replace_apply use replacement_job_id and check
+   replacement_on_disk_verified. A replacement may already have changed the local file.
+   Require engineering_job_status result.persistence_verified. Embedded device checks need
+   saved local definitions. An ambiguous write must be investigated before another attempt.
+6. For edits that save and reopen automatically, preview with the current fingerprint first.
+   Use schematic_wire_inventory and schematic_wire_plan for named wires, pin connections
+   and complete page net renames, schematic_component_transform_plan for connected poses,
+   schematic_component_remove_plan for isolated instances and schematic_graphics_plan
+   for independent artwork. Review every affected ID before the corresponding apply call.
+   Use the same client, exact lease and exclusive editor control. Do not run a second save.
+   Inspect the project netlist and visual review separately."""

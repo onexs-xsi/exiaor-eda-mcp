@@ -281,3 +281,70 @@ def test_pending_library_part_requires_an_exact_receipt_and_saves_to_disk(sheet)
     placed['UniqueId'] = 'unexpected'
     with pytest.raises(ValueError):
         check(placed=[key])
+
+
+@pytest.mark.parametrize('remapped', [False, True])
+def test_only_the_exact_old_library_identity_is_accepted_before_replacement_save(sheet, remapped):
+    part = sheet.parts[0]
+    for field in ('Component', 'Symbol'):
+        part[field]['libraryUuid'] = 'official'
+    key = part['PrimitiveId']
+    stored = sheet.docs['SCH_PAGE'][sheet.page['id']]
+    prior = devices._attributes(stored['ATTR'].values(), {key})[key]
+    old = 'original' if remapped else key
+    instance = stored['COMPONENT'].pop(key)
+    stored['COMPONENT'][old] = dict(instance, partId='prior-unit')
+    for attr in stored['ATTR'].values():
+        if attr.get('parentId') == key:
+            attr['parentId'] = old
+            if attr['key'] == 'Device':
+                attr['value'] = 'old-device'
+    prior['Device'] = 'old-device'
+    pairs = {key: dict(original_id=old, attributes=prior, part_id='prior-unit')}
+    def check(**kwargs):
+        return devices.verify_bindings(sheet.docs, sheet.page['id'], _text(sheet.rows), sheet.parts,
+                                       sheet.pins, sheet.wires, track_all=True, **kwargs)
+    with pytest.raises(ValueError):
+        check()
+    assert check(replaced=pairs)['pin_count'] == 2
+    with pytest.raises(ValueError):
+        check(replaced=pairs, placed=[key])
+    with pytest.raises(ValueError):
+        check(replaced=pairs, renames={key:('R1','R2')})
+    stored['COMPONENT'][old]['partId'] = 'wrong'
+    with pytest.raises(ValueError):
+        check(replaced=pairs)
+
+
+@pytest.mark.parametrize('edge', ['valid','missing_cache','wrong_source','wrong_name','wrong_native','wrong_disk',
+                                  'embedded','duplicate','wrong_ref','wrong_part','wrong_symbol','wrong_device'])
+def test_native_library_device_blank_requires_verified_cache_and_complete_disk_identity(sheet, edge):
+    part = sheet.parts[0]
+    for key in ('Symbol', 'Component'):
+        part[key]['libraryUuid'] = '' if edge == 'embedded' else 'lib'
+    pid = part['PrimitiveId']
+    stored = sheet.docs['SCH_PAGE'][sheet.page['id']]
+    baseline = verify(sheet)
+    row = next(r['properties'] for r in sheet.rows if r['key'] == ('COMPONENT',pid))
+    attrs = {r['properties']['key']: r['properties'] for r in sheet.rows if r['properties'].get('parentId') == pid}
+    attrs['Device']['value'] = ''
+    cache = json.loads(row['attrs']['DeviceName'])
+    if edge == 'wrong_source': cache['source'] = 'other'
+    if edge == 'wrong_name': cache['name'] = 'new'
+    row['attrs']['DeviceName'] = json.dumps(cache)
+    if edge == 'duplicate': row['attrs']['DeviceName'] = '{"uuid":"same",' + row['attrs']['DeviceName'][1:]
+    if edge == 'missing_cache': row['attrs']['DeviceName'] = None
+    if edge == 'wrong_native': part['Component']['uuid'] = 'f' * 16
+    if edge == 'wrong_disk':
+        for value in stored['ATTR'].values():
+            if value.get('key') == 'Device' and value.get('parentId') == pid:
+                value['value'] = ''
+    if edge == 'wrong_ref': attrs['Unique ID']['value'] = 'different'
+    if edge == 'wrong_part': row['partId'] = 'other'
+    if edge == 'wrong_symbol': attrs['Symbol']['value'] = 'invalid'
+    if edge == 'wrong_device': attrs['Device']['value'] = 'a'*16
+    if edge == 'valid':
+        assert verify(sheet) == baseline
+    else:
+        with pytest.raises(ValueError):
+            verify(sheet)

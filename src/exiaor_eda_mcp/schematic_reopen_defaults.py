@@ -34,7 +34,24 @@ def _disk_match(old, stored):
     return fingerprint(data) == fingerprint(old)
 
 
-def serialized_defaults(saved, current, disk, owners):
+def _replacement_disk_match(old, stored):
+    """V4 writes template layer numbers on replacement, then numbers the live fields."""
+    key, z = old.get('key'), stored.get('zIndex')
+    layers = {'Device': -2, 'Symbol': 1, 'Unique ID': -5, 'Add into BOM': -4,
+              'Convert to PCB': -3, 'Footprint': -1, 'Designator': 2}
+    if (type(old.get('zIndex')) is not int or not 0 <= old['zIndex'] <= 100000
+            or 'zIndex' not in stored or not (
+                type(z) is int and (layers.get(key) == z or key == 'Name' and 2 < z <= 100000)
+                or key == 'Unique ID' and z is None)):
+        return False
+    expected = {**old, 'zIndex': layers.get(key, z)}
+    if (key in ('Symbol', 'Designator') and 'strikeout' not in old
+            and stored.get('strikeout') is False):
+        expected['strikeout'] = False
+    return _disk_match(expected, stored)
+
+
+def serialized_defaults(saved, current, disk, owners, references=None, replacements=()):
     """Do not weaken normal fingerprints, preflight or collateral-change checks."""
     old = {r['key']: r['properties'] for r in source_records(saved['source'])}
     new = {r['key']: r['properties'] for r in source_records(current['source'])}
@@ -42,7 +59,9 @@ def serialized_defaults(saved, current, disk, owners):
         raise ValueError('Reopened source has different record identities')
     clean = parse_source(current['source'], saved['document'], 'sch')
     changes, order = [], defaultdict(list)
-    materialized, companions = set(), set()
+    materialized, companions, device_ids = set(), set(), set()
+    references = references or {}
+    replacement_defaults = set()
     for r in clean['records']:
         if r['type'] != 'ATTR':
             continue
@@ -56,10 +75,29 @@ def serialized_defaults(saved, current, disk, owners):
             companion = (key in {'Group ID', 'Channel ID', 'Reuse Block'} and 'strikeout' not in b
                          and all(a.get(f) is None for f in ('x', 'y', 'value', 'keyVisible', 'valueVisible')))
             default = 'strikeout' not in a and b.get('strikeout') is False
+            intended = a
+            if key == 'Device' and a.get('value') == '' and b.get('value'):
+                ref = references.get(owner)
+                if (not ref or owner in device_ids or ref.get('uuid') != b['value']
+                        or not all(embedded_devices._device_cache(src.get(('COMPONENT', owner), {}), ref)
+                                   for src in (old, new))):
+                    raise ValueError('Device UUID is not independently confirmed by both caches and native reference')
+                intended = {**a, 'value': b['value']}
+                b['value'] = ''
+                device_ids.add(owner)
+            data = disk['ATTR'].get(aid, {})
+            normal = _disk_match(intended, data)
+            if not normal and owner in replacements and _replacement_disk_match(intended, data):
+                replacement_defaults.add(owner)
+                normal = True
+                # The visible Name can change layer without a new strikeout
+                # field. Its order relative to all positioned text is checked below.
+                if key == 'Name' and a.get('strikeout') is b.get('strikeout'):
+                    companion = True
             if key == 'Relevance' and (a.get('value') != '[]' or a.get('x') is not None or a.get('y') is not None):
                 raise ValueError('Unexpected marker linkage attribute')
             if (not (default or companion) or type(a.get('zIndex')) is not int or type(b.get('zIndex')) is not int
-                    or not 0 <= b['zIndex'] <= 100000 or not _disk_match(a, disk['ATTR'].get(aid, {}))):
+                    or not 0 <= b['zIndex'] <= 100000 or not normal):
                 raise ValueError('Unexpected attribute change on first reload')
             changes.append(dict(primitive_id=aid, parent_id=owner, key=key,
                                 old_z=a['zIndex'], new_z=b['zIndex']))
@@ -71,6 +109,11 @@ def serialized_defaults(saved, current, disk, owners):
             b['zIndex'] = a['zIndex']
         if key != 'Relevance' and (a.get('x') is not None or a.get('y') is not None):
             order[owner].append((a.get('zIndex'), new['ATTR', aid].get('zIndex'), aid))
+    if not replacement_defaults <= device_ids:
+        raise ValueError('Replacement defaults require the corresponding authenticated device')
+    for row in clean['records']:
+        if row['type'] == 'COMPONENT' and row['id'] in device_ids:
+            row['properties']['attrs']['DeviceName'] = old['COMPONENT', row['id']]['attrs']['DeviceName']
     if not changes or companions - materialized or content_fingerprint(clean) != saved['fingerprint']:
         raise ValueError('Reopened source differs from the saved source')
     for owner in {c['parent_id'] for c in changes}:
@@ -83,13 +126,21 @@ def serialized_defaults(saved, current, disk, owners):
             for row in rows:
                 groups[row[index]].add(row[2])
             return [groups[key] for key in sorted(groups)]
+        if owner in replacement_defaults:
+            stored = [disk['ATTR'].get(aid, {}).get('zIndex') for _, _, aid in rows]
+            if any(type(z) is not int for z in stored):
+                raise ValueError('Unverified saved replacement label order')
+            rows = [(*r, z) for r, z in zip(rows, stored, strict=True)]
+            if layers(3) != layers(0):
+                raise ValueError('Saved replacement label order changed')
         if layers(0) != layers(1):
             raise ValueError('Native attribute order changed on reload')
-    return dict(saved_fingerprint=saved['fingerprint'], default_strikeout=False, attributes=changes)
+    return dict(saved_fingerprint=saved['fingerprint'], default_strikeout=False, attributes=changes,
+                materialized_device_ids=sorted(device_ids), replacement_layers=sorted(replacement_defaults))
 
 
-async def compare(w, p, group, saved, current, owners):
+async def compare(w, p, group, saved, current, owners, references=None, replacements=()):
     index = await w.service.cli_host.active_index(p)
     doc = p['document_id']
     docs = await asyncio.to_thread(embedded_devices._saved, index, group, doc, p.get('_page_cache'))
-    return await asyncio.to_thread(serialized_defaults, saved, current, docs['SCH_PAGE'][doc], owners)
+    return await asyncio.to_thread(serialized_defaults, saved, current, docs['SCH_PAGE'][doc], owners, references, replacements)

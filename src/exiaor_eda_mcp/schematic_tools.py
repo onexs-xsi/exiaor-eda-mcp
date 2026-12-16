@@ -130,7 +130,7 @@ def register(registrar, settings, request):
     @registrar.tool(domain='schematic', annotations=write, structured_output=True)
     async def schematic_component_replace_apply(session: Identifier, project_id: Identifier, document_id: Identifier,
                                                 plan_id: Identifier) -> dict[str, Any]:
-        """Queue a fresh single or batch replacement on the exact schematic page. Each item has its own pre-write backup and readback of identity, assembly flags, footprint and local electrical contacts. Stops the batch on the first unconfirmed item. Uses schematic verification without invoking Save All."""
+        """Queue a fresh single or batch replacement on the exact schematic page. Each item has its own pre-write backup and readback of identity, assembly flags, footprint and local electrical contacts. Stops the batch on the first unconfirmed item. Uses schematic verification without invoking Save All. For state=replaced, pass its job_id as replacement_job_id and result.after_fingerprint to schematic_save_reopen_verify under the same lease."""
         return await request(settings, 'job.submit', {'operation': 'schematic.component_replace.apply', 'parameters':
             dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id)})
 

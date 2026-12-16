@@ -72,3 +72,78 @@ def test_only_unpositioned_generated_identity_may_serialize_its_placeholder_as_n
     assert _disk_match(old, stored) is (field is None)
     stored.pop('zIndex')
     assert not _disk_match(old, stored)
+
+
+@pytest.mark.parametrize('fault', ['none','reference','before','cache','after','disk','other','body','extra'])
+def test_library_device_restored_from_exact_native_reference_and_two_caches(fault):
+    ref = dict(uuid='6'*16, name='R0603', libraryUuid='public')
+    attr = dict(parentId='p', key='Device', value='', x=None, y=None, zIndex=3)
+    new = dict(attr, value=ref['uuid'], strikeout=False)
+    old_cache = dict(uuid=ref['uuid'], name='R0603', source='')
+    new_cache = dict(reversed(list(old_cache.items())))
+    disk = dict(ATTR={'id':dict(attr, value=ref['uuid'], yAxisDirection='up')})
+    records = dict(COMPONENT=dict(partId='unit', x=10))
+    def capture(cache, field):
+        props = dict(records['COMPONENT'], attrs=dict(DeviceName=json.dumps(cache)))
+        return snapshot('|\n'.join([json.dumps(dict(type='COMPONENT', id='p')) + '||' + json.dumps(props),
+                                     json.dumps(dict(type='ATTR', id='id')) + '||' + json.dumps(field)]))
+    if fault == 'before': old_cache['source'] = 'wrong'
+    if fault == 'cache': new_cache['name'] = 'other'
+    if fault == 'extra': new_cache['not_understood'] = True
+    if fault == 'reference': ref['uuid'] = '7'*16
+    if fault == 'disk': disk['ATTR']['id']['value'] = 'wrong'
+    if fault == 'other': new['x'] = 50
+    if fault == 'after': new['value'] = '7'*16
+    saved = capture(old_cache, attr)
+    if fault == 'body': records['COMPONENT']['x'] = 12
+    current = capture(new_cache, new)
+    if fault == 'none':
+        proof = serialized_defaults(saved, current, disk, {'p':{'Device'}}, {'p':ref})
+        assert proof['materialized_device_ids'] == ['p']
+        assert current['fingerprint'] != saved['fingerprint']
+        with pytest.raises(ValueError, match='Device UUID'):
+            serialized_defaults(saved, current, disk, {'p':{'Device'}})
+    else:
+        with pytest.raises(ValueError):
+            serialized_defaults(saved, current, disk, {'p':{'Device'}}, {'p':ref})
+
+
+@pytest.mark.parametrize('case', ['ok','no_receipt','unsupported_layer','disk_title','sort','disk_owner',
+                                  'sink','missing_device','unknown_style','hidden','no_order'])
+def test_replaced_device_template_layers_do_not_mask_other_changes(case):
+    ref = dict(uuid='2'*16, name='R0603', libraryUuid='public')
+    component = dict(partId='unit', attrs=dict(DeviceName=json.dumps(dict(uuid=ref['uuid'], name='R0603', source=''))))
+    before = dict(dev=dict(key='Device', value='', zIndex=5), sym=dict(key='Symbol', value='6'*16, zIndex=8),
+                  ref=dict(key='Designator', value='R1', x=20, y=-30, zIndex=9),
+                  uid=dict(key='Unique ID', value='otool_'+'0'*32, zIndex=11),
+                  name=dict(key='Name', value=None, x=20, y=-10, zIndex=10, strikeout=False))
+    before = {k:dict(v, parentId='r') for k,v in before.items()}
+    after = {k:dict(v, strikeout=False) for k,v in before.items()}
+    after['dev']['value'] = ref['uuid']
+    after['uid']['zIndex'], after['name']['zIndex'] = 10,11
+    disk = {k:dict(v, yAxisDirection='up',zIndex=z) for (k,v), z in zip(before.items(),[-2,1,2,-5,27])}
+    for k in ('ref','name'):
+        disk[k]['y'] *= -1
+    for k in ('sym','ref'):
+        disk[k]['strikeout'] = False
+    disk['dev']['value'] = ref['uuid']
+    if case == 'unsupported_layer': disk['sym']['zIndex'] = 0
+    if case == 'disk_title': disk['ref']['value'] = 'other'
+    if case == 'sort': after['name']['zIndex'] = 8
+    if case == 'disk_owner': disk['dev']['parentId'] = 'other'
+    if case == 'sink': after['uid']['value'] = 'other'
+    if case == 'missing_device': before['dev']['value'] = ref['uuid']
+    if case == 'unknown_style': after['name']['fontSize'] = 15
+    if case == 'hidden': disk['name']['valueVisible'] = False
+    if case == 'no_order': disk['name']['zIndex'] = 2
+
+    def capture(fields):
+        return snapshot('|\n'.join([json.dumps(dict(type='COMPONENT',id='r')) + '||' + json.dumps(component),
+                                     source(fields)['source']]))
+    args = (capture(before), capture(after), {'ATTR':disk}, {'r':{v['key'] for v in before.values()}},
+            {'r':ref}, [] if case == 'no_receipt' else ['r'])
+    if case == 'ok':
+        assert serialized_defaults(*args)['replacement_layers'] == ['r']
+    else:
+        with pytest.raises(ValueError):
+            serialized_defaults(*args)

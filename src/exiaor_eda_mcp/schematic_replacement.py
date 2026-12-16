@@ -616,6 +616,11 @@ async def replacement_apply(w, p):
                                    for item in plan['items']])
     if fresh != plan:
         raise ValueError('Replacement plan, page or library data is stale')
+    job = p.get('_job_id')
+    if job:
+        from .schematic_persistence_review import window_key
+        w.service.jobs.update(job, replacement_window_digest=window_key(w.service, p),
+                              replacement_plan_id=plan_id)
     result = {'state': 'attempted', 'plan_id': plan_id, 'items': [], 'replayed': False, 'save_all_used': False}
     expected = plan['fingerprint']
     for item in plan['items']:
@@ -628,12 +633,21 @@ async def replacement_apply(w, p):
             before = w.store.get(backup['backup_id'])
             entry.update(state='attempted', backup_id=backup['backup_id'], before_fingerprint=expected)
             result.setdefault('backup_id', backup['backup_id'])
+            if job and len(result['items']) == 1:
+                w.service.jobs.update(job, backup=backup)
             w.store.operation_receipt(key, result)
             entry.update(await _replace_item(w, p, item, before, entry, lambda: w.store.operation_receipt(key, result),
                                              capability.get('scoped_component_replacement_stage') is True))
             if entry['state'] != 'replaced':
                 break
             expected = entry['fingerprint']
+            if job and len(result['items']) == len(plan['items']):
+                from .schematic_reopen import component_digest
+                native = await w.api(p, 'sch_PrimitiveComponent.getAll')
+                if (await w.capture(p))['fingerprint'] != expected:
+                    raise ValueError('Schematic changed during final replacement readback')
+                w.service.jobs.update(job, replacement_component_digest=component_digest(native))
+                result['after_fingerprint'] = expected
         except BaseException as error:
             entry.update(state='needs_review', error=str(error))
             result.update(state='needs_review', requires_attention=True)
