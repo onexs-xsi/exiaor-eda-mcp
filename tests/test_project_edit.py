@@ -108,7 +108,8 @@ def copy_host(demo, tmp_path, monkeypatch):
         if token!='b'*64:
             file.write_bytes(file.read_bytes()+b'\n')
         (window.index.parent/'private.cache').write_bytes(b'do not export')
-        return dict(state='verified',acceptance='verified_persistence')
+        return dict(state='verified',acceptance='verified_persistence',review_token=token,
+                    readback=dict(closed=True,reopened=True,persistence_verified=True,current_state_verified=True))
     monkeypatch.setattr(host,'renderer',renderer)
     monkeypatch.setattr(jobs,'run',run)
     return profile,page,calls
@@ -126,7 +127,9 @@ def test_preview_and_export_never_touch_input_or_include_private_cache(demo,tmp_
     receipt=edit.edit(*args,data=GRAPHIC,token=preview['review_token'],output=out)
     assert edit._inspect(demo)==original and receipt['source_unchanged'] and calls[-1]=='closed'
     assert edit._inspect(receipt['output'])['fingerprint']==receipt['output_fingerprint']
-    assert json.loads((out/'receipt.json').read_text('utf8'))==receipt
+    stored = json.loads((out/'receipt.json').read_text('utf8'))
+    assert stored == {k:v for k,v in receipt.items() if k != 'receipt_sha256'}
+    assert edit.verify(demo, out, receipt['receipt_sha256'])['receipt_hash_checked']
     assert receipt['verified_page_sha256']==edit._inspect(receipt['output'])['pages'][0]['sha256']
     assert len(receipt['editor_source_sha256'])==64 and len(receipt['source_path_sha256'])==64
     assert not (out/'private.cache').exists()

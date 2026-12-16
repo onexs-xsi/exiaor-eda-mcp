@@ -29,7 +29,7 @@ def _bounded(directory, function, *args, **kwargs):
         if function is project_edit.edit:
             # Keep retrieval and handoff possible even when the plan exceeds the response budget.
             for key in ('document_id', 'review_token', 'output', 'output_fingerprint', 'verified_page_sha256',
-                        'source_unchanged', 'private_window_closed'):
+                        'source_unchanged', 'private_window_closed', 'receipt_sha256'):
                 if key in result:
                     packed[key] = result[key]
         return packed
@@ -107,3 +107,15 @@ def register(registrar, settings, request):
                 allow_remove=allow_remove, allow_connectivity=allow_connectivity_change, cancel=cancel)
         finally:
             cancel.set()
+
+
+    @registrar.tool(domain='review', structured_output=True, annotations=read)
+    async def eprj3_verify(
+        source: Annotated[str, Field(min_length=1, max_length=4096)],
+        copy: Annotated[str, Field(min_length=1, max_length=4096)],
+        expected_receipt_sha256: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
+    ) -> dict[str, Any]:
+        """Compare the original saved source, exported schematic copy and its receipt.json without opening EDA.
+        Pass the independent receipt_sha256 from eprj3_edit when available. A consistent result confirms
+        file agreement only. It does not authenticate the author, rerun native checks or assess electrical rules."""
+        return await asyncio.to_thread(project_edit.verify, source, copy, expected_receipt_sha256)

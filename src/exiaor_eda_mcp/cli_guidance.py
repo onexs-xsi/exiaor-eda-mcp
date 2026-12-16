@@ -10,7 +10,8 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
    Omit edit for inventory, add one edit for preview. Inspect the full plan (artifact_slice if needed).
    After approval send that same edit with review_token and a new output_dir outside the original.
    Removal and net changes also need allow_remove or allow_connectivity_change. Retain the source.
-   Check verified_persistence and receipt.json. If interrupted, inspect the output before another call.
+   Check verified_persistence and keep receipt_sha256 separately. Use eprj3_verify on source and copy
+   with expected_receipt_sha256 for a local disk comparison. If interrupted, inspect output before retrying.
 3. Live schematic tree or active page evidence: jlceda_cli_sessions then jlceda_cli_inspect.
    Use an explicit alive CLI session_id. For page evidence also pass project_id and document_id.
 4. For live actions and selection use eda_sessions then eda_documents. Choose an explicit visible

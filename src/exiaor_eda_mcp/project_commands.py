@@ -8,7 +8,7 @@ from . import jlc_cli
 from .project_check import analyze_project, export_report
 from .jlc_review import FORMATS, review_project
 
-COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit')
+COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit', 'eprj3-verify')
 
 
 def project_command(argv, profile):
@@ -22,6 +22,11 @@ def project_command(argv, profile):
         parser.add_argument('--output-dir', help='New folder for the schematic-only project and receipt')
         parser.add_argument('--allow-remove', action='store_true')
         parser.add_argument('--allow-connectivity-change', action='store_true')
+    if argv[0] == 'eprj3-verify':
+        parser.description = 'Compare the saved source and exported schematic copy against receipt.json offline.'
+        parser.add_argument('--source', type=Path, required=True, help='Original .eprj3 file or single-project folder')
+        parser.add_argument('--copy', type=Path, required=True, help='Exported .eprj3 file or its folder')
+        parser.add_argument('--expected-receipt-sha256', help='Independent receipt_sha256 returned at export')
     if argv[0] == 'jlc-sessions':
         parser.add_argument('--all', action='store_true', help='Include hidden and inactive diagnostic rows')
     if argv[0] == 'jlc-inspect':
@@ -55,6 +60,9 @@ def project_command(argv, profile):
             result = edit(profile, args.source, args.document_id, data=request, token=args.apply,
                           output=args.output_dir, allow_remove=args.allow_remove,
                           allow_connectivity=args.allow_connectivity_change)
+        elif argv[0] == 'eprj3-verify':
+            from .project_edit import verify
+            result = verify(args.source, args.copy, args.expected_receipt_sha256)
         elif argv[0] == 'jlc-sessions':
             result = jlc_cli.session_report(include_inactive=args.all)
         elif argv[0] == 'jlc-inspect':

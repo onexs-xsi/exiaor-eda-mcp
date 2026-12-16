@@ -240,7 +240,8 @@ $review.plan | ConvertTo-Json -Depth 20
 核对 `state=planned`、图页 ID、修改前后内容、接点和显示差异。确认后执行下列命令。每次执行须指定新的输出目录。
 
 ```powershell
-& $eda @cmd --input .\edit.json --apply $review.review_token --output-dir .\checked-copy
+$saved = & $eda @cmd --input .\edit.json --apply $review.review_token --output-dir .\checked-copy | ConvertFrom-Json
+$saved | Select-Object state, acceptance, output, receipt_sha256
 ```
 
 - 省略 `--input` 会返回器件、标注、图形、引脚和线网清单。`--input -` 从标准输入读取一个 UTF-8 JSON 对象。执行时会重新核对输入、源路径、工程指纹、图页、预览、编辑器和程序构建。移动工程或更换程序后请重新预览。
@@ -259,6 +260,16 @@ $request | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 .\preview.json
 ```
 
 若返回 `response_mode=artifact`，先用 `artifact_slice` 分页审阅 `artifact_id` 对应的完整计划。确认后在同一请求中增加 `review_token` 和工程外的新目录 `output_dir`。涉及删除器件或改变连通性时，按操作明确设置 `allow_remove` 或 `allow_connectivity_change` 为 `true`。使用 `pipe` 时把整个请求对象放在 `arguments`，工具名为 `eprj3_edit`。请等待隐藏窗口关闭，单次调用超时建议设为 660 秒。
+
+### 复核已经导出的副本
+
+导出时，把执行结果返回的 `receipt_sha256` 单独保存在副本之外。下面的命令只读磁盘，无需启动 EDA。原工程要保持在预览时的位置。导出的副本可以整体移动，需保留索引、`sch/` 和同级 `receipt.json`。
+
+```powershell
+& $eda eprj3-verify --source .\demo --copy .\checked-copy --expected-receipt-sha256 $saved.receipt_sha256
+```
+
+对应 MCP 工具为 `eprj3_verify(source, copy, expected_receipt_sha256)`。检查覆盖原工程和副本索引、目标页身份与内容、其他图页和保存重开记录。成功时返回 `state=consistent`，`unchanged_pages` 为未变图页数。未提供独立摘要时，`receipt_hash_checked=false`，只能核对文件间的一致性。文件不符、缺少回执或旧回执缺少退出时的校验信息时，命令退出码为 `2`。这项检查不验证作者身份，也不会重新打开图纸或执行电气规则检查。
 
 ## 系统架构
 
@@ -352,7 +363,7 @@ $LASTEXITCODE  # 0
 .\OTool-EDA-CLI.exe jlc-inspect --session 12345
 ```
 
-MCP 对应工具为 `eprj3_check`、`eprj3_review`、`eprj3_edit`、`jlceda_cli_sessions` 和 `jlceda_cli_inspect`。详见[图文示例](https://exiaor.onexs.xyz/wiki/#project-check)。
+MCP 对应工具为 `eprj3_check`、`eprj3_review`、`eprj3_edit`、`eprj3_verify`、`jlceda_cli_sessions` 和 `jlceda_cli_inspect`。详见[图文示例](https://exiaor.onexs.xyz/wiki/#project-check)。
 
 在工作台「工程检查」勾选「隔离复核」，可选 PDF、SVG、PNG、BOM、网表。安装带官方 CLI 的专业版后即可检查已保存的本地文件。命令行示例使用上面创建的示例工程。
 
