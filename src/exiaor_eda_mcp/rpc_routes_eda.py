@@ -341,6 +341,26 @@ async def _preview_save_scope(service, p):
     return await preview(service, p)
 
 
+async def _wire_inventory(service, p):
+    from .schematic_wire_job import inventory
+    return await inventory(service, p)
+
+
+async def _preview_wires(service, p):
+    from .schematic_wire_job import preview
+    return await preview(service, p)
+
+
+def _prepare_wires(service, p):
+    from .schematic_wire_job import prepare
+    return prepare(service, p)
+
+
+async def _apply_wires(service, p):
+    from .schematic_persistence_job import verify
+    return await verify(service, p, wires=True)
+
+
 async def _preview_graphics(service, p):
     from .schematic_graphics_job import preview
     return await preview(service, p)
@@ -379,6 +399,12 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('documents.close', _documents_close, scope='project', skip_auto_activate=True),
         RpcRoute('schematic.save_scope', _preview_save_scope, scope='project', is_read=True,
                  skip_auto_activate=True, explicit_project=True),
+        RpcRoute('schematic.wire_inventory', _wire_inventory, scope='document', is_read=True, skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, bounded_plan_operation='schematic.wire_inventory'),
+        RpcRoute('schematic.wire_plan', _preview_wires, scope='project', is_read=True, skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, bounded_plan_operation='schematic.wire_plan'),
+        RpcRoute('schematic.wire_apply', _apply_wires, scope='project', skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, prepare_job=_prepare_wires),
         RpcRoute('schematic.graphics_plan', _preview_graphics, scope='project', is_read=True, skip_auto_activate=True,
                  explicit_project=True, job_capable=True, bounded_plan_operation='schematic.graphics_plan'),
         RpcRoute('schematic.graphics_apply', _apply_graphics, scope='project', skip_auto_activate=True,

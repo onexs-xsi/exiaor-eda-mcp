@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import math
 
+from shapely import STRtree
 from shapely.geometry import LineString, Point
 
 from .connected_workflows import _point, _segments, route_pin_moves
@@ -58,12 +59,13 @@ def _contacts(snapshot, pins):
     """Include disconnected pins and pin-to-pin contacts in the invariant."""
     segments = _segments(snapshot)
     owners, wires = defaultdict(list), {}
+    tree = STRtree([s['shape'] for s in segments])
     for pid, pin in sorted(_pin_map(pins).items()):
         for aid, row in sorted(pin.items()):
             xy = _point(row['X'], row['Y'])
             owners[xy].append((pid, aid))
             point = Point(xy)
-            wires[pid, aid] = sorted({s['wire'] for s in segments if s['shape'].covers(point)})
+            wires[pid, aid] = sorted({segments[i]['wire'] for i in tree.query(point, predicate='intersects')})
     return fingerprint([sorted(wires.items()), sorted(owners.values())])
 
 
@@ -79,6 +81,8 @@ def _wire_model(snapshot, wires):
     result = {}
     for row in wires:
         key, line = row['PrimitiveId'], row.get('Line')
+        if isinstance(line, list) and line and all(isinstance(s, list) and len(s) == 4 for s in line):
+            line = [value for segment in line for value in segment]
         if not isinstance(line, list) or not line or len(line) % 4:
             raise ValueError(f'Unverified native line representation on {key}')
         if _canonical_lines([line[i:i+4] for i in range(0, len(line), 4)]) != _canonical_lines(groups[key]):

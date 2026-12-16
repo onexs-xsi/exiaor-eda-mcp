@@ -175,6 +175,16 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 修改或删除时提供原 `kind` 及 `primitive_id`，分别使用 `update` 或 `delete`。检查预览中的 `before` 和 `after`。在有效租约下确认独占编辑，使用同一调用方和 `plan_id` 调用 `schematic_graphics_apply`。核对 `graphics_verified`、`pins_and_wires_unchanged`、`persistence_verified` 和图面。任务保留编辑前与保存前的两份备份。
 
+**导线编辑**　用 `schematic_wire_inventory` 读取当前原理图的端点、原生引脚编号、网络和指纹。向 `schematic_wire_plan` 提交同一指纹及 `changes`，坐标为 10 mil，路径必须正交。每次最多 32 条。
+
+| action | 参数和检查 |
+| --- | --- |
+| `reroute` | 给原 `primitive_id` 和 `points`。保留端点、引脚接触、线间交点和网络名。可用 `label` 指定路径上的标签位置 |
+| `connect` | 给两个未接线且未标记 NC 的 `terminal_ids`、明确的 `net` 和经过这两个端点的 `points`。新名称中的 ASCII 字母转为大写 |
+| `delete` | 给原 `primitive_id`、原 `net` 和完整的 `terminal_ids`。不会自动删除任何器件 |
+
+在单张可编辑图页和有效租约下，核对预览中的路径、网络和引脚。使用 `schematic_wire_apply` 提交计划，确认独占编辑，连接或删除还要设置 `allow_connectivity_change=true`。核对 `terminal_contacts_verified` 和 `persistence_verified`。这项检查只覆盖当前页。跨页同名网络可能连通，需要单独复核工程网表。总线、分支和不明交点不适用。
+
 **带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。无法判定连接或包含总线时停止。
 
 ## 系统架构

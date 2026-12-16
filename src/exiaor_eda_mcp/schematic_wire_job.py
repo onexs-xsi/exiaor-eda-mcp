@@ -1,0 +1,80 @@
+"""Scoped wire inventory, intent preview, exact write and post-edit electrical evidence."""
+import asyncio
+
+from . import embedded_devices, schematic_source_job as common, schematic_wires as wires
+from .schematic_pose import _wire_model
+from .store import fingerprint
+
+WORKFLOW = 'schematic-wires'
+
+
+async def inventory(service, p):
+    w = service.workflows
+    p = {**p, 'kind': 'sch'}
+    identity = common._identity(service, p)
+    if (await w.check_target(p)).get('documentType') != 1:
+        raise ValueError('Select the active schematic first')
+    page = await w.capture(p)
+    components = await w.api(p, 'sch_PrimitiveComponent.getAll')
+    proof, pins, native = await embedded_devices.measure(w, p, page['source'], components)
+    terms = wires.terminals(components, pins)
+    geometry = await asyncio.to_thread(wires.contacts, page, terms)
+    _wire_model(page, native)
+    if identity != common._identity(service, p) or (await w.capture(p))['fingerprint'] != page['fingerprint']:
+        raise ValueError('The window or source changed during inventory')
+    nets = {row['PrimitiveId']: row['Net'] for row in native}
+    return dict(fingerprint=page['fingerprint'], wire_count=proof['wire_count'], pin_count=proof['pin_count'],
+                units='10mil', terminals=terms, crossings=geometry['crossings'],
+                wires=[dict(primitive_id=key, net=nets[key], lines=geometry['lines'][key], terminal_ids=ids)
+                       for key, ids in sorted(geometry['pins'].items())])
+
+
+async def preview(service, p):
+    w = service.workflows
+    p, identity, group, opened, before, components, proof, pins, native = await common.inspect(w, p)
+    _, ops, wanted, target = await asyncio.to_thread(
+        wires.build, before, components, pins, native, proof, p.get('changes'))
+    await common.check_preview(w, p, identity, group, opened, before)
+    plan = dict(workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
+                changes=p['changes'], target_fingerprint=target, operations=ops, wanted=wanted)
+    key = w.store.save(WORKFLOW, plan)
+    terms = wires.terminals(components, pins)
+    affected = {k for op in ops for k in op['terminal_ids']}
+    return dict(state='planned', plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
+                component_count=len(components), pin_count=proof['pin_count'], wire_count=proof['wire_count'],
+                changes=ops, terminals={key: terms[key] for key in sorted(affected)}, units='10mil',
+                connectivity_change=wanted['connectivity_changed'],
+                scope='Active page contacts. Named nets can join other sheets. Review the project netlist separately.')
+
+
+def prepare(service, p):
+    plan = common.load(service, p, WORKFLOW)
+    if plan['wanted']['connectivity_changed'] and p.get('allow_connectivity_change') is not True:
+        raise ValueError('Connection changes require explicit allow_connectivity_change=true after reviewing terminals')
+    return common.prepare(service, p, WORKFLOW)
+
+
+async def apply(w, p, before, components, group, checkpoint, exact_scope, progress):
+    plan = common.load(w.service, p, WORKFLOW)
+    proof, pins, native = await embedded_devices.measure(w, p, before['source'], components)
+    if proof != plan['proof']:
+        raise ValueError('Native electrical model changed since wire review')
+    source, ops, wanted, target = await asyncio.to_thread(
+        wires.build, before, components, pins, native, proof, plan['changes'])
+    if plan['target_fingerprint'] != target or fingerprint(plan['operations']) != fingerprint(ops) or wanted != plan['wanted']:
+        raise ValueError('Wire preview no longer matches the active page')
+    after, defaults, receipt = await common.write(w, p, before, group, checkpoint, exact_scope, progress,
+                                                  source, WORKFLOW, 'wires')
+    current = await w.api(p, 'sch_PrimitiveComponent.getAll')
+    result, pins, native = await embedded_devices.measure(w, p, after['source'], current)
+    if any(result[k] != v for k, v in proof.items() if k not in ('wire_digest', 'wire_count')):
+        raise ValueError('Wire edit changed a component, pin or project')
+    geometry = wires.contacts(after, wires.terminals(current, pins))
+    if (_wire_model(after, native) != wanted['wire_properties']
+            or fingerprint(geometry['pins']) != wanted['contacts']):
+        raise ValueError('Native wire readback differs from the reviewed net, style or contacts')
+    details = dict(plan_id=p['plan_id'], original_fingerprint=plan['fingerprint'], edit_backup_id=progress['edit_backup_id'],
+                   empty_wire_attributes=defaults, components_and_pins_unchanged=True, wire_edits=ops,
+                   connectivity_changed=wanted['connectivity_changed'], terminal_contacts_verified=True)
+    w.store.operation_receipt(receipt, dict(job_id=p['_job_id'], state='read_back', **details))
+    return after, result, details

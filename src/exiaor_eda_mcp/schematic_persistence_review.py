@@ -4,7 +4,7 @@ from .store import fingerprint
 
 
 OPERATIONS = {'schematic.save_reopen_verify', 'schematic.annotation_apply', 'component.transform_apply',
-              'schematic.graphics_apply'}
+              'schematic.graphics_apply', 'schematic.wire_apply'}
 
 
 def window_key(service, p):

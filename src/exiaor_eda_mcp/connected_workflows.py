@@ -9,6 +9,7 @@ from copy import deepcopy
 import math
 import json
 
+from shapely import STRtree
 from shapely.geometry import LineString, Point
 from shapely.ops import unary_union
 
@@ -195,15 +196,31 @@ def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires,
         for pin in items:
             anchors[_point(pin.get('X'),pin.get('Y'))].append((key,str(pin.get('PinNumber'))))
     cuts = set(anchors) | {p for s in source for p in (s['a'],s['b'])}
-    for i,a in enumerate(source):
-        for b in source[i+1:]:
+    index = STRtree([s['shape'] for s in source])
+    touching_groups = set()
+    for i, a in enumerate(source):
+        for j in index.query(a['shape'], predicate='intersects'):
+            if j <= i:
+                continue
+            b = source[j]
+            if a['wire'] != b['wire']:
+                touching_groups.update([a['wire'], b['wire']])
             contact = a['shape'].intersection(b['shape'])
-            if contact.geom_type == 'Point':cuts.add(tuple(contact.coords[0]))
-            elif not contact.is_empty and a['wire'] == b['wire']:
+            if contact.geom_type == 'Point':
+                cuts.add(tuple(contact.coords[0]))
+            elif a['wire'] == b['wire']:
                 raise ValueError('Overlapping native wire segments are ambiguous')
+
+    def owners_at(xy):
+        return {source[i]['wire'] for i in index.query(Point(xy), predicate='intersects')}
+
     edges=[]; degree=Counter()
+    positions = sorted(cuts)
+    markers = [Point(xy) for xy in positions]
+    marker_index = STRtree(markers)
     for s in source:
-        points=sorted((p for p in cuts if s['shape'].covers(Point(p))), key=lambda p:s['shape'].project(Point(p)))
+        hits = marker_index.query(s['shape'], predicate='covers')
+        points = [positions[i] for i in sorted(hits, key=lambda j: s['shape'].project(markers[j]))]
         for a,b in zip(points,points[1:]):
             edge={'wire':s['wire'],'a':a,'b':b,'horizontal':a[1]==b[1]};edges.append(edge)
             degree[(s['wire'],a)]+=1;degree[(s['wire'],b)]+=1
@@ -212,7 +229,7 @@ def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires,
         old,new=tuple(move['before']),tuple(move['after'])
         if old == new:
             continue
-        owners=sorted({s['wire'] for s in source if s['shape'].covers(Point(old))})
+        owners=sorted(owners_at(old))
         if not owners:
             # Direct pin-to-pin contacts cannot be left behind by translation.
             if len(anchors[old]) > 1:raise ValueError('Direct pin-to-pin contact has no supported wire geometry')
@@ -231,12 +248,9 @@ def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires,
             if not any(t['points']==tail['points'] and t['wire']==tail['wire'] for t in tails):tails.append(tail)
     if require_wires and not affected:
         raise ValueError('No selected pin has a supported wire connection; use the unwired transform workflow')
-    for i,a in enumerate(source):
-        for b in source[i+1:]:
-            if a['wire']!=b['wire'] and (a['wire'] in affected or b['wire'] in affected) and a['shape'].intersects(b['shape']):
-                # Splitting a crossing into submitted endpoints can create a
-                # junction even when the old native groups were unconnected.
-                raise ValueError('Existing cross-group wire contact has unsupported junction semantics')
+    if affected & touching_groups:
+        # Splitting a crossing into submitted endpoints may create a junction.
+        raise ValueError('Existing cross-group wire contact has unsupported junction semantics')
     for wire in affected:
         adjacency=defaultdict(set)
         for edge in edges:
@@ -259,10 +273,15 @@ def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires,
     # Compare path intersections to original graph adjacency. Adjacent segments
     # may meet at their original (possibly translated) node, never at a new
     # crossing or overlap. Existing separate wire groups keep exact contacts.
-    for i,a in enumerate(paths):
-        for b in paths[i+1:]:
+    shapes = [LineString(path['points']) for path in paths]
+    paths_index = STRtree(shapes)
+    for i, a in enumerate(paths):
+        for j in paths_index.query(shapes[i], predicate='intersects'):
+            if j <= i:
+                continue
+            b = paths[j]
             if a['wire'] not in affected and b['wire'] not in affected:continue
-            hit=LineString(a['points']).intersection(LineString(b['points']))
+            hit=shapes[i].intersection(shapes[j])
             if hit.is_empty:continue
             shared={a['a'],a['b']} & {b['a'],b['b']}
             allowed={node_moves.get(n,n) for n in shared}
@@ -272,16 +291,15 @@ def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires,
     moving={(m['primitive_id'],m['pin_number']):tuple(m['after']) for m in pin_moves}
     for old, identities in anchors.items():
         for terminal in identities:future_anchors[moving.get(terminal,old)].add(terminal)
+    original_positions = {terminal: xy for xy, rows in anchors.items() for terminal in rows}
     for pt, terminals in future_anchors.items():
-        if len(terminals)>1:
-            old_points={next(old for old,items in anchors.items() if terminal in items) for terminal in terminals}
-            if len(old_points)>1:raise ValueError('Translation introduces a new pin-to-pin contact')
-        for path in paths:
-            if not LineString(path['points']).covers(Point(pt)):continue
-            for terminal in terminals:
-                old=next(old for old,items in anchors.items() if terminal in items)
-                if not any(s['wire']==path['wire'] and s['shape'].covers(Point(old)) for s in source):
-                    raise ValueError('Local route introduces a new wire-to-pin contact')
+        old_points = {original_positions[terminal] for terminal in terminals}
+        if len(old_points) > 1:
+            raise ValueError('Translation introduces a new pin-to-pin contact')
+        old_wires = owners_at(next(iter(old_points)))
+        for i in paths_index.query(Point(pt), predicate='intersects'):
+            if paths[i]['wire'] not in old_wires:
+                raise ValueError('Local route introduces a new wire-to-pin contact')
     wires=[]
     for key in sorted(affected):
         line=[[a[0],a[1],b[0],b[1]] for p in paths if p['wire']==key for a,b in zip(p['points'],p['points'][1:])]

@@ -66,6 +66,16 @@ class ComponentPlacement(LibraryReference):
     addIntoBom: bool | None = None
     addIntoPcb: bool | None = None
 
+class WireEdit(Contract):
+    action: Literal['reroute', 'connect', 'delete']
+    primitive_id: Identifier | None = Field(default=None, description='Existing wire group ID for reroute or delete.')
+    terminal_ids: list[Identifier] | None = Field(default=None, max_length=2, description='Exact pin primitive IDs for connect or delete.')
+    net: str | None = Field(default=None, max_length=128, description='Explicit new net for connect, or exact existing name for delete.')
+    points: list[Annotated[list[Finite], Field(min_length=2, max_length=2)]] | None = Field(
+        default=None, min_length=2, max_length=128, description='Orthogonal path in native API 10mil units.')
+    label: list[Finite] | None = Field(default=None, min_length=2, max_length=2, description='NET label point on the path.')
+
+
 class GraphicEdit(Contract):
     action: Literal['create', 'update', 'delete']
     kind: Literal['rectangle', 'circle', 'arc', 'polyline', 'text']
