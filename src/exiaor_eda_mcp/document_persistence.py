@@ -15,7 +15,7 @@ CLOSE_MAX_POLLS = 60
 CLOSE_POLL_INTERVAL = .1
 
 
-def save_scope(tree, project, schematic, pages, target):
+def save_scope(tree, project, schematic, pages, target, *, conflicts=None):
     tabs=[]
     def visit(node):
         if not isinstance(node,dict):raise ValueError('Unreadable native editor tree')
@@ -23,7 +23,8 @@ def save_scope(tree, project, schematic, pages, target):
         tabs.extend(node.get('tabs',[]))
     visit(tree)
     if len(tabs)>200:raise ValueError('Editor save scope exceeds its bound')
-    selected=[];conflicts=[]
+    selected = []
+    blocked = []
     for tab in tabs:
         data=tab.get('data') or {}
         kind=data.get('doctype')
@@ -36,20 +37,22 @@ def save_scope(tree, project, schematic, pages, target):
                     'different project' if data.get('pid')!=project else
                     'different schematic' if data.get('data-schematic-uuid')!=schematic else
                     'page or tab identity mismatch')
-            conflicts.append(f"{tab.get('title') or tab.get('tabId')!r} "
+            blocked.append(f"{tab.get('title') or tab.get('tabId')!r} "
                              f"(tab_id={tab.get('tabId')!r}, type={kind!r}, project={data.get('pid')!r}, "
                              f"unsaved={tab.get('isUnSaved')!r}): {reason}")
             continue
         selected.append((doc,tab['tabId']))
-    if conflicts:
+    if conflicts is not None:
+        conflicts.extend(blocked)
+    elif blocked:
         raise ValueError('Save All would affect documents outside the selected schematic: '
-                         + '; '.join(conflicts) + '; close was not attempted')
+                         + '; '.join(blocked) + '; close was not attempted')
     if not selected or len({v[0] for v in selected})!=len(selected) or target not in {v[0] for v in selected}:
         raise ValueError('Target is not a unique opened schematic page')
     return sorted(selected)
 
 
-async def _current_save_scope(w,p):
+async def _current_save_scope(w,p, *, conflicts=None):
     await w.check_target(p)
     info=await w.api(p,'dmt_Schematic.getCurrentSchematicInfo')
     if (not isinstance(info,dict) or info.get('parentProjectUuid')!=p['project_id']
@@ -59,7 +62,7 @@ async def _current_save_scope(w,p):
     ids={page.get('uuid') for page in info['page']}
     if len(ids)!=len(info['page']) or any(not isinstance(doc,str) or not doc for doc in ids):
         raise ValueError('Current schematic page identities are inconsistent')
-    opened=save_scope(await native_editor_tabs(w,p),p['project_id'],info['uuid'],ids,p['document_id'])
+    opened=save_scope(await native_editor_tabs(w,p),p['project_id'],info['uuid'],ids,p['document_id'], conflicts=conflicts)
     return info['uuid'],opened
 
 

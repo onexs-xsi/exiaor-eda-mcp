@@ -56,15 +56,27 @@ def register(registrar, settings, request):
             session=session, project_id=project_id, document_id=document_id, expected_fingerprint=expected_fingerprint,
             changes=changes, exclusive_editor_control=exclusive_editor_control)})
 
+    @registrar.tool(domain='schematic', annotations=read, structured_output=True)
+    async def schematic_save_scope(session: str, project_id: str, document_id: str) -> dict[str, Any]:
+        """Preview native Save All on the active schematic without switching tabs or saving. Lists opened pages, sibling_ids and conflicts. An outside or unverified tab blocks saving. For multiple pages review a geometry snapshot of each page and claim each lease before using scope_id with schematic_save_reopen_verify."""
+        return await request(settings, 'schematic.save_scope', dict(session=session, project_id=project_id,
+                                                                   document_id=document_id))
+
     @registrar.tool(domain='schematic', annotations=write, structured_output=True)
     async def schematic_save_reopen_verify(session: str, project_id: str, document_id: str,
                                            expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
                                            exclusive_editor_control: StrictBool = False,
-                                           text_patch_job_id: Annotated[str, Field(pattern='^[0-9a-f]{32}$')] | None = None) -> dict[str, Any]:
-        """Back up, save, close and reopen the active local schematic as a persistent job. Requires the only editable page, this client's eda_document_claim lease, and its edited schematic_snapshot(include_semantics=False) fingerprint. After a successful schematic_text_patch pass its job_id as text_patch_job_id to bind the exact patch receipt and embedded part, pin and wire checks. Pass exclusive_editor_control=True only if no manual editing will occur until the job ends. Keep the lease alive. No atomic UI lock. Poll engineering_job_status and require result.persistence_verified=True. Never repeat uncertain writes. This checks the reopened tab and native model, without restarting the application."""
+                                           text_patch_job_id: Annotated[str, Field(pattern='^[0-9a-f]{32}$')] | None = None,
+                                           allow_schematic_save_all: StrictBool = False,
+                                           scope_id: Annotated[str, Field(pattern='^[0-9a-f]{32}$')] | None = None,
+                                           sibling_fingerprints: dict[str, str] | None = None) -> dict[str, Any]:
+        """Back up, save, close and reopen the active local schematic as a persistent job. Requires this client's eda_document_claim lease and the edited schematic_snapshot(include_semantics=False) fingerprint. Defaults to one editable page. To save every open page of the same schematic, explicitly set allow_schematic_save_all=True with a schematic_save_scope scope_id, leases for all pages, and sibling_fingerprints mapping every other page ID to its reviewed fingerprint. This navigates and backs up siblings, verifies them after saving and reopens only the target. After a successful schematic_text_patch pass its job_id as text_patch_job_id to bind the exact patch receipt and embedded part, pin and wire checks. Pass exclusive_editor_control=True only if no manual editing will occur until the job ends. Keep the lease alive. No atomic UI lock. Poll engineering_job_status and require result.persistence_verified=True. Never repeat uncertain writes. This checks the reopened tab and native model, without restarting the application."""
         return await request(settings, 'job.submit', {'operation': 'schematic.save_reopen_verify', 'parameters': dict(
             session=session, project_id=project_id, document_id=document_id,
             expected_fingerprint=expected_fingerprint, exclusive_editor_control=exclusive_editor_control,
+            **({'allow_schematic_save_all': True} if allow_schematic_save_all else {}),
+            **({'scope_id': scope_id} if scope_id is not None else {}),
+            **({'sibling_fingerprints': sibling_fingerprints} if sibling_fingerprints is not None else {}),
             **({'text_patch_job_id': text_patch_job_id} if text_patch_job_id is not None else {}))})
 
     @registrar.tool(domain='schematic', annotations=create, structured_output=True)

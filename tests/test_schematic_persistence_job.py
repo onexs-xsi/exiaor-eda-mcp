@@ -219,3 +219,102 @@ async def test_save_proves_the_exact_edit_receipt_and_both_backups(service):
     assert result['edit_receipt_verified'] and result['text_patch_job_id'] == key
     assert result['edit_backup_id'] == backup != result['backup_id']
     assert service.call.writes == ['save', 'close', 'open']
+
+
+OTHER = dict(DOC, id='b', tab_id='b@project')
+SECOND = SOURCE.replace('"uuid":"a"', '"uuid":"b"')
+SECOND_FP = content_fingerprint(parse_source(SECOND, OTHER, 'sch'))
+
+
+class TwoPages(Native):
+    active = 'a'
+    failure_mode = None
+
+    async def __call__(self, session, action, p, **kwargs):
+        self.failure = 'sibling'
+        path = p.get('path')
+        if action == 'documents.ready':
+            return {'current': OTHER if self.active == 'b' else DOC}
+        if action == 'documents.activate':
+            self.active = 'a'
+        if action == 'schematic.native':
+            if p['mode'] == 'persist':
+                assert p['doc_ids'] == ['a', 'b']
+                return dict(document=DOC, persistence=dict(state='persisted'))
+            return dict(document=OTHER if self.active == 'b' else DOC, canvas=dict(state='ready'))
+        if path == 'dmt_EditorControl.activateDocument':
+            self.active = p['args'][0].split('@')[0]
+            self.writes.append('select ' + self.active)
+            return True
+        if path == 'dmt_SelectControl.getCurrentDocumentInfo' and self.active == 'b':
+            return dict(uuid='b', parentProjectUuid='project', documentType=1, tabId='b@project')
+        if path == 'sys_FileManager.getDocumentSource' and self.active == 'b':
+            if ((self.failure_mode == 'saved' and 'save' in self.writes)
+                    or (self.failure_mode == 'reopened' and self.reopened)):
+                return SECOND.replace('edited', 'changed')
+            return SECOND
+        if path == 'dmt_EditorControl.closeDocument':
+            self.active = 'b'
+        result = await super().__call__(session, action, p, **kwargs)
+        if action == 'documents.list':
+            result['current'] = DOC if self.active == 'a' else OTHER
+        if path == 'dmt_EditorControl.getTabsBySplitScreenId' and self.failure_mode == 'foreign':
+            result['tabs'][-1]['data']['data-schematic-uuid'] = 'outside'
+        return result
+
+
+async def preview_two(service):
+    return await service.dispatch('schematic.save_scope', {**TARGET, '_client':OWNER})
+
+
+async def test_preview_blocks_foreign_schematic_without_navigating(service):
+    service.call = TwoPages(service)
+    service.call.failure_mode = 'foreign'
+    preview = await preview_two(service)
+    assert preview['state'] == 'blocked' and 'scope_id' not in preview
+    assert 'different schematic' in preview['conflicts'][0]
+    assert not service.call.writes
+
+
+@pytest.mark.parametrize('failure', ['lease', 'approval', 'mismatch', 'window', 'target', 'missing'])
+async def test_multi_page_requires_own_preview_and_all_leases_before_scheduling(service, failure):
+    service.call = TwoPages(service)
+    preview = await preview_two(service)
+    if failure != 'lease':
+        await service.coordinator.claim('host', 'project', 'b', OWNER)
+    if failure == 'window':
+        service.extensions['host']['instance_id'] = 'other'
+    args = dict(scope_id=preview['scope_id'], allow_schematic_save_all=failure != 'approval',
+                sibling_fingerprints={'other' if failure == 'mismatch' else 'b':SECOND_FP})
+    if failure == 'target':
+        args['sibling_fingerprints']['a'] = EXPECTED
+    if failure == 'missing':
+        args.pop('scope_id')
+    with pytest.raises(ValueError):
+        await submit(service, **args)
+    assert not service.call.writes
+
+
+@pytest.mark.parametrize('failure,expected', [
+    ('stale', []), ('foreign', []), ('saved', ['save']), ('reopened', ['save', 'close', 'open']),
+    (None, ['save', 'close', 'open']),
+])
+async def test_multi_page_verifies_all_and_only_reopens_target(service, monkeypatch, failure, expected):
+    from exiaor_eda_mcp import embedded_devices
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(embedded_devices, 'capture', AsyncMock(return_value=None))
+    service.call = TwoPages(service)
+    await service.coordinator.claim('host', 'project', 'b', OWNER)
+    preview = await preview_two(service)
+    assert not service.call.writes and preview['sibling_ids'] == ['b']
+    service.call.failure_mode = failure
+    status = await submit(service, scope_id=preview['scope_id'], allow_schematic_save_all=True,
+                          sibling_fingerprints={'b':'f'*64 if failure == 'stale' else SECOND_FP})
+    assert [v for v in service.call.writes if not v.startswith('select')] == expected, status.get('error')
+    assert service.call.active == 'a'
+    if failure:
+        assert status['state'] == 'failed' and status['requires_attention']
+    else:
+        assert status['state'] == 'finished' and status['result']['siblings_verified']
+        assert service.store.get(status['sibling_backup_ids']['b'])['source'] == SECOND
+        assert service.store.get(status['backup_id'])['source'] == SOURCE

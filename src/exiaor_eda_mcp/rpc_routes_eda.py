@@ -310,6 +310,11 @@ async def _verify_save_reopen(service, p):
     return await verify(service, p)
 
 
+async def _preview_save_scope(service, p):
+    from .schematic_save_scope import preview
+    return await preview(service, p)
+
+
 def _prepare_annotations(service, p):
     from .schematic_annotations import validate
     validate(p.get('changes'))
@@ -327,6 +332,8 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('documents.list', _documents_list, scope='session', is_read=True, skip_auto_activate=True, allow_host_block=True),
         RpcRoute('documents.activate', lambda svc, p: svc.activate_target(p['session'], svc.target_project(p['session'], p), p['document_id'], explicit=True), scope='document', skip_auto_activate=True),
         RpcRoute('documents.close', _documents_close, scope='project', skip_auto_activate=True),
+        RpcRoute('schematic.save_scope', _preview_save_scope, scope='project', is_read=True,
+                 skip_auto_activate=True, explicit_project=True),
         RpcRoute('schematic.annotation_apply', _apply_annotations, scope='project', skip_auto_activate=True,
                  explicit_project=True, job_capable=True, prepare_job=_prepare_annotations),
         RpcRoute('schematic.save_reopen_verify', _verify_save_reopen, scope='project', skip_auto_activate=True,

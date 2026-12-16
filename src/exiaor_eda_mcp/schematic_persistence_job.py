@@ -1,7 +1,7 @@
 """Save one reviewed local schematic and verify a fresh read under the same lease."""
 import re
 
-from . import embedded_devices
+from . import embedded_devices, schematic_save_scope
 from .document_close_control import require_exclusive_editor_control
 from .document_persistence import _current_save_scope, wait_saved_scope
 from .schematic_reopen import component_digest, reopen_saved
@@ -16,7 +16,8 @@ def prepare(service, p):
     if p.get('allow_project_save_all') or p.get('save_before_close', True) is not True:
         raise ValueError('Verification saves only one open schematic page')
     instance, lease = _binding(service, p)
-    return {**p, '_save_instance': instance, '_save_lease': lease}
+    scope = schematic_save_scope.bind(service, p)
+    return {**p, '_save_instance': instance, '_save_lease': lease, '_reviewed_scope': scope}
 
 
 def _binding(service, p):
@@ -68,18 +69,27 @@ async def verify(service, p, *, annotate=False):
     expected = p['expected_fingerprint']
     tab = f'{doc}@{project}'
     progress = {}
+    scope = p['_reviewed_scope']
+    siblings = {}
+    if scope and annotate:
+        raise ValueError('Annotation edits require the only editable page')
 
     def checkpoint(stage):
         service.jobs.checkpoint(job, stage=stage, **progress)
         if _binding(service, p) != (p['_save_instance'], p['_save_lease']):
             raise ValueError('The original CLI window or document lease changed')
+        if scope and schematic_save_scope.leases(service, p) != scope['leases']:
+            raise ValueError('Sibling lease changed since submission')
 
     async def exact_scope():
         info = await w.check_target(p)
         if info.get('documentType') != 1 or info.get('tabId') != tab:
             raise ValueError('Select the exact open schematic tab before saving')
         group, opened = await _current_save_scope(w, p)
-        if not group or opened != [(doc, tab)]:
+        if scope:
+            if (group, opened) != (scope['group'], scope['opened']):
+                raise ValueError('Current save scope differs from the reviewed preview')
+        elif not group or opened != [(doc, tab)]:
             raise ValueError('Save All requires the target to be the only editable page')
         return group, opened
 
@@ -143,16 +153,19 @@ async def verify(service, p, *, annotate=False):
     backup = await w.backup(p)
     progress['backup_id'] = backup['backup_id']
     service.jobs.update(job, backup_id=backup['backup_id'])
+    if scope:
+        await schematic_save_scope.visit(w, p, siblings, checkpoint, backup=True)
     if backup['fingerprint'] != expected or await exact_scope() != (group, opened):
         raise ValueError('Source or save scope changed during backup')
     await check_source()
-    proof = dict(schematic_id=group, opened=opened, source_fingerprints={doc: expected})
+    fingerprints = {doc: expected, **{k: v['fingerprint'] for k, v in siblings.items()}}
+    proof = dict(schematic_id=group, opened=opened, source_fingerprints=fingerprints)
     checkpoint('saving')
     if await w.api(p, 'sch_Document.save') is not True:
         raise ValueError('Save was not confirmed. Inspect the page and backup before further writes')
     progress['save_acknowledged'] = True
     service.jobs.checkpoint(job, stage='waiting_for_persistence', **progress)
-    persistence = await wait_saved_scope(w, p, [doc])
+    persistence = await wait_saved_scope(w, p, list(fingerprints))
     if persistence['state'] != 'persisted':
         raise ValueError('Local persistence was not confirmed. The page was left open')
     progress['persisted'] = True
@@ -160,6 +173,8 @@ async def verify(service, p, *, annotate=False):
     saved = await check_source()
     if embedded:
         await embedded_devices.recheck(w, p, saved['source'], embedded)
+    if scope:
+        await schematic_save_scope.visit(w, p, siblings, checkpoint)
     readback = None
     try:
         readback = await reopen_saved(w, p, proof, expected, step)
@@ -169,6 +184,8 @@ async def verify(service, p, *, annotate=False):
         if embedded:
             reopened = await check_source()
             await embedded_devices.recheck(w, p, reopened['source'], embedded)
+        if scope:
+            await schematic_save_scope.visit(w, p, siblings, checkpoint)
         if annotate:
             await schematic_annotations.readback(w, p, steps)
         if await exact_scope() != (group, opened):
@@ -180,6 +197,8 @@ async def verify(service, p, *, annotate=False):
                       expected_fingerprint=expected, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
+        if scope:
+            result.update(scope_id=p['scope_id'], siblings=siblings, siblings_verified=True)
         if annotate:
             result.update(edit_backup_id=progress['edit_backup_id'], original_fingerprint=p['expected_fingerprint'],
                           updated_ids=[step['id'] for step in steps], annotations_verified=len(steps),
