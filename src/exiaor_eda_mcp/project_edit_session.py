@@ -21,7 +21,7 @@ def reviewed(request, preview, stored, base, adapter):
     # Keep the complete user-facing edit, source and target digests instead.
     plan = {k: v for k, v in preview.items() if k not in ('plan_id', 'job_id')}
     plan['target_fingerprint'] = stored['target_fingerprint']
-    token = fingerprint(dict(schema='exiaor.copy-edit.v1', request=request, preview=plan, source=base, adapter=adapter))
+    token = fingerprint(dict(schema='exiaor.copy-edit.v2', request=request, preview=plan, source=base, adapter=adapter))
     return dict(state='planned', review_token=token, plan=plan)
 
 
@@ -134,6 +134,8 @@ async def run(window, root, authorized, deadline, base, project, tab, request, t
             return report
         authorize(report, operation, token, allow_remove, allow_connectivity)
         checkpoint(None, deadline)
+        if not authorized():
+            raise PermissionError('Authorization withdrawn or copy edit cancelled')
         options = (dict(changes=params['changes'], expected_fingerprint=snapshot['fingerprint'])
                    if operation == 'annotation' else dict(plan_id=preview['plan_id']))
         if operation == 'remove':

@@ -127,6 +127,8 @@ def test_preview_and_export_never_touch_input_or_include_private_cache(demo,tmp_
     assert edit._inspect(demo)==original and receipt['source_unchanged'] and calls[-1]=='closed'
     assert edit._inspect(receipt['output'])['fingerprint']==receipt['output_fingerprint']
     assert json.loads((out/'receipt.json').read_text('utf8'))==receipt
+    assert receipt['verified_page_sha256']==edit._inspect(receipt['output'])['pages'][0]['sha256']
+    assert len(receipt['editor_source_sha256'])==64 and len(receipt['source_path_sha256'])==64
     assert not (out/'private.cache').exists()
     assert calls==['open','closed','open','closed','open','write','closed']
     with pytest.raises(ValueError):
@@ -157,3 +159,83 @@ def test_input_is_utf8_and_rejects_duplicate_keys_before_open(demo,tmp_path,copy
     changes.write_text(json.dumps(GRAPHIC,ensure_ascii=False),encoding='utf-8-sig')
     assert project_command(args,profile)==0
     assert json.loads(capsys.readouterr().out)['state']=='planned'
+
+
+@pytest.mark.parametrize('phase', ['late_write', 'cancel', 'revoke'])
+def test_shutdown_change_or_cancellation_never_publishes(demo, tmp_path, copy_host, monkeypatch, phase):
+    from threading import Event
+    profile, page, calls = copy_host
+    previous = host.renderer
+    cancel = Event()
+    output = tmp_path/'result'
+    original = edit._inspect(demo)
+
+    @contextmanager
+    def renderer(index, *args, **kwargs):
+        with previous(index, *args, **kwargs) as value:
+            yield value
+        if phase == 'late_write':
+            file = index.parent/page['file']
+            file.write_bytes(file.read_bytes() + b'\n')
+        elif phase == 'cancel':
+            cancel.set()
+        else:
+            monkeypatch.setattr(edit, 'identity', lambda _: None)
+
+    monkeypatch.setattr(host, 'renderer', renderer)
+    with pytest.raises((ValueError, PermissionError, edit.jlc_cli.JlcCliError)) as exc:
+        edit.edit(profile, demo, page['id'], data=GRAPHIC, token='a'*64, output=output, cancel=cancel)
+    if phase == 'late_write':
+        assert 'renderer shutdown' in str(exc.value)
+    if phase == 'cancel':
+        assert exc.value.code == 'cancelled'
+    assert calls == ['open', 'write', 'closed']
+    assert not output.exists() and edit._inspect(demo)==original
+
+
+def test_cancel_and_invalid_approval_stop_before_start(demo, tmp_path, copy_host):
+    from threading import Event
+    profile, page, calls = copy_host
+    cancel = Event()
+    cancel.set()
+    with pytest.raises(edit.jlc_cli.JlcCliError) as exc:
+        edit.edit(profile, demo, page['id'], cancel=cancel)
+    assert exc.value.code == 'cancelled'
+    with pytest.raises(ValueError, match='boolean'):
+        edit.edit(profile, demo, page['id'], data={'operation':'remove','primitive_ids':['a']},
+                  token='a'*64, output=tmp_path/'result', allow_remove=1)
+    assert not calls
+
+
+def test_cancel_before_publish_discards_staging_directory(demo, tmp_path, copy_host, monkeypatch):
+    from threading import Event
+    profile, page, calls = copy_host
+    previous = edit.jlc_review._copy
+    cancel = Event()
+    def copy(source, report, root):
+        result = previous(source, report, root)
+        if root.name == 'schematic':
+            cancel.set()
+        return result
+    monkeypatch.setattr(edit.jlc_review, '_copy', copy)
+    output = tmp_path/'result'
+    with pytest.raises(PermissionError, match='before publishing'):
+        edit.edit(profile, demo, page['id'], data=GRAPHIC, token='a'*64, output=output, cancel=cancel)
+    assert not output.exists() and not list(tmp_path.glob('exiaor-output-*'))
+
+
+def test_copy_review_depends_on_source_location_and_editor_build(demo, tmp_path, copy_host, monkeypatch):
+    import shutil
+    profile, page, _ = copy_host
+    other = tmp_path/'other'
+    shutil.copytree(demo.parent, other)
+    async def preview(window, root, authorized, deadline, base, project, tab, request, *rest):
+        visible = dict(state='planned', sibling_ids=[], verification='folder', fingerprint='before')
+        return jobs.reviewed(request, visible, dict(fingerprint='before', target_fingerprint='after'), base, 'cli')
+    monkeypatch.setattr(jobs, 'run', preview)
+    def review(src):
+        return edit.edit(profile, src, page['id'], data=GRAPHIC)['review_token']
+    token = review(demo)
+    assert token == review(demo) and token != review(other/demo.name)
+    monkeypatch.setattr(edit, 'runtime_build_info', lambda: dict(version='0.3.16', source_sha256='b'*64))
+    assert token != review(demo)

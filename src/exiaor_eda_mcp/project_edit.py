@@ -1,5 +1,6 @@
 """Inventory, preview and export a verified schematic-only copy of a folder project."""
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Literal
 from pydantic import Field, ValidationError
 
 from . import eprj3, jlc_cli, jlc_hidden as host, jlc_review, project_edit_session
+from .build_info import runtime_build_info
 from .mcp_models import ComponentTransform, Contract, GraphicEdit, Identifier, WireEdit, payload
 from .usage_reporting import identity
 
@@ -85,6 +87,10 @@ def _compare(original, current, changed=None):
             raise ValueError('Edited page did not retain its identity or has no saved delta')
 
 
+def _target_digest(report, document):
+    return next(page['sha256'] for page in report['pages'] if page['id'] == document)
+
+
 def _publish(index, completed, destination, source, initial, evidence, authorized):
     # Rebuild a small index from the verified sheets. No host caches or user
     # configuration are carried over. Stage completely before the final rename.
@@ -92,24 +98,34 @@ def _publish(index, completed, destination, source, initial, evidence, authorize
         staged = Path(tmp) / 'schematic'
         staged.mkdir()
         copy = jlc_review._copy(index, completed, staged)
-        _compare(completed, _inspect(copy))
+        staged_report = _inspect(copy)
+        _compare(completed, staged_report)
+        result = dict(**evidence, output=str(destination / copy.name),
+                      output_fingerprint=staged_report['fingerprint'])
+        (staged / 'receipt.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
         if _inspect(source)['fingerprint'] != initial:
             raise ValueError('Source changed while staging the copy')
+        _destination(source, destination)
+        if _inspect(copy)['fingerprint'] != result['output_fingerprint']:
+            raise ValueError('Staged copy changed before publication')
         if not authorized():
             raise PermissionError('Authorization withdrawn before publishing the copy')
-        _destination(source,destination)
-        result = dict(**evidence, output=str(destination / copy.name), output_fingerprint=_inspect(copy)['fingerprint'])
-        (staged / 'receipt.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
         staged.rename(destination)
     return result
 
 
-def edit(profile, path, document, *, data=None, token=None, output=None, allow_remove=False, allow_connectivity=False):
+def edit(profile, path, document, *, data=None, token=None, output=None, allow_remove=False,
+         allow_connectivity=False, cancel=None):
+    deadline = monotonic() + 600
     grant = identity(profile)
     def authorized():
-        return bool(grant and identity(profile) == grant)
+        return bool(grant and (cancel is None or not cancel.is_set()) and monotonic() < deadline
+                    and identity(profile) == grant)
+    host.checkpoint(cancel, deadline)
     if not authorized():
         raise PermissionError('Authorization is required for private CLI editing')
+    if type(allow_remove) is not bool or type(allow_connectivity) is not bool:
+        raise ValueError('Explicit boolean approvals required')
     request = validate(data)
     if ((token is None) != (output is None) or token is not None and (
             request is None or not isinstance(token,str) or not re.fullmatch('[0-9a-f]{64}',token))):
@@ -126,7 +142,9 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
         raise ValueError('Choose an exact page ID listed by eprj3-check')
     page = matches[0]
     group = page['schematic']
-    deadline = monotonic() + 600
+    build = runtime_build_info()
+    if not build.get('source_sha256'):
+        raise ValueError('Cannot identify the copy editor build')
     with TemporaryDirectory(prefix='exiaor-edit-') as tmp:
         private = Path(tmp)
         folder = private / 'copy'
@@ -135,22 +153,32 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
         _compare(original,_inspect(index))
         if not authorized():
             raise PermissionError('Authorization withdrawn before opening the copy')
-        with host.renderer(index, None, deadline, bind=True) as (version,invoke,window):
+        with host.renderer(index, cancel, deadline, bind=True) as (version,invoke,window):
             project = jlc_review._tree(invoke(host._TREE),original)
             tab = invoke(host._TARGET+'return {tab};', project=project, group=group, page=page_id, formats=[]).get('tab')
             if tab != f'{page_id}@{project}':
                 raise ValueError('The private window has a different target tab')
             _compare(original,_inspect(index))
             base = dict(eda_version=version, document_id=page_id, schematic_id=group,
+                        editor_version=build['version'], editor_source_sha256=build['source_sha256'],
+                        source_path_sha256=hashlib.sha256(os.fsencode(os.path.normcase(str(source)))).hexdigest(),
                         source_fingerprint=original['fingerprint'], source_page_sha256=page['sha256'])
             result = asyncio.run(project_edit_session.run(
                 window, private / 'service', authorized, deadline, base, project, tab,
                 request, token, allow_remove, allow_connectivity))
-        host.checkpoint(None, deadline)
+            host.checkpoint(cancel, deadline)
+            if token is not None:
+                # Before closing the renderer, pin the exact bytes that passed native readback.
+                verified = _inspect(index)
+                _compare(original, verified, page_id)
+                result['verified_page_sha256'] = _target_digest(verified, page_id)
+        host.checkpoint(cancel, deadline)
         if not authorized():
             raise PermissionError('Authorization withdrawn')
         completed = _inspect(index)
-        _compare(original,completed,page_id if token else None)
+        _compare(original, completed, page_id if token else None)
+        if token is not None and _target_digest(completed, page_id) != result['verified_page_sha256']:
+            raise ValueError('Verified page changed during renderer shutdown. No copy published')
         if _inspect(source)['fingerprint'] != original['fingerprint']:
             raise ValueError('Original index or schematic sheets changed during the operation')
         evidence = dict(**base, **result, source_unchanged=True, private_window_closed=True,
