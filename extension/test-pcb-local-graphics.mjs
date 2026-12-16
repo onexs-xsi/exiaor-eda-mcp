@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import vm from 'node:vm';
 
-const code=await readFile('src/index.ts','utf8');
 const testExports=`
+import {newState, createCommandContext} from './runtime/command-context';
+const state = newState();
+state.busy = true;
+const runtimeContext = createCommandContext(state, {document_id:'board'}, 'project', 'test').context;
 import {
   pcbGraphicDelta,
   pcbActiveSource,
@@ -30,11 +33,11 @@ export const test={
   verifyFootprintBoardDelta,
   verifyLocalNpthBoard:(current:any,holeIds:string[],epoch:number)=>verifyLocalNpthBoard(runtimeContext,current,holeIds,epoch),
   localPadStates:(pads:any)=>localPadStates(runtimeContext,pads),
-  start:()=>{running=true;},
+  epoch:runtimeContext.getGeneration(),
 };
 `;
-const built=await build({stdin:{contents:code+testExports,
-  resolveDir:process.cwd()+'/src',loader:'ts'},bundle:true,format:'iife',globalName:'runtime',write:false});
+const built=await build({stdin:{contents:testExports,
+  resolveDir:fileURLToPath(new URL('./src',import.meta.url)),loader:'ts'},bundle:true,format:'iife',globalName:'runtime',write:false});
 const uuid='board_component', library='project';
 const line=(type,id,p)=>JSON.stringify({type,id,ticket:1})+'||'+JSON.stringify(p)+'|';
 const head=line('DOCHEAD',undefined,{docType:'FOOTPRINT',uuid});
@@ -56,7 +59,6 @@ function fixture(options={}) {
     getState_Footprint:()=>({uuid,name:options.brokenName&&!state.writes?'undefined':'Module',libraryUuid:options.footprintLibrary??library}),getState_X:()=>123};
   if(options.brokenName)component.getState_OtherProperty=()=>({Footprint:state.writes?'Module':'undefined'});
   const eda={
-    sys_Timer:{setTimeoutTimer(_id,_duration,done){done();return true;}},
     dmt_SelectControl:{async getCurrentDocumentInfo(){return state.tab==='board@project'?{uuid:'board',tabId:state.tab,documentType:3,parentProjectUuid:'project'}:{uuid,tabId:state.tab,documentType:4,parentLibraryUuid:'project'};}},
     dmt_EditorControl:{async getSplitScreenTree(){return {tabs:state.tabs};},async activateDocument(tab){state.tab=tab;return true;},
       async closeDocument(tab){state.tabs=state.tabs.filter(t=>t.tabId!==tab);return true;}},
@@ -78,7 +80,7 @@ function fixture(options={}) {
     pcb_Document:{async save(){state.saves.push(state.tab);return true;}},
     sys_FileManager:{async getDocumentSource(){return state.pcb;}}
   };
-  const context=vm.createContext({eda});vm.runInContext(built.outputFiles[0].text,context);
+  const context=vm.createContext({eda, setTimeout:fn=>setTimeout(fn,0), clearTimeout});vm.runInContext(built.outputFiles[0].text,context);
   return {state,test:context.runtime.test};
 }
 const {test}=fixture();
@@ -134,15 +136,14 @@ console.log('PASS: full-source artwork delta preserves pads, paste/mask, model, 
     if(++polls===1){state.pcb=boardAfter;return existing;}
     return [...existing,mechanical];
   }});
-  delayed.test.start();
   delayed.state.pcb=boardBefore;
   const target={doc:{id:'board',tab_id:'board@project'},id:'component',project:'project',board:boardBefore,
     measured:await delayed.test.localPadStates([{getState_PrimitiveId:()=> 'componentpad1',getState_X:()=>0}])};
-  const verification=await delayed.test.verifyLocalNpthBoard(target,['npth1'],0);
+  const verification=await delayed.test.verifyLocalNpthBoard(target,['npth1'],delayed.test.epoch);
   assert.equal(verification.reads,2);
   assert.equal(verification.placeholders,1);
   delayed.state.padX=1;
-  await assert.rejects(delayed.test.verifyLocalNpthBoard(target,['npth1'],0),/existing states different/);
+  await assert.rejects(delayed.test.verifyLocalNpthBoard(target,['npth1'],delayed.test.epoch),/existing states different/);
 }
 console.log('PASS: NPTH geometry, existing pad records, board nets and only the observed empty native placeholders.');
 

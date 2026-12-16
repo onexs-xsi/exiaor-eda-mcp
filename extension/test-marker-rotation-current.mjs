@@ -1,8 +1,10 @@
 import vm from 'node:vm';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
 const built = await build({
+  absWorkingDir: fileURLToPath(new URL('.', import.meta.url)),
   entryPoints: ['src/runtime/schematic-mutations.ts'],
   bundle: true,
   format: 'iife',

@@ -39,12 +39,8 @@
 !/extension/*.mjs
 !/extension/README.md
 !/extension/CHANGELOG.md
-!/extension/extension.json
 !/extension/package*.json
-!/extension/release.json
 !/extension/tsconfig.json
-!/extension/iframe/
-!/extension/iframe/settings.html
 !/extension/src/
 !/extension/src/**/
 !/extension/src/**/*.ts

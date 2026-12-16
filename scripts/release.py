@@ -37,8 +37,7 @@ def main():
         parser.error('npm is required')
     run(npm, 'ci', '--no-audit', '--no-fund', cwd=ext)
     run(npm, 'run', 'typecheck', cwd=ext)
-    run('node', 'test-build.mjs', cwd=ext)
-    run('node', 'test-cli-host.mjs', cwd=ext)
+    run('node', 'run-tests.mjs', cwd=ext)
     run(sys.executable, 'scripts/build_desktop.py')
     print(output)
 

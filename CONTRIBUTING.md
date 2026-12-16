@@ -17,7 +17,7 @@ if ($LASTEXITCODE) { throw '独立 Python 运行时准备失败' }
 uv run --frozen python -m pytest -q
 if ($LASTEXITCODE) { throw 'Python 测试失败' }
 
-node extension/test-cli-host.mjs
+node extension/run-tests.mjs
 if ($LASTEXITCODE) { throw 'CLI 适配器测试失败' }
 ```
 

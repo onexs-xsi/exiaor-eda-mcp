@@ -1,8 +1,7 @@
+import {commandHost} from './test-host.mjs';
 import assert from 'node:assert/strict';
-import {build} from 'esbuild';
-import vm from 'node:vm';
 
-const sent=[],timers=new Map();let receive,commits=0,corrupt=false,type='part',portNet='ALERT',portCommitNet='',nameWrites=0,nameWriteFails=false;
+let commits=0,corrupt=false,type='part',portNet='ALERT',portCommitNet='',nameWrites=0,nameWriteFails=false;
 const library={supplier:'C3640743',other:{enabled:false,count:0,label:''}};
 const poses={a:{X:10,Y:20,Rotation:0,Mirror:false},b:{X:100,Y:200,Rotation:0,Mirror:false}};
 const metadata={ComponentType:()=>type,Component:()=>({uuid:'device',libraryUuid:'library'}),Symbol:()=>({uuid:'symbol'}),Footprint:()=>({uuid:'footprint'}),SubPartName:()=>'TEST.1',
@@ -20,9 +19,9 @@ function object(id){
   return obj;
 }
 const eda={
-  sys_Storage:{getExtensionUserConfig(){return {url:'ws://127.0.0.1:18767/extension',token:'fixture'};},async setExtensionUserConfig(){return true;}},
-  sys_Timer:{setTimeoutTimer(id,ms,fn){timers.set(id,fn);return true;},clearTimeoutTimer(id){timers.delete(id);return true;},setIntervalTimer(){return true;},clearIntervalTimer(){return true;}},
-  sys_WebSocket:{register(id,url,receiver,opened){receive=receiver;void opened();},send(id,data){sent.push(JSON.parse(data));},close(){}},
+
+
+
   dmt_SelectControl:{async getCurrentDocumentInfo(){return {uuid:'sheet',tabId:'sheet@project',documentType:1,parentProjectUuid:'project'};}},
   sys_Environment:{getEditorCurrentVersion(){return '4.1.71';}},
   sch_PrimitiveAttribute:{async getAll(){return [await this.get()];},async get(){return {getState_Key:()=>'Name',getState_Value:()=>portNet||null,getState_PrimitiveId:()=>'port-name',getState_ParentPrimitiveId:()=>'a'};},
@@ -30,11 +29,10 @@ const eda={
   sch_PrimitiveComponent:{async get(id){return object(id);},modify(){throw new Error('Unsafe native partial modify must not run');},
     async getAllPinsByPrimitiveId(id){return [{...Object.fromEntries(Object.entries({X:poses[id].X,Y:poses[id].Y,PinNumber:'1',PinName:'ALERT',PinLength:10,PinShape:0,NoConnected:false}).map(([k,v])=>['getState_'+k,()=>v]))}];}},
 };
-const built=await build({entryPoints:['src/index.ts'],bundle:true,format:'iife',globalName:'runtime',write:false});
-const context={eda};vm.createContext(context);vm.runInContext(built.outputFiles[0].text,context);context.runtime.activate();
-for(let i=0;i<25;i++)await Promise.resolve();
-await receive({data:JSON.stringify({type:'welcome', authorized:true})});
-async function patch(id,props){await receive({data:JSON.stringify({type:'execute',id,action:'api.call',parameters:{document_id:'sheet',path:'sch_PrimitiveComponent.modify',args:['a',props]}})});return sent.find(v=>v.type==='result'&&v.id===id);}
+const {request} = commandHost(eda);
+const patch = (_name, props) => request('api.call', {
+  document_id:'sheet', path:'sch_PrimitiveComponent.modify', args:['a',props],
+});
 let r=await patch('geometry',{rotation:180,mirror:true,x:234.99999999999997});
 assert.equal(r.ok,true,r.error);assert.equal(r.result.SupplierId,'C3640743');assert.equal(r.result.Mirror,true);
 assert.deepEqual(library.other,{enabled:false,count:0,label:''});assert.deepEqual(poses.b,{X:100,Y:200,Rotation:0,Mirror:false});
@@ -50,7 +48,9 @@ corrupt=true;r=await patch('corruption',{rotation:90});assert.equal(r.ok,false);
 console.log('PASS: geometry setters preserve inherited/falsy metadata and other instances; invalid/type-incompatible writes are rejected; metadata mutation is reported without retry.');
 
 corrupt=false;library.supplier='C3640743';type='netport';
-async function portPatch(id,pose){await receive({data:JSON.stringify({type:'execute',id,action:'netport.geometry',parameters:{document_id:'sheet',primitive_id:'a',pose}})});return sent.find(v=>v.type==='result'&&v.id===id);}
+const portPatch = (_name, pose) => request('netport.geometry', {
+  document_id:'sheet', primitive_id:'a', pose,
+});
 const portBefore=commits;
 r=await portPatch('port-rotation',{rotation:180});assert.equal(r.ok,true,r.error);assert.equal(commits,portBefore+1);
 assert.equal(portNet,'ALERT','Geometry commits must preserve the original net');
@@ -92,8 +92,6 @@ async function materializationFixture(options = {}) {
     'attribute-pcb':{key:'Convert to PCB',field:'AddIntoPcb'},
     'attribute-bom':{key:'Add into BOM',field:'AddIntoBom'},
   }:{};
-  let receiver; const messages = [];
-  const timers = new Map();
   function primitive(snapshot) {
     const pending = {}, result = { getState_PrimitiveType: () => 'Component' };
     for (const key of Object.keys(state.values)) result[`getState_${key}`] = () => snapshot[key];
@@ -111,11 +109,6 @@ async function materializationFixture(options = {}) {
   const attrs=()=>[...Object.values(state.labels),...flagAttributes()];
   const line=(type,id,properties)=>JSON.stringify({type,id,ticket:1})+'||'+JSON.stringify(properties)+'|';
   const eda = {
-    sys_Storage: { getExtensionUserConfig() { return { url: 'ws://127.0.0.1:18767/extension', token: 'fixture' }; }, async setExtensionUserConfig() { return true; } },
-    sys_Timer: { setTimeoutTimer(id, ms, fn) { state.timerCalls++; timers.set(id, fn); return true; },
-      clearTimeoutTimer(id) { timers.delete(id); return true; }, setIntervalTimer() { return true; }, clearIntervalTimer() { return true; } },
-    sys_WebSocket: { register(id, url, receive, opened) { receiver = receive; opened?.(); },
-      send(id, payload) { messages.push(JSON.parse(payload)); }, close() {} },
     dmt_SelectControl: { async getCurrentDocumentInfo() { return clone(state.document); } },
     sys_Environment: { getEditorCurrentVersion() { return '4.1.71'; } },
     sys_FileManager:{async getDocumentSource(){
@@ -160,17 +153,18 @@ async function materializationFixture(options = {}) {
       modify() { throw new Error('Unsafe raw native modify must never run'); },
     },
   };
-  const context = vm.createContext({ eda }); vm.runInContext(built.outputFiles[0].text, context);
-  context.runtime.activate(); for (let i = 0; i < 50; i++) await Promise.resolve();
-  await receiver({ data: JSON.stringify({ type: 'welcome', authorized:true }) });
+  const {request, stop} = commandHost(eda, {
+    setTimeout(fn, ms) { state.timerCalls++; return setTimeout(fn, ms); },
+  });
   return {
-    state, stop: () => context.runtime.deactivate(),
+    state, stop,
     async patch(props = { otherProperty: { ...state.values.OtherProperty, Assembly: 'Supplied loose' } }) {
       const beforeTimers = state.timerCalls;
-      await receiver({ data: JSON.stringify({ type: 'execute', id: 'patch', action: 'api.call',
-        parameters: { document_id: 'sheet', path: 'sch_PrimitiveComponent.modify', args: ['actual-a', props] } }) });
+      const response = await request('api.call', {
+        document_id:'sheet', path:'sch_PrimitiveComponent.modify', args:['actual-a',props],
+      });
       assert.equal(state.timerCalls, beforeTimers, 'Readback must not add Chromium-throttled timers');
-      return messages.find(value => value.type === 'result' && value.id === 'patch');
+      return response;
     },
   };
 }

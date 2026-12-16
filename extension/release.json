@@ -1,9 +1,0 @@
-{
-  "version": "0.3.13",
-  "sha256": "43cdc15f285344bae86a3617a1fdbb3a4503314624f09f2ae668d4b31d871eef",
-  "bytes": 235554,
-  "updater_protocol": 1,
-  "min_shell_version": "0.3.12",
-  "source_fingerprint": "c04dc8ecac4fde68c5a649306fcd31ea99806ca4c9ab84d8e943fca4e42c35f0",
-  "shell_contract_sha256": "48a058474020dd4bf9f00327cea2c7458cf701d4e2817e3ed792dbed0dfaead6"
-}

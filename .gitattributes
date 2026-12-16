@@ -1,7 +1,5 @@
 # Keep byte-identical builds across platforms, including pinned SDK and UI resources.
 * -text whitespace=cr-at-eol
-# Preserve the installed shell contract and upstream formatting.
-/extension/iframe/settings.html whitespace=cr-at-eol,-blank-at-eof
 /src/exiaor_eda_mcp/board_lab/adapters/jlceda_pro.py whitespace=cr-at-eol,-blank-at-eof
 /reports export-ignore
 /lab_runtime export-ignore

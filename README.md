@@ -317,7 +317,7 @@ MCP 调用 `eprj3_review(source, report_dir, formats)`，只复核时可省略�
 uv sync --frozen --all-groups
 npm ci --prefix extension
 npm run typecheck --prefix extension
-node extension/test-cli-host.mjs
+node extension/run-tests.mjs
 uv run --frozen exiaor-eda-mcp ui
 ```
 

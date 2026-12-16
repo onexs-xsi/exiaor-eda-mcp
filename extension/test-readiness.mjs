@@ -1,23 +1,15 @@
+import {commandHost} from './test-host.mjs';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import vm from 'node:vm';
 
-const compiled = await build({ entryPoints: ['src/index.ts'], bundle: true, format: 'iife', globalName: 'runtime', write: false });
 async function fixture({ project = ['ready'], document = ['ready'], drift = false, wrongProject = false, tree = true,
   waitDocument = true, action = 'documents.ready', extra = {}, canvas = {ok:true},
   overlap = {pageUuid:'sheet',checkedCount:49,overlaps:[],uncheckedComponents:[]},
   folder = false, waitResult = {ok:true,value:{notApplicable:true,waitedMs:0}} } = {}) {
-  const sent = [], calls = [], timers = new Map();
-  let receiver, now = 1000000, docReads = 0;
+  const calls = [];
+  let now = 1000000, docReads = 0;
   const current = { uuid: 'sheet', parentProjectUuid: wrongProject ? 'other' : 'project', tabId: 'sheet@project', documentType: 1 };
   const state = (values) => values.length > 1 ? values.shift() : values[0];
   const eda = {
-    sys_Storage: { getExtensionUserConfig: () => ({url:'ws://127.0.0.1:18767/extension',token:'fixture'}), async setExtensionUserConfig() {} },
-    sys_Timer: { setIntervalTimer() {}, clearIntervalTimer() {},
-      setTimeoutTimer(id, ms, fn) { timers.set(id, fn); if (ms === 100) queueMicrotask(() => { now += 100; if (timers.has(id)) fn(); }); },
-      clearTimeoutTimer(id) { timers.delete(id); } },
-    sys_WebSocket: { register(id, url, receive, open) { receiver = receive; open(); },
-      send(id, raw) { sent.push(JSON.parse(raw)); }, close() {} },
     dmt_SelectControl: { async getCurrentDocumentInfo() { return { ...current }; } },
     dmt_Project: {
       async waitForReady(id, timeout) { calls.push(['tree', id]); assert.equal(timeout,12000); return tree; },
@@ -37,13 +29,17 @@ async function fixture({ project = ['ready'], document = ['ready'], drift = fals
     sch_Drc: { async check() { calls.push(['drc']); return []; } },
   };
   class Clock extends Date { static now() { return now; } }
-  const context = vm.createContext({ eda, Date: Clock }); vm.runInContext(compiled.outputFiles[0].text, context);
-  context.runtime.activate(); for (let i=0;i<30;i++) await Promise.resolve();
-  await receiver({data:JSON.stringify({type:'welcome', authorized:true})});
-  await receiver({data:JSON.stringify({type:'execute',id:'ready',action,
-    parameters:{project_id:'project',document_id:'sheet',...extra}})});
-  context.runtime.deactivate();
-  return { response:sent.find(x=>x.type==='result'), calls };
+  const {request} = commandHost(eda, {
+    Date: Clock,
+    setTimeout(fn, ms) {
+      const handle = {};
+      queueMicrotask(() => { if (!handle.cancelled) { now += ms; fn(); } });
+      return handle;
+    },
+    clearTimeout(handle) { handle.cancelled = true; },
+  });
+  const response = await request(action, {project_id:'project',document_id:'sheet',...extra});
+  return {response, calls};
 }
 
 let f = await fixture();

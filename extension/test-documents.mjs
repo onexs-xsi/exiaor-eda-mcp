@@ -1,12 +1,11 @@
+import {commandHost} from './test-host.mjs';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import vm from 'node:vm';
 
 const initial={uuid:'alpha-page1',tabId:'alpha-page1@alpha',documentType:1,parentProjectUuid:'alpha'};
-let current={...initial},receiver;
+let current={...initial};
 let deferClosedTabFocus=false, pendingClosedTabFocus=false;
 const cold={enabled:false,opened:false,accept:true};
-const sent=[], calls=[],documentWaits=[],timers=new Map(),tabs=[
+const calls=[],documentWaits=[],tabs=[
   {tabId:'home',data:{doctype:-1}},
   {tabId:'alpha-page1@alpha',title:'P1.Main',data:{doctype:1,pid:'alpha',schematicName:'Main','data-schematic-uuid':'alpha-sch'},isUnSaved:false},
   {tabId:'beta-page1@beta',title:'P1.Other',data:{doctype:1,pid:'beta',schematicName:'Other','data-schematic-uuid':'beta-sch'},isUnSaved:false},
@@ -24,9 +23,9 @@ const eda={
   sys_Environment:{getEditorCurrentVersion(){return '3.2.149';}},
   sch_Document:{async save(){calls.push(['save']);const tab=tabs.find(item=>item.tabId===current.tabId);if(tab)tab.isUnSaved=false;return true;}},
   pcb_Document:{async save(){calls.push(['pcb-save']);return true;}},
-  sys_Storage:{getExtensionUserConfig(){return {url:'ws://127.0.0.1:18767/extension',token:'fixture'};},async setExtensionUserConfig(){return true;}},
-  sys_Timer:{setTimeoutTimer(id,ms,fn){timers.set(id,fn);if(ms===100)queueMicrotask(fn);},clearTimeoutTimer:id=>timers.delete(id),setIntervalTimer(){},clearIntervalTimer(){}},
-  sys_WebSocket:{register(id,url,receive,onOpen){receiver=receive;void onOpen();},send(id,payload){sent.push(JSON.parse(payload));},close(){}},
+
+
+
   dmt_SelectControl:{async getCurrentDocumentInfo(){return {...current};}},
   dmt_Project:{async waitForReady(){return true;},async getReadyState(){return 'ready';},async getCurrentProjectInfo(){if(cold.enabled&&!cold.opened)return undefined;return current.parentProjectUuid==='alpha'?alpha:beta;},
     async getAllProjectsUuid(team){assert.equal(team,'team','V3 needs the explicit current team');return ['alpha','beta','closed-project'];},
@@ -54,15 +53,7 @@ const eda={
       }return true;},
   },
 };
-const built=await build({entryPoints:['src/index.ts'],bundle:true,format:'iife',globalName:'runtime',write:false});
-const context={eda};vm.createContext(context);vm.runInContext(built.outputFiles[0].text,context);
-context.runtime.activate();for(let i=0;i<40;i++)await Promise.resolve();
-await receiver({data:JSON.stringify({type:'welcome', authorized:true})});
-let count=0;
-async function execute(action,parameters={}){
-  const id=String(++count);await receiver({data:JSON.stringify({type:'execute',id,action,parameters})});
-  return sent.find(item=>item.type==='result'&&item.id===id);
-}
+const {request: execute} = commandHost(eda);
 let response=await execute('documents.list');assert.equal(response.ok,true,response.error);
 const listing=response.result;
 const originalIds=eda.dmt_Project.getAllProjectsUuid;
@@ -130,10 +121,16 @@ const closes=()=>calls.filter(call=>call[0]==='close').length;
 response=await execute('documents.close',{document_id:'alpha-page1',project_id:'wrong-project'});
 assert.equal(response.ok,false);assert.equal(closes(),0,'Wrong project must not close a tab');
 response=await execute('documents.close',{document_id:'beta-page1',project_id:'beta'});
+assert.equal(response.ok,false);assert.equal(closes(),0,'Inactive target cannot be closed by a raw CLI request');
+response=await execute('documents.activate',{document_id:'beta-page1',project_id:'beta'});
+assert.equal(response.ok,true,response.error);
+response=await execute('documents.close',{document_id:'beta-page1',project_id:'beta'});
 assert.equal(response.ok,true,response.error);assert.equal(response.result.state,'closed');
 assert.equal(response.result.saved,false);assert.equal(closes(),1);
 response=await execute('documents.close',{document_id:'beta-page1',project_id:'beta'});
 assert.equal(response.ok,false);assert.equal(closes(),1,'Already-closed tab must not be reopened or closed twice');
+response=await execute('documents.activate',{document_id:'alpha-page1',project_id:'alpha'});
+assert.equal(response.ok,true,response.error);
 tabs.find(tab=>tab.tabId==='alpha-page1@alpha').isUnSaved=true;
 response=await execute('documents.close',{document_id:'alpha-page1',project_id:'alpha',save_before_close:false});
 assert.equal(response.ok,false);assert.equal(closes(),1,'Dirty tab cannot be discarded');
@@ -160,5 +157,4 @@ response=await execute('documents.activate',{document_id:'alpha-page1',project_i
 tabs.splice(1);response=await execute('documents.activate',{document_id:'alpha-page1',project_id:'alpha'});assert.equal(response.ok,true,response.error);assert.equal(projectOpens(),1);assert.equal(response.result.project_id,'alpha');assert.equal(response.result.id,'alpha-page1');
 current={uuid:'home',tabId:'home',documentType:-1,parentProjectUuid:null};cold.opened=false;cold.accept=false;tabs.splice(0,tabs.length,{tabId:'home',data:{doctype:-1}});
 response=await execute('documents.activate',{document_id:'alpha-page1',project_id:'alpha'});assert.equal(response.ok,false);assert.equal(projectOpens(),2,'A rejected native project open is attempted once');
-context.runtime.deactivate();
 console.log('PASS: V3 tab shapes, read-only listing, exact project routing, unopened Panel readiness and scoped rename, empty-start-page-only project recovery, library-tab protection and no native-open replay.');

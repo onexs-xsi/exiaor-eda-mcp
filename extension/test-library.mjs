@@ -1,9 +1,6 @@
+import {commandHost} from './test-host.mjs';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import vm from 'node:vm';
 
-const built = await build({ entryPoints: ['src/index.ts'], bundle: true, format: 'iife', globalName: 'runtime', write: false });
-const drain = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
 const clone = value => JSON.parse(JSON.stringify(value));
 const identity = (kind, libraryUuid, uuid) => `${kind}:${libraryUuid}:${uuid}`;
 const command = (kind = 'symbol') => ({ path: kind === 'symbol' ? 'sch_PrimitivePin.create' : 'pcb_PrimitivePad.create', args: [1, 2] });
@@ -56,8 +53,7 @@ async function fixture() {
     getResultExplicit: false, getResult: undefined, getError: null, deleteAccepted: true, deleteError: null,
     currentProjectUuid: 'project', activateAccepted: true, searchHook: null, deviceCreateHook: null,
     personalLibrary: 'personal', libraries: [{ uuid: 'personal', name: 'My Library' }], librariesError: null };
-  const calls = [], mutations = [], sent = [], assets = new Map(), tabs = new Map(), timers = new Map(), classifications = new Map();
-  let receiver, count = 0;
+  const calls = [], mutations = [], assets = new Map(), tabs = new Map(), classifications = new Map();
   function add(kind, libraryUuid, uuid) {
     const value = { uuid, libraryUuid, name: `${kind} ${uuid}`, classification: [] };
     assets.set(identity(kind, libraryUuid, uuid), value); return value;
@@ -90,10 +86,9 @@ async function fixture() {
   }
   add('symbol', 'personal', 'existing-symbol'); add('footprint', 'personal', 'existing-footprint');
   const eda = {
-    sys_Storage: { getExtensionUserConfig() { return { url: 'ws://127.0.0.1:18767/extension', token: 'fixture' }; }, async setExtensionUserConfig() { return true; } },
-    sys_Timer: { setTimeoutTimer(id, ms, fn) { timers.set(id, fn); if (ms === 100) queueMicrotask(() => { timers.delete(id); fn(); }); return true; },
-      clearTimeoutTimer: id => timers.delete(id), setIntervalTimer() {}, clearIntervalTimer() {} },
-    sys_WebSocket: { register(id, url, receive, open) { receiver = receive; open?.(); }, send(id, payload) { sent.push(JSON.parse(payload)); }, close() {} },
+
+
+
     sys_Environment: { getEditorCurrentVersion() { return state.hostVersion; } },
     dmt_SelectControl: { async getCurrentDocumentInfo() {
       if (state.current === null) { state.nullCurrentReads++; throw new Error('Host current document is transitional null'); }
@@ -214,20 +209,14 @@ async function fixture() {
           : [{ primitiveId: `${path}-existing` }]; },
     };
   }
-  const context = vm.createContext({ eda }); vm.runInContext(built.outputFiles[0].text, context);
-  context.runtime.activate(); await drain(); await receiver({ data: JSON.stringify({ type: 'welcome', authorized:true }) });
-  async function execute(parameters, action = 'library.operation') {
-    const id = `library-${++count}`;
-    await receiver({ data: JSON.stringify({ type: 'execute', id, action, parameters }) });
-    const result = sent.find(value => value.type === 'result' && value.id === id);
-    assert(result, `Missing result for ${id}`); return result;
-  }
+  const {request, stop} = commandHost(eda);
+  const execute = (parameters, action = 'library.operation') => request(action, parameters);
   async function ok(parameters) { const response = await execute(parameters); assert.equal(response.ok, true, response.error); return response.result; }
   async function rejected(parameters, pattern) { const response = await execute(parameters); assert.equal(response.ok, false, JSON.stringify(response)); if (pattern) assert.match(response.error, pattern); return response; }
   async function create(kind = 'symbol', libraryUuid = 'personal') {
     return await ok({ mode: 'create', kind, libraryUuid, name: 'OTool isolated fixture', classification: ['Fixtures'] });
   }
-  return { state, calls, mutations, assets, tabs, add, eda, execute, ok, rejected, create, stop: () => context.runtime.deactivate() };
+  return { state, calls, mutations, assets, tabs, add, eda, execute, ok, rejected, create, stop };
 }
 
 // Read-only operations preserve focus and pass both library and asset identities.

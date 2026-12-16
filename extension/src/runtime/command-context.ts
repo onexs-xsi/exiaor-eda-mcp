@@ -1,0 +1,65 @@
+import { createNativeInvoker } from './action-router';
+import { Data, Host, LibraryCopySource, RuntimeContext, encodeValue, decodeValue } from './context';
+
+export function newState() {
+  return {
+    busy: false,
+    handles: new Map<string, object>(),
+    libraryEditors: new Map<string, string>(),
+    createdLibraryAssets: new Set<string>(),
+    libraryCopySources: new Map<string, LibraryCopySource>(),
+    libraryDeriveAttempts: new Set<string>(),
+    pcbLocalGraphicAttempts: new Set<string>(),
+    handleNumber: 0,
+    recent: new Set<string>(),
+  };
+}
+export type State = ReturnType<typeof newState>;
+
+async function currentDocument(): Promise<Data | null> {
+  const info = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  return info ? { id: info.uuid, tab_id: info.tabId, type: info.documentType, project_id: info.parentProjectUuid ?? null } : null;
+}
+
+export function createCommandContext(state: State, p: Data, project: string | null, version: string) {
+  let stage = 'checking_document';
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const context: RuntimeContext = {
+    ...state,
+    host: eda as unknown as Host, version,
+    nextHandle: () => String(++state.handleNumber),
+    clearHandles: () => state.handles.clear(),
+    isRunning: () => state.busy, getGeneration: () => 1,
+    isQuiet: () => state.busy,
+    setCachedDocument: () => {},
+    sendProgress: (_id, event) => { if (typeof event.stage === 'string') stage = event.stage; },
+    runtimeTimeout: (_id, ms, callback, cancel) => {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (state.busy) callback(); else cancel();
+      }, ms);
+      timers.add(timer);
+    },
+    currentDocument,
+    assertDocument: async id => {
+      const doc = await currentDocument();
+      if (id && doc?.id !== id) throw Error('Target document is no longer active');
+      if (id && id === p.document_id && project && doc?.project_id !== project)
+        throw Error('Target project is no longer active');
+      return doc;
+    },
+    encode: (value, seen, depth) => encodeValue(context, value, seen, depth),
+    decode: value => decodeValue(context, value),
+    invoke: async () => { throw Error('Unavailable native invoker'); },
+  };
+  context.invoke = createNativeInvoker(context);
+  return {
+    context,
+    get stage() { return stage; },
+    dispose() {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      state.busy = false;
+    },
+  };
+}

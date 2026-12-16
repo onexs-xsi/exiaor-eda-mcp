@@ -1,21 +1,18 @@
+import {commandHost} from './test-host.mjs';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import vm from 'node:vm';
 
-const built = await build({ entryPoints: ['src/index.ts'], bundle: true, format: 'iife', globalName: 'runtime', write: false });
 const clone = value => JSON.parse(JSON.stringify(value));
 const plan = 'a'.repeat(32);
 async function fixture(options = {}) {
-  const assets = new Map(), calls = [], mutations = [], sent = [];
+  const assets = new Map(), calls = [], mutations = [];
   const key = (kind, uuid, library) => `${kind}:${library}:${uuid}`;
   for (const kind of ['symbol', 'footprint', 'device']) assets.set(key(kind, 'source', 'system'), {
     uuid: 'source', libraryUuid: 'system', name: 'Original', description: 'Original source metadata',
   });
-  let receiver, request = 0;
   const eda = {
-    sys_Storage: { getExtensionUserConfig() { return { url: 'ws://127.0.0.1:18767/extension', token: 'fixture' }; }, async setExtensionUserConfig() { return true; } },
-    sys_Timer: { setTimeoutTimer() { return true; }, clearTimeoutTimer() { return true; }, setIntervalTimer() { return true; }, clearIntervalTimer() { return true; } },
-    sys_WebSocket: { register(id, url, receive, opened) { receiver = receive; opened?.(); }, send(id, text) { sent.push(JSON.parse(text)); }, close() {} },
+
+
+
     sys_Environment: { getEditorCurrentVersion() { return '3.2.149.88089769'; } },
     dmt_SelectControl: { async getCurrentDocumentInfo() { return { uuid: 'sheet', tabId: 'sheet@project', parentProjectUuid: 'project', documentType: 1 }; } },
     lib_LibrariesList: { async getPersonalLibraryUuid() { calls.push(['personal']); return 'personal'; } },
@@ -39,16 +36,10 @@ async function fixture(options = {}) {
       },
     };
   }
-  const context = vm.createContext({ eda }); vm.runInContext(built.outputFiles[0].text, context);
-  context.runtime.activate(); for (let i = 0; i < 40; i++) await Promise.resolve();
-  await receiver({ data: JSON.stringify({ type: 'welcome', authorized:true }) });
+  const {request, stop} = commandHost(eda);
   return {
-    assets, calls, mutations, stop: () => context.runtime.deactivate(),
-    async run(parameters) {
-      const id = `copy-${++request}`;
-      await receiver({ data: JSON.stringify({ type: 'execute', id, action: 'library.operation', parameters }) });
-      const result = sent.find(value => value.type === 'result' && value.id === id); assert(result); return result;
-    },
+    assets, calls, mutations, stop,
+    run: parameters => request('library.operation', parameters),
   };
 }
 const input = kind => ({ mode: 'copy', kind, libraryUuid: 'personal', copy_from: { uuid: 'source', libraryUuid: 'system' },

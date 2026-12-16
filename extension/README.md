@@ -8,9 +8,10 @@
 npm ci --prefix extension
 npm run typecheck --prefix extension
 npm run build --prefix extension
-node extension/test-build.mjs
-node extension/test-cli-host.mjs
+node extension/run-tests.mjs
 ```
+
+测试命令会启动各组独立的 Node 进程，使用模拟的编辑器接口验证图纸、库、选择、并发和写入回读。只检查入口时可使用 `node extension/test-cli-host.mjs`。
 
 默认构建将脚本写入本目录的 `dist/cli-host.js`，输出字节数和 SHA-256。源码服务与 Windows 包通过 `build-cli.mjs` 取得相同字节。脚本只供本机服务调用。入口不建立网络连接，不接收外部脚本文本。未确认写入请先查任务、备份和官方编辑器现场。
 

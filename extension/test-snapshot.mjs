@@ -1,28 +1,19 @@
+import {commandHost} from './test-host.mjs';
 import assert from 'node:assert/strict';
-import {build} from 'esbuild';
-import vm from 'node:vm';
 
-const bundle=await build({entryPoints:['src/index.ts'],bundle:true,format:'iife',globalName:'runtime',write:false});
 const drain=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
 function harness(services={}) {
-  const timers=new Map(),sent=[];
-  let receive;
   const state={doc:{uuid:'sheet',tabId:'sheet@project',documentType:1,parentProjectUuid:'project'}};
   const eda={
-    sys_Storage:{getExtensionUserConfig(){return {url:'ws://127.0.0.1:18767/extension',token:'test'};},async setExtensionUserConfig(){return true;}},
-    sys_Timer:{setTimeoutTimer(id,ms,callback){timers.set(id,callback);},clearTimeoutTimer(id){timers.delete(id);},setIntervalTimer(){},clearIntervalTimer(){}},
-    sys_WebSocket:{register(id,url,onMessage,onOpen){receive=onMessage;void onOpen();},send(id,data){sent.push(JSON.parse(data));},close(){}},
+
+
+
     dmt_SelectControl:{async getCurrentDocumentInfo(){return state.doc;}},
     sys_Environment:{getEditorCurrentVersion(){return 'fixture';}},
     ...services,
   };
-  const context={eda,Blob,btoa};vm.createContext(context);vm.runInContext(bundle.outputFiles[0].text,context);
-  context.runtime.activate();
-  void receive({data:JSON.stringify({type:'welcome',authorized:true})});
-  return {state,eda,timers,sent,runtime:context.runtime,
-    async request(id,action,parameters={}) {await receive({data:JSON.stringify({type:'execute',id,action,parameters})});return sent.find(m=>m.id===id&&m.type==='result');},
-    async message(message){await receive({data:JSON.stringify(message)});},
-  };
+  const host = commandHost(eda);
+  return {state, eda, request:(_scenario, action, params = {}) => host.request(action, params)};
 }
 const pinCall=id=>({path:'sch_PrimitiveComponent.getAllPinsByPrimitiveId',args:[id]});
 const batch=(calls)=>({document_id:'sheet',calls});
@@ -52,7 +43,7 @@ const batch=(calls)=>({document_id:'sheet',calls});
   const result=await operation;
   assert.equal(result.ok,true);assert.equal(peak,4);
   assert.deepEqual(result.result.results.map(r=>r.result[0].id),Array.from({length:9},(_,i)=>String(i)));
-  assert.equal(h.runtime.idle(),true);
+  assert.equal((await h.request('ready','api.capabilities',{paths:['sch_PrimitiveComponent.getAll']})).ok,true);
   const before=started.length;
   assert.equal((await h.request('write-in-batch','api.read_batch',batch([{path:'sch_PrimitiveComponent.delete',args:['x']}]))).ok,false);
   assert.equal((await h.request('too-many','api.read_batch',batch(Array(65).fill(pinCall('x'))))).ok,false);
@@ -68,7 +59,8 @@ const batch=(calls)=>({document_id:'sheet',calls});
     return new Promise(resolve=>{release=()=>resolve([{id}]);});
   }}});
   const operation=h.request('partial','api.read_batch',batch([pinCall('bad'),pinCall('good')]));
-  await drain();assert.equal(h.runtime.idle(),false);assert.equal(h.sent.some(m=>m.id==='partial'&&m.type==='result'),false);
+  await drain();
+  await assert.rejects(h.request('next','api.read_batch',batch([pinCall('other')])), /still running/);
   release();const result=await operation;
   assert.equal(result.ok,true);assert.equal(result.result.results[0].ok,false);assert.match(result.result.results[0].error,/pin fixture failure/);
   assert.equal(result.result.results[1].result[0].id,'good');
@@ -95,24 +87,28 @@ const batch=(calls)=>({document_id:'sheet',calls});
   assert(peak>1&&peak<=4);
 }
 
-// A read deadline releases later reads, while writes and runtime replacement
-// remain behind the original batch, including work still waiting for a worker.
+// Renderer exclusivity includes unfinished work still waiting for a batch worker.
 {
-  const pending=[];let writes=0,updates=0;
-  const h=harness({sch_PrimitiveComponent:{getAllPinsByPrimitiveId(){return new Promise(resolve=>pending.push(()=>resolve([])));}},sch_PrimitiveWire:{create(){writes++;return true;}}});
-  h.runtime.setBridge({info:()=>({}),ready(){},async update(){updates++;}});
-  const operation=h.request('slow','api.read_batch',batch(Array(5).fill(pinCall('x'))));await drain();
+  const pending = [];
+  let writes = 0;
+  const h = harness({
+    sch_PrimitiveComponent:{getAllPinsByPrimitiveId(){return new Promise(resolve=>pending.push(()=>resolve([])));}},
+    sch_PrimitiveWire:{create(){writes++;return true;}},
+  });
+  const operation = h.request('slow','api.read_batch',batch(Array(5).fill(pinCall('x'))));
+  await drain();
   assert.equal(pending.length,4);
-  for(const callback of [...h.timers.values()])callback();
-  assert.equal((await operation).ok,false);
-  assert.equal(h.runtime.idle(),false);
-  assert.equal((await h.request('next-read','api.call',{path:'sys_Environment.getEditorCurrentVersion',args:[]})).result,'fixture');
-  const write=h.request('write','api.call',{path:'sch_PrimitiveWire.create',args:[],document_id:'sheet'});await drain();
-  assert.equal(writes,0);assert(h.sent.some(m=>m.id==='write'&&m.stage==='waiting_for_reads'));
-  await h.message({type:'runtime.update',release:{}});assert.equal(updates,0);assert(h.sent.some(m=>m.type==='runtime.update_result'&&m.deferred));
-  for(let i=0;i<4;i++)pending.shift()();await drain();assert.equal(writes,0);assert.equal(pending.length,1);
-  pending.shift()();await write;assert.equal(writes,1);assert.equal(h.runtime.idle(),true);
-  assert.equal(h.sent.filter(m=>m.id==='slow'&&m.type==='result').length,1,'A late batch result must not be sent after its deadline');
+  const write = () => h.request('write','api.call',{path:'sch_PrimitiveWire.create',args:[],document_id:'sheet'});
+  await assert.rejects(write(), /still running/);
+  for (let i=0; i<4; i++) pending.shift()();
+  await drain();
+  assert.equal(writes,0);
+  assert.equal(pending.length,1);
+  await assert.rejects(write(), /still running/);
+  pending.shift()();
+  assert.equal((await operation).ok,true);
+  assert.equal((await write()).ok,true);
+  assert.equal(writes,1);
 }
 
 // Synchronous getters are captured in one turn. Async getters, files, repeated
@@ -136,4 +132,4 @@ const batch=(calls)=>({document_id:'sheet',calls});
   assert.equal(value.file.base64,'YWJj');assert.equal(value.empty,null);assert.deepEqual(value.polygon.source,['POLY',1,2]);
   await h.request('decode','api.call',{path:'sys_Environment.getIdentity',args:[{$handle:value.polygon.$handle}]});assert.equal(decoded,polygon);
 }
-console.log('PASS: capability probes; bounded, ordered batch reads; partial failures; document switch rejection; timeout write/update barriers; synchronous and asynchronous encoding.');
+console.log('PASS: capability probes; bounded, ordered batch reads; partial failures; document switch rejection; in-flight write barriers; synchronous and asynchronous encoding.');
