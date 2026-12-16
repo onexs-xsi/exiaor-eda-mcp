@@ -50,6 +50,62 @@ def _unique(rows, field, label):
     return result
 
 
+MARKERS = {'netport', 'netflag'}
+
+
+def _device_cache(row, reference):
+    raw = (row.get('attrs') or {}).get('DeviceName')
+    return (isinstance(reference, dict) and isinstance(reference.get('libraryUuid'), str)
+            and bool(reference['libraryUuid'].strip()) and bool(reference.get('name'))
+            and bool(re.fullmatch('(?:[a-f0-9]{16}|[a-f0-9]{32})', str(reference.get('uuid'))))
+            and isinstance(raw, str) and json.loads(raw, object_pairs_hook=_object)
+            == dict(uuid=reference['uuid'], source='', name=reference['name']))
+
+
+def marker_pins(records, native, pin_rows):
+    """Check V4 one-pin network anchors against the independent source and native model."""
+    from .engineering_values import close_coordinate, close_angle
+    markers = {key: item for key, item in native.items() if item.get('ComponentType') in MARKERS}
+    if not markers:
+        return set()
+    parts = {row['key'][1]: row['properties'] for row in records if row['key'][0] == 'COMPONENT'}
+    attrs = {key: {} for key in markers}
+    for row in records:
+        props = row['properties']
+        owner, key = props.get('parentId'), props.get('key')
+        if (row['key'][0] == 'ATTR' and owner in attrs
+                and key in ('Device', 'Symbol', 'Name', 'Global Net Name')):
+            _require(key not in attrs[owner], 'duplicate network marker identity')
+            attrs[owner][key] = props.get('value')
+    for pid, marker in markers.items():
+        fields, source = attrs[pid], parts[pid]
+        net = marker.get('Net')
+        _require(isinstance(net, str) and net.strip() and net == fields.get('Name') == marker.get('Name'),
+                 'marker network name')
+        if marker['ComponentType'] == 'netflag':
+            _require(fields.get('Global Net Name') == net, 'power or ground network')
+        for field, key in (('Component', 'Device'), ('Symbol', 'Symbol')):
+            ref = marker.get(field)
+            if key == 'Device' and fields.get(key) == '' and _device_cache(source, ref):
+                continue
+            _require(isinstance(ref, dict) and ref.get('uuid') and ref['uuid'] == fields.get(key),
+                     'network marker device or symbol')
+        _require(marker.get('SubPartName') and marker['SubPartName'] == source.get('partId')
+                 and close_coordinate(marker['X'], source.get('x')) and close_coordinate(-marker['Y'], source.get('y'))
+                 and close_angle(marker['Rotation'], source.get('rotation', 0))
+                 and marker.get('Mirror') is source.get('isMirror', False), 'network marker placement')
+        rows = _unique(pin_rows.get(pid), 'PrimitiveId', 'marker pins')
+        _require(len(rows) == 1, 'network marker needs one native pin')
+        pin = next(iter(rows.values()))
+        _require(pin['PrimitiveId'].startswith(pid + '-') and pin.get('PinNumber')
+                 and pin.get('NoConnected') is False and close_coordinate(pin.get('X'), marker['X'])
+                 and close_coordinate(pin.get('Y'), marker['Y']), 'marker pin anchor')
+        if marker['ComponentType'] == 'netport':
+            _require(pin.get('PinName') in ('IN', 'OUT', 'BI') and pin['PinName'] == pin.get('pinType'),
+                     'network port direction')
+    return set(markers)
+
+
 def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=None, track_all=False):
     """Use IDs as keys. A name match or a missing library ID alone proves nothing."""
     records = source_records(source)
@@ -95,6 +151,8 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
         _require(disk['COMPONENT'].get(pid, {}).get('partId') == live[pid].get('partId') == part,
                  'component subpart mismatch')
         if pid not in ids:
+            if (live[pid].get('attrs') or {}).get('DeviceName') is not None:
+                _require(_device_cache(live[pid], device), 'conflicting library device cache')
             # Library parts still require full disk/source/native instance agreement.
             pins = _unique(pin_rows.get(pid), 'PrimitiveId', f'native pins on {pid}')
             _require(pins and all(pin.get('PinNumber') for pin in pins.values()), f'missing library pins on {pid}')
@@ -123,7 +181,8 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
             _require(actual and pin['number'] and (actual.get('PinNumber'), actual.get('PinName'))
                      == (pin['number'], pin['name']), 'independent pin identity')
         bindings[pid] = dict(identity=identity, part=part, pins=sorted(pins))
-    _require(set(pin_rows) == {key for key, c in native.items() if c.get('ComponentType') == 'part'},
+    marker_ids = marker_pins(records, native, pin_rows)
+    _require(set(pin_rows) == tracked | marker_ids,
              'incomplete native pin reads')
     native_wires = _unique(wires, 'PrimitiveId', 'wire identities')
     _require(native_wires.keys() == {r['key'][1] for r in records if r['key'][0] == 'WIRE'}, 'wire coverage')
@@ -157,7 +216,7 @@ async def measure(w, p, source, components, *, renames=None, track_all=True):
              and group.get('uuid') and isinstance(group.get('page'), list)
              and sum(row.get('uuid') == doc for row in group['page']) == 1, 'active schematic ownership')
     docs = await asyncio.to_thread(_saved, index, group['uuid'], doc, p.get('_page_cache'))
-    parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') == 'part']
+    parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') in MARKERS | {'part'}]
     pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in parts])
     wires = await w.api(p, 'sch_PrimitiveWire.getAll')
     pin_rows = dict(zip(parts, pins, strict=True))

@@ -8,15 +8,18 @@ def identity(component):
     return {key: plain(component.get(key)) for key in IDENTITY_FIELDS}
 
 
-def check_transform_changes(changes, components):
+def check_transform_changes(changes, components, *, markers=False):
     import math
     if not isinstance(changes,list) or not 1 <= len(changes) <= 100:
         raise ValueError('Provide 1..100 explicit component geometry changes')
     selected = set()
     for change in changes:
         key=change.get('primitive_id')
-        if key in selected or key not in components or components[key].get('ComponentType')!='part':
-            raise ValueError('Transforms require distinct existing ordinary parts')
+        kind = components.get(key, {}).get('ComponentType')
+        if key in selected or not (kind == 'part' or markers and kind in ('netflag', 'netport')):
+            raise ValueError('Transforms require distinct existing ordinary parts or verified markers')
+        if kind != 'part' and 'mirror' in change:
+            raise ValueError('Ports and flags support movement and rotation only')
         selected.add(key)
         if set(change)-{'primitive_id','x','y','rotation','mirror'} or len(change)<2:
             raise ValueError('Only x/y/rotation/mirror are supported in a geometry transform')

@@ -19,7 +19,7 @@ def register(registrar, settings, request):
     @registrar.tool(domain='schematic', annotations=read, structured_output=True)
     async def schematic_wire_inventory(session: str, project_id: str, document_id: str,
                                         as_job: StrictBool = False) -> dict[str, Any]:
-        """Measure ordinary parts, pins, named wires and crossings on the current local schematic. Returns 10mil API coordinates, primitive IDs, terminal IDs and a source fingerprint. Requires complete orthogonal wire geometry. Use the same page and fingerprint for schematic_wire_plan."""
+        """Measure ordinary parts, network markers, pins, named wires and crossings on the current local schematic. Returns 10mil API coordinates, primitive IDs, terminal IDs and a source fingerprint. Requires complete orthogonal wire geometry. Use the same page and fingerprint for schematic_wire_plan."""
         return await request(settings, 'schematic.wire_inventory', dict(session=session, project_id=project_id,
                             document_id=document_id, as_job=as_job))
 
@@ -99,7 +99,7 @@ def register(registrar, settings, request):
     async def schematic_annotation_apply(session: str, project_id: str, document_id: str,
                                           expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
                                           changes: list[dict[str, Any]], exclusive_editor_control: StrictBool = False) -> dict[str, Any]:
-        """Edit, save, close and reopen the only editable local schematic as a persistent job. Requires a live eda_document_claim lease and the exact schematic_snapshot(include_semantics=False) fingerprint. Pass exclusive_editor_control=True only when nobody else will edit. Supply 1..32 existing ATTR rows {primitive_id,parent_id,key,value?,x?,y?,keyVisible?,valueVisible?} in API coordinates. Designator and Name require ordinary parts. Wire NET accepts x/y only. The host can reveal hidden wire names on reopen. Use explicit unique designators. No automatic PCB synchronization. Changes run sequentially with backup and full readback. Check engineering_job_status for verified_persistence. On failure inspect progress and edit_backup_id before further edits. Never replay uncertain writes."""
+        """Edit, save, close and reopen the only editable local schematic as a persistent job. Requires a live eda_document_claim lease and the exact schematic_snapshot(include_semantics=False) fingerprint. Pass exclusive_editor_control=True only when nobody else will edit. Supply 1..32 existing ATTR rows {primitive_id,parent_id,key,value?,x?,y?,keyVisible?,valueVisible?} in API coordinates. Designator or Name value changes require ordinary parts. Wire NET and port/flag Name accept x/y only. The host can reveal hidden wire names on reopen. Use explicit unique designators. No automatic PCB synchronization. Changes run sequentially with backup and full readback. Check engineering_job_status for verified_persistence. On failure inspect progress and edit_backup_id before further edits. Never replay uncertain writes."""
         return await request(settings, 'job.submit', {'operation': 'schematic.annotation_apply', 'parameters': dict(
             session=session, project_id=project_id, document_id=document_id, expected_fingerprint=expected_fingerprint,
             changes=changes, exclusive_editor_control=exclusive_editor_control)})
@@ -239,7 +239,7 @@ def register(registrar, settings, request):
                                                  routing: Literal['chains', 'tails'] = 'chains',
                                                  expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
                                                  as_job: StrictBool = False) -> dict[str, Any]:
-        """Preview absolute part x/y in 10mil units, rotation in quarter turns (degrees) and mirror on the only editable local schematic. Routes attached orthogonal wires around fixed electrical nodes. Review pin_moves and wires. Up to 20 parts on wired pages. Rejects buses and ambiguous contacts. Use as_job=True to poll engineering_job_status for the plan_id."""
+        """Preview absolute part x/y in 10mil units, rotation in quarter turns (degrees) and mirror on the only editable local schematic. Routes attached orthogonal wires around fixed electrical nodes. For one-pin netports/netflags use x/y and rotation only. Direction and net must stay fixed. Review pin_moves and wires. Up to 20 parts on wired pages. Rejects buses and ambiguous contacts. Use as_job=True to poll engineering_job_status for the plan_id."""
         params = dict(session=session, project_id=project_id, document_id=document_id,
                       changes=[payload(change) for change in changes], routing=routing, as_job=as_job)
         if expected_fingerprint is not None:

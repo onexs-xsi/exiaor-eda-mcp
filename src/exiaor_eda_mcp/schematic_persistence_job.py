@@ -1,7 +1,7 @@
 """Save one reviewed local schematic and verify a fresh read under the same lease."""
 import re
 
-from . import embedded_devices, eprj3, schematic_save_scope
+from . import embedded_devices, eprj3, schematic_reopen_defaults, schematic_save_scope
 from .document_close_control import require_exclusive_editor_control
 from .document_persistence import _current_save_scope, wait_saved_scope
 from .schematic_reopen import component_digest, reopen_saved
@@ -193,9 +193,17 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
         await embedded_devices.recheck(w, p, saved['source'], embedded)
     if scope:
         await schematic_save_scope.visit(w, p, siblings, checkpoint)
+    owners = schematic_reopen_defaults.attribute_owners(native) if embedded else {}
+
+    async def verify_defaults(current):
+        return await schematic_reopen_defaults.compare(w, p, group, saved, current, owners)
+
     readback = None
+    saved_fingerprint = expected
     try:
-        readback = await reopen_saved(w, p, proof, expected, step)
+        readback = await reopen_saved(w, p, proof, expected, step,
+                                      verify_defaults=verify_defaults if owners else None)
+        expected = readback['fingerprint']
         checkpoint('checking_readback')
         if readback['component_digest'] != parts:
             raise ValueError('Reopened components differ from the edited native model')
@@ -214,9 +222,11 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
         checkpoint('verified')
         result = dict(**readback, state='verified', current_state_verified=True, persistence_verified=True,
                       closed=True, project_id=project, schematic_id=group, document_id=doc,
-                      expected_fingerprint=expected, backup_id=backup['backup_id'],
+                      expected_fingerprint=saved_fingerprint, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
+        if progress.get('verified_marker_caches'):
+            result['verified_marker_caches'] = progress['verified_marker_caches']
         if wires:
             result.update(wire_details)
         if graphics:

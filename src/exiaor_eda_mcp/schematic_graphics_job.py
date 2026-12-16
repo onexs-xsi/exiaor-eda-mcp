@@ -96,7 +96,7 @@ async def apply(w, p, before, components, group, checkpoint, exact_scope, progre
         raise ValueError('Graphic preview no longer matches the active page')
     await readback(w, p, operations, 'before')
     after, defaults, receipt = await common.write(w, p, before, group, checkpoint, exact_scope, progress,
-                                                  source, WORKFLOW, 'graphics', normalize=_normalize)
+                                                  source, WORKFLOW, 'graphics', components=components, normalize=_normalize)
     await embedded_devices.recheck(w, p, after['source'], plan['proof'])
     await readback(w, p, operations)
     details = dict(plan_id=p['plan_id'], original_fingerprint=plan['fingerprint'], edit_backup_id=progress['edit_backup_id'],

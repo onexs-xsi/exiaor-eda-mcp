@@ -20,8 +20,8 @@ from .text_patch import source_records
 def terminals(components, pins):
     by_id = {c['PrimitiveId']: c for c in components}
     if (len(by_id) != len(components) or by_id.keys() != pins.keys()
-            or any(c.get('ComponentType') != 'part' for c in components)):
-        raise ValueError('Require complete native ordinary-part pins')
+            or any(c.get('ComponentType') not in ('part', 'netport', 'netflag') for c in components)):
+        raise ValueError('Require complete native part and marker pins')
     items = {}
     for pid, rows in pins.items():
         for pin in rows:
@@ -29,6 +29,8 @@ def terminals(components, pins):
             if key in items:
                 raise ValueError('Duplicate pin identity')
             items[key] = dict(component_id=pid, designator=by_id[pid].get('Designator'),
+                              component_type=by_id[pid]['ComponentType'], marker_net=by_id[pid].get('Net')
+                              if by_id[pid]['ComponentType'] != 'part' else None,
                               pin_number=pin['PinNumber'], no_connect=pin.get('NoConnected'),
                               point=list(_point(pin['X'], pin['Y'])))
     if len(items) > 5000:
@@ -235,6 +237,8 @@ def build(snapshot, components, pins, wires, proof, changes):
         if (len(ids) != len(set(ids)) or any(k not in terms or tuple(terms[k]['point']) not in ends for k in ids)
                 or len({tuple(terms[k]['point']) for k in ids}) != len(ids)):
             raise ValueError('Terminal IDs do not match the distinct endpoints')
+        if key in created and any(terms[k]['marker_net'] not in (None, operation['net']) for k in ids):
+            raise ValueError('New wire net conflicts with a port or flag')
         if key in created and (any(terms[k]['no_connect'] is not False for k in ids)
                                or any(set(ids).intersection(keys) for keys in before['pins'].values())):
             raise ValueError('Connections require pins without NC marks or previous wire contacts')

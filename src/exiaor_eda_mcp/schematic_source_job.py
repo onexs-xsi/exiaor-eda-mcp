@@ -56,7 +56,7 @@ async def check_preview(w, p, identity, group, opened, before):
         raise ValueError('Window, source or save scope changed during preview')
 
 
-async def write(w, p, before, group, checkpoint, exact_scope, progress, source, workflow, stage, *, normalize=None):
+async def write(w, p, before, group, checkpoint, exact_scope, progress, source, workflow, stage, *, components, normalize=None):
     backup = await w.backup(p)
     job, doc = p['_job_id'], p['document_id']
     progress.update(edit_backup_id=backup['backup_id'], plan_id=p['plan_id'])
@@ -83,6 +83,14 @@ async def write(w, p, before, group, checkpoint, exact_scope, progress, source, 
     if normalize:
         source = normalize(source, after['source'])
     effective, defaults = source_handoff._wire_defaults(source, after['source'])
+    references = [dict(primitive_id=c['PrimitiveId'], reference=c['Component']) for c in components
+                  if c.get('ComponentType') in embedded_devices.MARKERS]
+    if references:
+        native = await w.api(p, 'sch_PrimitiveComponent.getAll')
+        effective, caches = source_handoff.effective_device_source(effective, after['source'], references, native)
+        if caches:
+            progress['verified_marker_caches'] = [item['primitive_id'] for item in caches]
+            checkpoint('checked_marker_caches')
     if (source_handoff.display_repairs(effective, after['source'])
             or content_fingerprint(parse_source(effective, after['document'], 'sch')) != after['fingerprint']):
         raise ValueError('Unexpected source change after edit')

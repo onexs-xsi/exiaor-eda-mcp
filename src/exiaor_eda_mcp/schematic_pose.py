@@ -135,7 +135,7 @@ def _targets(snapshot, parts, pins, changes):
     if not isinstance(changes, list) or any(not isinstance(c, dict) or
             not isinstance(c.get('primitive_id'), str) for c in changes):
         raise ValueError('Specify explicit part IDs and geometry')
-    check_transform_changes(changes, parts)
+    check_transform_changes(changes, parts, markers=True)
     if snapshot.get('wire') and len(changes) > 20:
         raise ValueError('Select at most 20 parts on a connected page')
     selected = {c['primitive_id'] for c in changes}
@@ -160,6 +160,8 @@ def _targets(snapshot, parts, pins, changes):
         dx, dy = new['x'] - old['x'], new['y'] - old['y']
         expected_parts[pid].update(X=new['x'], Y=new['y'], Rotation=new['rotation'], Mirror=new['mirror'])
         moves.append(dict(primitive_id=pid, before=old, after=new, delta=[dx, dy]))
+        if part['ComponentType'] in ('netflag', 'netport'):
+            moves[-1].update(marker=part['ComponentType'], net=part['Net'])
         if not pins.get(pid) or len({str(v.get('PinNumber')) for v in pins[pid]}) != len(pins[pid]):
             raise ValueError(f'Missing or ambiguous pin identities on {pid}')
         expected_pins[pid] = [_move_pin(pin, old, new) for pin in pins[pid]]
@@ -239,6 +241,14 @@ def _rewrite(rows, geometry, namespace):
         if props.get('x') is None and props.get('y') is None:
             continue
         dx, dy = deltas[owner]
+        movement = changes.get(owner, {})
+        if movement.get('marker') and props.get('key') == 'Name':
+            old, new = movement['before'], movement['after']
+            x, y = _number(props.get('x')) - old['x'], -_number(props.get('y')) - old['y']
+            turns = (new['rotation'] - old['rotation']) % 360 // 90
+            for _ in range(turns):
+                x, y = -y, x
+            dx, dy = new['x'] + x - props['x'], new['y'] + y + props['y']
         if dx or dy:
             # Keep user-placed text upright and move it with its exact owner.
             props.update(x=_number(round(_number(props.get('x')) + dx, 9)),
@@ -264,8 +274,9 @@ def build(snapshot, components, pins, wires, proof, changes, routing):
         raise ValueError('Source identity is reused across record types')
     parts = {c['PrimitiveId']: c for c in components}
     if (len(parts) > 500 or sum(map(len, pins.values())) > 5000
-            or any(c['ComponentType'] != 'part' for c in components)):
-        raise ValueError('Only measured ordinary parts are supported on this page')
+            or any(c['ComponentType'] not in ('part', 'netport', 'netflag') or c['PrimitiveId'] not in pins
+                   for c in components)):
+        raise ValueError('Require measured parts, ports and flags on this page')
     original = evidence(snapshot, parts, pins, wires)
     moves, terminals, future_parts, future_pins = _targets(snapshot, parts, pins, changes)
     geometry = route_pin_moves(snapshot, pins, moves, terminals, routing=routing, require_wires=False,

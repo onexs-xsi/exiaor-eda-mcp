@@ -18,7 +18,7 @@ def component_digest(parts):
     return fingerprint(sorted(_plain(parts), key=lambda row: row['PrimitiveId']))
 
 
-async def reopen_saved(w, p, proof, expected, step):
+async def reopen_saved(w, p, proof, expected, step, *, verify_defaults=None):
     """Close one already-open saved tab once, observe disappearance, open once.
 
     Saving happens outside this helper. Exact original scope and every page
@@ -71,7 +71,7 @@ async def reopen_saved(w, p, proof, expected, step):
         raise ValueError('Reopened schematic canvas is not ready')
     if await _current_save_scope(w, p) != scope:
         raise ValueError('Reopened schematic identity or save scope changed')
-    prior = None
+    prior, defaults, observed_source = None, None, None
     async with asyncio.timeout(30):
         for _ in range(60):
             info = await w.check_target(p)
@@ -83,14 +83,20 @@ async def reopen_saved(w, p, proof, expected, step):
                     or info.get('documentType') != 1):
                 raise ValueError('Reopened target has a different tab/project/type')
             current = await w.capture(p)
-            if current['fingerprint'] != expected:
+            if observed_source is None:
+                observed_source = current['fingerprint']
+                if observed_source != expected and verify_defaults:
+                    defaults = await verify_defaults(current)
+            if (current['fingerprint'] != observed_source
+                    or (observed_source != expected and not defaults)):
                 raise ValueError('Reopened source differs from the saved source')
             parts = await w.api(p,'sch_PrimitiveComponent.getAll')
             observed = component_digest(parts)
             if observed == prior:
                 return {'saved':True, 'reopened':True, 'tab_id':opened['tab_id'],
                         'stable_reads':2, 'fingerprint':current['fingerprint'], 'canvas':'ready',
-                        'component_count':len(parts), 'component_digest':observed}
+                        'component_count':len(parts), 'component_digest':observed,
+                        **({'reopen_defaults': defaults} if defaults else {})}
             prior = observed
             await asyncio.sleep(.1)
         raise TimeoutError('Reopened model did not yield two stable reads')

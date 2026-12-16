@@ -64,7 +64,7 @@ async def apply(w, p, before, components, group, checkpoint, exact_scope, progre
     if plan['target_fingerprint'] != target or fingerprint(plan['operations']) != fingerprint(ops) or wanted != plan['wanted']:
         raise ValueError('Wire preview no longer matches the active page')
     after, defaults, receipt = await common.write(w, p, before, group, checkpoint, exact_scope, progress,
-                                                  source, WORKFLOW, 'wires')
+                                                  source, WORKFLOW, 'wires', components=components)
     current = await w.api(p, 'sch_PrimitiveComponent.getAll')
     result, pins, native = await embedded_devices.measure(w, p, after['source'], current)
     if any(result[k] != v for k, v in proof.items() if k not in ('wire_digest', 'wire_count')):

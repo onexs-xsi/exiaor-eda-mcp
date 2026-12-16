@@ -40,7 +40,7 @@ async def apply(w, p, before, components, group, checkpoint, exact_scope, progre
             or fingerprint(plan['geometry']) != fingerprint(geometry)):
         raise ValueError('The reviewed transform cannot be reproduced exactly')
     after, defaults, receipt = await schematic_source_job.write(
-        w, p, before, group, checkpoint, exact_scope, progress, source, 'component-pose', 'pose')
+        w, p, before, group, checkpoint, exact_scope, progress, source, 'component-pose', 'pose', components=components)
     current = await w.api(p, 'sch_PrimitiveComponent.getAll')
     proof, pins, wires = await embedded_devices.measure(w, p, after['source'], current)
     if any(proof[k] != original[k] for k in ('project_digest', 'binding_digest', 'pin_count', 'wire_count')):

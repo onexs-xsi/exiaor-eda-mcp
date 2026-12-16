@@ -65,7 +65,11 @@ def plan(snapshot, native, changes):
                 raise ValueError('Only wire NET display is supported')
         else:
             part = parts.get(parent, {})
-            if part.get('ComponentType') != 'part' or part.get(key) != row['value']:
+            if part.get('ComponentType') in ('netflag', 'netport'):
+                if (key != 'Name' or row['value'] != part.get('Net') or row['value'] != part.get('Name')
+                        or change.keys() - {'primitive_id', 'parent_id', 'key', 'x', 'y'}):
+                    raise ValueError('Network marker Name supports position only')
+            elif part.get('ComponentType') != 'part' or part.get(key) != row['value']:
                 raise ValueError('Expected an exact native part attribute')
         before = dict(row)
         fields = {}
