@@ -39,26 +39,10 @@ def _rows(snapshot):
 
 async def ensure_save_scope(w,p,tab_id):
     """SCH_Document.save can save all editors; unrelated edits must stay dirty."""
-    tree=await w.api(p,'dmt_EditorControl.getSplitScreenTree');tabs=[]
-    def visit(node):
-        if not isinstance(node,dict) or not isinstance(node.get('tabs',[]),list) or not isinstance(node.get('children',[]),list):
-            raise ValueError('Cannot establish editor save scope')
-        for tab in node.get('tabs',[]):
-            if not isinstance(tab,dict) or not isinstance(tab.get('tabId'),str):raise ValueError('Unknown editor identity prevents saving')
-            tabs.append(tab)
-        for child in node.get('children',[]):visit(child)
-    visit(tree)
-    if not tab_id or sum(tab['tabId']==tab_id for tab in tabs)!=1:raise ValueError('Target tab is missing or ambiguous; save scope is unknown')
-    relevant=[tab for tab in tabs if not isinstance((tab.get('data') or {}).get('doctype'),(int,float)) or (tab.get('data') or {})['doctype']>=0]
-    omitted=any('isUnSaved' not in tab for tab in relevant)
-    if omitted:
-        host=await w.api(p,'sys_Environment.getEditorCurrentVersion')
-        if not isinstance(host,str) or not (host=='3.2.149' or host.startswith('3.2.149.')):
-            raise ValueError('Unknown unsaved-tab semantics prevent safe saving')
-    for tab in relevant:
-        dirty=tab.get('isUnSaved',False)
-        if not isinstance(dirty,(bool,int)) or dirty not in (False,True,0,1):raise ValueError('Unknown unsaved editor state prevents saving')
-        if tab['tabId']!=tab_id and dirty:raise ValueError('Another editor has unsaved changes; Save All was refused before writing')
+    from .document_persistence import _current_save_scope
+    group, opened = await _current_save_scope(w, p)
+    if not group or opened != [(p['document_id'], tab_id)]:
+        raise ValueError('Only the exact target schematic tab can be editable during connected layout')
 
 
 def _segments(snapshot):
@@ -123,7 +107,7 @@ def _compact(points):
     return result
 
 
-def _route_chains(edges, anchors, node_moves, affected, tails):
+def _route_chains(edges, anchors, node_moves, affected, tails, path_penalty=None):
     paths=_chains(edges,anchors);options={}
     for i,path in enumerate(paths):
         a,b=node_moves.get(path['a'],path['a']),node_moves.get(path['b'],path['b'])
@@ -149,7 +133,8 @@ def _route_chains(edges, anchors, node_moves, affected, tails):
         for anchor in anchors:
             future=node_moves.get(anchor,anchor)
             if geom.covers(Point(future)) and anchor not in (path['a'],path['b']):bad+=1
-        return (bad,geom.length+20*max(0,len(points)-2))
+        penalty = path_penalty(path['wire'], geom) if path_penalty else ()
+        return (bad, *penalty, geom.length+20*max(0,len(points)-2))
     for _ in range(3):
         changed=False
         for i,candidates in options.items():
@@ -197,6 +182,13 @@ def build_connected_geometry(snapshot, components, pins, changes, *, routing='ta
         for pin in pins[key]:
             old = _point(pin.get('X'), pin.get('Y'))
             pin_moves.append({'primitive_id':key,'pin_number':str(pin['PinNumber']),'before':list(old),'after':[old[0]+dx,old[1]+dy]})
+    return route_pin_moves(snapshot, pins, moves, pin_moves, routing=routing, require_wires=True)
+
+
+def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires, path_penalty=None):
+    """Route measured terminal moves. Supports changes that leave some pins stationary."""
+    selected = {m['primitive_id'] for m in moves}
+    locked = {r['id'] for r in snapshot['records'] if r['properties'].get('locked')}
     source = _segments(snapshot)
     anchors = defaultdict(list)
     for key, items in pins.items():
@@ -218,6 +210,8 @@ def build_connected_geometry(snapshot, components, pins, changes, *, routing='ta
     node_moves={};tails=[];affected=set()
     for move in pin_moves:
         old,new=tuple(move['before']),tuple(move['after'])
+        if old == new:
+            continue
         owners=sorted({s['wire'] for s in source if s['shape'].covers(Point(old))})
         if not owners:
             # Direct pin-to-pin contacts cannot be left behind by translation.
@@ -235,7 +229,7 @@ def build_connected_geometry(snapshot, components, pins, changes, *, routing='ta
             # local pin tail, retaining every existing branch and fixed pin.
             tail={'wire':owners[0],'a':('pin',move['primitive_id'],move['pin_number']),'b':old,'points':_path(new,old,True)}
             if not any(t['points']==tail['points'] and t['wire']==tail['wire'] for t in tails):tails.append(tail)
-    if not affected:
+    if require_wires and not affected:
         raise ValueError('No selected pin has a supported wire connection; use the unwired transform workflow')
     for i,a in enumerate(source):
         for b in source[i+1:]:
@@ -255,7 +249,7 @@ def build_connected_geometry(snapshot, components, pins, changes, *, routing='ta
             visited.add(node);pending.extend(adjacency[node]-visited)
         if visited!=set(adjacency):raise ValueError('Affected native wire has disconnected islands')
     if routing=='chains':
-        paths=_route_chains(edges,anchors,node_moves,affected,tails)
+        paths=_route_chains(edges,anchors,node_moves,affected,tails,path_penalty)
     else:
         paths=[]
         for e in edges:

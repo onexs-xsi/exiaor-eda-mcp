@@ -186,11 +186,22 @@ def register(registrar, settings, request):
         return await request(settings, 'layout.apply', dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id))
 
     @registrar.tool(domain='layout', annotations=read, structured_output=True)
-    async def schematic_component_transform_plan(session: str, project_id: str, document_id: str, changes: Annotated[list[ComponentTransform], Field(min_length=1, max_length=100)]) -> dict[str, Any]:
-        """Plan geometry-only changes [{primitive_id,x?,y?,rotation?,mirror?}] on an unwired page. Preserves effective metadata and checks all schematic instances. Runtime >=0.1.19 required."""
-        return await request(settings, 'component.transform_plan', dict(session=session, project_id=project_id, document_id=document_id, changes=[payload(change) for change in changes]))
+    async def schematic_component_transform_plan(session: str, project_id: str, document_id: str,
+                                                 changes: Annotated[list[ComponentTransform], Field(min_length=1, max_length=100)],
+                                                 routing: Literal['chains', 'tails'] = 'chains',
+                                                 expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
+                                                 as_job: StrictBool = False) -> dict[str, Any]:
+        """Preview absolute part x/y in 10mil units, rotation in quarter turns (degrees) and mirror on the only editable local schematic. Routes attached orthogonal wires around fixed electrical nodes. Review pin_moves and wires. Up to 20 parts on wired pages. Rejects buses and ambiguous contacts. Use as_job=True to poll engineering_job_status for the plan_id."""
+        params = dict(session=session, project_id=project_id, document_id=document_id,
+                      changes=[payload(change) for change in changes], routing=routing, as_job=as_job)
+        if expected_fingerprint is not None:
+            params['expected_fingerprint'] = expected_fingerprint
+        return await request(settings, 'component.transform_plan', params)
 
     @registrar.tool(domain='layout', annotations=write, structured_output=True)
-    async def schematic_component_transform_apply(session: str, project_id: str, document_id: str, plan_id: str) -> dict[str, Any]:
-        """Apply a verified transform plan with backup and metadata/pin/source read-back. Returns a job. Inspect result.state; connected pages are not supported."""
-        return await request(settings, 'job.submit', {'operation': 'component.transform_apply', 'parameters': dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id)})
+    async def schematic_component_transform_apply(session: str, project_id: str, document_id: str,
+                                                  plan_id: str, exclusive_editor_control: StrictBool = False) -> dict[str, Any]:
+        """Apply a reviewed pose and its connected wires together, save and reopen the exact active page. Requires its eda_document_claim lease and exclusive_editor_control=True (no manual editing). Poll engineering_job_status for verified_persistence and terminal_contacts_preserved. Readback checks native geometry, identity and pin contacts. Review the actual drawing separately. Do not replay uncertain writes."""
+        return await request(settings, 'job.submit', {'operation': 'component.transform_apply', 'parameters': dict(
+            session=session, project_id=project_id, document_id=document_id, plan_id=plan_id,
+            exclusive_editor_control=exclusive_editor_control)})

@@ -87,7 +87,7 @@ def test_service_and_jobs_eliminate_inline_dispatch_and_hardcoded_whitelists(tmp
         assert forbidden not in jobs_text, f'jobs.py must not hardcode domain operation {forbidden}'
 
     assert Jobs.ALLOWED == core_job_operations()
-    assert len(Jobs.ALLOWED) == 60
+    assert len(Jobs.ALLOWED) == 61
 
     service = Service(Settings(tmp_path, 18767, 'offline'))
     try:
@@ -96,7 +96,7 @@ def test_service_and_jobs_eliminate_inline_dispatch_and_hardcoded_whitelists(tmp
         assert not any(key.startswith(('update.shell.', 'pairing.')) or key == 'update.sync' for key in routes)
         assert len(CORE_ROUTES) >= 138
         assert len(routes) == len(CORE_ROUTES) + 44
-        assert len(service.jobs.allowed) == 63  # 60 core + 3 board_lab
+        assert len(service.jobs.allowed) == 64  # 61 core + 3 board_lab
 
         # Every schematic_dispatch handler is declaratively registered
         assert set(SCHEMATIC_HANDLERS) <= set(routes)

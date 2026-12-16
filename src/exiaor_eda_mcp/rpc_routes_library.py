@@ -83,6 +83,11 @@ def _sch_symbol_handler(operation: str):
     return _run
 
 
+def _prepare_transform(service, p):
+    from .schematic_pose_job import prepare
+    return prepare(service, p)
+
+
 def build_routes() -> tuple[RpcRoute, ...]:
     return (
         # Personal library planning, creation, inspection & merge
@@ -126,8 +131,12 @@ def build_routes() -> tuple[RpcRoute, ...]:
         # Component inspection, compare & transform
         RpcRoute('component.inspect', lambda svc, p: svc.workflows.component_inspect(p), scope='session'),
         RpcRoute('component.compare', lambda svc, p: svc.workflows.component_compare(p), scope='local', is_read=True),
-        RpcRoute('component.transform_plan', lambda svc, p: svc.workflows.component_transform_plan(p), scope='document'),
-        RpcRoute('component.transform_apply', lambda svc, p: svc.workflows.component_transform_apply(p), scope='document', job_capable=True),
+        RpcRoute('component.transform_plan', lambda svc, p: svc.workflows.component_transform_plan(p),
+                 scope='project', explicit_project=True, skip_auto_activate=True, is_read=True,
+                 job_capable=True, bounded_plan_operation='component.transform_plan'),
+        RpcRoute('component.transform_apply', lambda svc, p: svc.workflows.component_transform_apply(p),
+                 scope='project', explicit_project=True, skip_auto_activate=True,
+                 job_capable=True, prepare_job=_prepare_transform),
         # LCSC public product, datasheet & local BOM
         RpcRoute('lcsc.product', lambda svc, p: svc.workflows.lcsc_product_info(p), scope='local', is_read=True),
         RpcRoute('lcsc.details', lambda svc, p: svc.workflows.lcsc_product_details(p), scope='local', is_read=True),

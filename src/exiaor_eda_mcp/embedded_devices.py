@@ -143,6 +143,12 @@ async def capture(w, p, source, components, *, renames=None, track_all=False):
     """Cross-check saved DEVICE/SYMBOL and actual native pin and wire objects."""
     if not track_all and not candidates(components):
         return None
+    proof, _, _ = await measure(w, p, source, components, renames=renames, track_all=track_all)
+    return proof
+
+
+async def measure(w, p, source, components, *, renames=None, track_all=True):
+    """Return the very same native pin and wire samples used for verification."""
     service = w.service
     index = await service.cli_host.active_index(p)
     group = await w.api(p, 'dmt_Schematic.getCurrentSchematicInfo')
@@ -154,12 +160,13 @@ async def capture(w, p, source, components, *, renames=None, track_all=False):
     parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') == 'part']
     pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in parts])
     wires = await w.api(p, 'sch_PrimitiveWire.getAll')
-    proof = verify_bindings(docs, doc, source, components, dict(zip(parts, pins, strict=True)), wires,
+    pin_rows = dict(zip(parts, pins, strict=True))
+    proof = verify_bindings(docs, doc, source, components, pin_rows, wires,
                             renames=renames, track_all=track_all)
     _require(index == await service.cli_host.active_index(p), 'local project changed')
     if track_all:
         proof['all_parts_verified'] = True
-    return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}
+    return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}, pin_rows, wires
 
 
 async def recheck(w, p, source, expected, components=None):

@@ -59,7 +59,7 @@ def _verified_patch(service, p):
     return result
 
 
-async def verify(service, p, *, annotate=False):
+async def verify(service, p, *, annotate=False, transform=False):
     job = p.get('_job_id')
     if not job:
         raise ValueError('Submit schematic.save_reopen_verify as a persistent job')
@@ -71,8 +71,8 @@ async def verify(service, p, *, annotate=False):
     progress = {}
     scope = p['_reviewed_scope']
     siblings = {}
-    if scope and annotate:
-        raise ValueError('Annotation edits require the only editable page')
+    if scope and (annotate or transform):
+        raise ValueError('Edits require the only editable page')
 
     def checkpoint(stage):
         service.jobs.checkpoint(job, stage=stage, **progress)
@@ -122,7 +122,7 @@ async def verify(service, p, *, annotate=False):
     checkpoint('preflight')
     from .schematic_persistence_review import window_key
     service.jobs.update(job, save_window_digest=window_key(service, p))
-    if annotate and 'text_patch_job_id' in p:
+    if (annotate or transform) and 'text_patch_job_id' in p:
         raise ValueError('Cannot combine an annotation edit and a TEXT patch receipt')
     edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None
     group, opened = await exact_scope()
@@ -138,7 +138,13 @@ async def verify(service, p, *, annotate=False):
     parts = component_digest(native)
     if len(source_ids) != len(native) or set(source_ids) != {row['PrimitiveId'] for row in native}:
         raise ValueError('Native components do not cover the edited schematic source')
-    if annotate:
+    if transform:
+        from . import schematic_pose_job
+        edited, native, embedded, transformed = await schematic_pose_job.apply(
+            w, p, edited, native, group, checkpoint, exact_scope, progress)
+        expected = edited['fingerprint']
+        parts = component_digest(native)
+    elif annotate:
         from . import schematic_annotations
         prior = await embedded_devices.capture(w, p, edited['source'], native, track_all=True)
         edited, native, renames, steps = await schematic_annotations.apply(
@@ -199,6 +205,8 @@ async def verify(service, p, *, annotate=False):
                       expected_fingerprint=expected, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
+        if transform:
+            result.update(transformed)
         if scope:
             result.update(scope_id=p['scope_id'], siblings=siblings, siblings_verified=True)
         if annotate:

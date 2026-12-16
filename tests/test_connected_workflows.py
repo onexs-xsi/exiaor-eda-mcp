@@ -116,7 +116,7 @@ class Host:
             part.update(UniqueId='uid'+key,Designator='R'+key,Rotation=0,Mirror=False,OtherProperty={},AddIntoBom=True,AddIntoPcb=True)
             pins[key][0].update(PinName='1',PinLength=10,PinShape='line',NoConnected=False,Rotation=0,pinType='passive')
         self.store=Store(tmp_path)
-        self.service=SimpleNamespace(store=self.store,settings=SimpleNamespace(directory=tmp_path),extensions={'s':{'version':'0.1.125','document':{'id':'doc','project_id':'project','tab_id':'tab'}}},call=self.call,activate_target=self.activate)
+        self.service=SimpleNamespace(store=self.store,settings=SimpleNamespace(directory=tmp_path),extensions={'s':{'version':'0.1.125','document':{'id':'doc','project_id':'project','tab_id':'doc@project'}}},call=self.call,activate_target=self.activate)
         self.w=Workflows(self.service)
 
     async def activate(self,session,project,document):
