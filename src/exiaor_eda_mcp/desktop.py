@@ -31,12 +31,12 @@ from .desktop_collab_host import (
 )
 from .desktop_connection import desktop_request
 from .desktop_interaction import (
-    BACKEND_ACTIONS, DOCUMENT_ACTIONS, PAIRING_ACTIONS, RECOVERY_ACTIONS, STATE_READS,
+    BACKEND_ACTIONS, DOCUMENT_ACTIONS, RECOVERY_ACTIONS, STATE_READS,
     action_state, conflicts, is_read,
 )
 from .desktop_page_connection import (
-    apply_steps_visibility, build_connection_page, copy_endpoint, copy_pairing,
-    open_distribution, render_connection, render_pairing, toggle_steps, update_pairing_clock,
+    apply_steps_visibility, build_connection_page, copy_endpoint,
+    render_connection, toggle_steps,
 )
 from .desktop_page_documents import (
     build_documents_page, discover_next_session, document_action, document_selected,
@@ -96,9 +96,6 @@ class DesktopWindow(QMainWindow):
         self._workers: dict[str, ServiceRequest] = {}
         self._queued_plugin_reads = {}
         self._local_logs = deque(maxlen=120)
-        self._pairing_deadline = 0.0
-        self._pairing_expired = False
-        self._pairing_code = ''
         self._connection_error = False
         self._connection_banner = False
         self._banner_error_operation = ''
@@ -115,7 +112,7 @@ class DesktopWindow(QMainWindow):
             '当前工程、连接状态与协作动态',
             '查找图纸，管理占用与检查',
             '查看调用程序、操作队列与后台任务',
-            '管理本机服务与 EDA 插件配对',
+            '管理本机服务与官方 CLI 窗口',
             '检索调用记录和连接消息',
             '配置客户端与本机 stdio 服务',
             *(plugin.subtitle for plugin in self._page_plugins),
@@ -159,10 +156,6 @@ class DesktopWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.setInterval(2500)
         self.timer.timeout.connect(self.refresh)
-        self.code_timer = QTimer(self)
-        self.code_timer.setInterval(1000)
-        self.code_timer.timeout.connect(self._update_pairing_clock)
-        self.code_timer.start()
         if autorefresh:
             self.timer.start()
             QTimer.singleShot(0, lambda: self._submit('backend.switch' if self.upgrade_receipt else 'backend.connect', {}))
@@ -751,7 +744,7 @@ class DesktopWindow(QMainWindow):
                 record(self.settings.directory, 'updater', 'update', operation='check', code='unavailable')
             self._github = result
             self._sync_update_button_label()
-        if operation in {'github.check', 'github.download', 'update.status', 'update.sync', 'update.shell.apply', 'desktop.update_all'}:
+        if operation in {'github.check', 'github.download', 'update.status', 'desktop.update_all'}:
             if self._update_center:
                 self._update_center.result(operation, result)
             return
@@ -833,11 +826,6 @@ class DesktopWindow(QMainWindow):
                     self._hide_banner()
                 self._show_job_result(result)
                 return
-            if operation == 'pairing.open' and isinstance(result, dict):
-                self._render_pairing(result)
-                self._copy_pairing()
-            elif operation == 'pairing.close':
-                self._render_pairing({'enabled': False})
             name = ACTION_NAMES.get(operation, operation)
             partial_discovery = operation == 'documents.list' and isinstance(result, dict) and result.get('state') == 'partial'
             if operation == 'documents.list' and isinstance(result, dict):
@@ -853,7 +841,7 @@ class DesktopWindow(QMainWindow):
                     self._banner_error_operation = operation
                     self._retry.offer(operation, sessions=result.get('failed_sessions'), load_more=parameters.get('load_more'))
                     self._append_log('WARN', '工程目录部分更新 · ' + ' · '.join(self._discovery_warnings))
-            if not partial_discovery and operation != 'pairing.open' and not (operation == 'documents.list' and self._auto_discovering_session):
+            if not partial_discovery and not (operation == 'documents.list' and self._auto_discovering_session):
                 self._show_banner(f'{name}：请求已完成。')
             elif not partial_discovery and self._banner_error_operation == operation:
                 self._hide_banner()
@@ -873,9 +861,9 @@ class DesktopWindow(QMainWindow):
         if not getattr(self._workers.get(operation), 'backend_failure', False):
             from .incident_hooks import failure
             failure(self.settings.directory, 'desktop', operation)
-        if operation in {'github.download', 'desktop.update', 'backend.switch', 'update.sync', 'update.shell.apply', 'desktop.update_all'} and not self.upgrade_receipt:
+        if operation in {'github.download', 'desktop.update', 'backend.switch', 'desktop.update_all'} and not self.upgrade_receipt:
             observe(self.settings.directory, 'desktop', activity='failure')
-        if self._update_center and operation in {'github.download', 'github.check', 'update.sync', 'update.status', 'update.shell.apply', 'desktop.update_all', 'desktop.update', 'backend.switch'}:
+        if self._update_center and operation in {'github.download', 'github.check', 'update.status', 'desktop.update_all', 'desktop.update', 'backend.switch'}:
             self._update_center.failed(operation, message)
             if operation not in {'desktop.update', 'backend.switch'}:
                 return
@@ -970,10 +958,7 @@ class DesktopWindow(QMainWindow):
         connected = self.loaded and not active_control
         action_state(self.workspace_more, available=connected, busy='documents.list' in self._busy)
         action_state(self.workspace_refresh, available=connected, busy='documents.list' in self._busy, reason='请先启动并连接本机服务。')
-        pairing_busy = bool(self._busy & PAIRING_ACTIONS)
-        action_state(self.pair_open_button, available=connected, busy=pairing_busy, reason='请先启动并连接本机服务。')
-        action_state(self.pair_close_button, available=connected and bool(self._pairing_code), busy=pairing_busy, reason='尚未开启配对，或配对码已过期。')
-        self.pair_copy_button.setEnabled(bool(self._pairing_code))
+        action_state(self.cli_refresh, available=connected, busy='status' in self._busy, reason='请先启动并连接本机服务。')
         self._document_selected()
         self._job_selected()
         self._block_selected()
@@ -1132,7 +1117,7 @@ class DesktopWindow(QMainWindow):
         sync_session_filter(self, sessions)
         render_documents(self)
         render_collaboration(self, clients, operations, jobs)
-        render_connection(self, service=service, stopped=stopped, online=online, version=version, monotonic=time.monotonic)
+        render_connection(self, service=service, stopped=stopped, online=online, version=version)
 
         self.footer_status.setText(
             '后台已停止 · 自动启动已暂停' if stopped
@@ -1191,15 +1176,6 @@ class DesktopWindow(QMainWindow):
     def _show_job_result(self, result: dict):
         show_job_result(self, result)
 
-    def _render_pairing(self, pairing: dict):
-        render_pairing(self, pairing, monotonic=time.monotonic)
-
-    def _update_pairing_clock(self):
-        update_pairing_clock(self, monotonic=time.monotonic)
-
-    def _copy_pairing(self):
-        copy_pairing(self)
-
     @staticmethod
     def _activity_time(value):
         return activity_time(value)
@@ -1220,9 +1196,6 @@ class DesktopWindow(QMainWindow):
 
     def _resolve_block(self):
         resolve_block(self)
-
-    def _open_distribution(self):
-        open_distribution(self)
 
     def _append_log(self, level: str, message: str):
         from .log_records import message as safe_message
@@ -1265,7 +1238,6 @@ class DesktopWindow(QMainWindow):
         if self._incident_dialog:
             self._incident_dialog.close()
         self.timer.stop()
-        self.code_timer.stop()
         self.update_timer.stop()
         self.github_timer.stop()
         self._banner_timer.stop()

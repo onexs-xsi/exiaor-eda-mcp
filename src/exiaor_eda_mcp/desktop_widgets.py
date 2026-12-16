@@ -32,7 +32,7 @@ ACTION_NAMES = {
     'desktop.update': '更新工作台', 'desktop.check_update': '检查本机新版本',
     'backend.connect': '连接本机服务',
     'documents.list': '刷新工程与图纸', 'documents.activate': '激活图纸', 'documents.close': '关闭图页',
-    'pairing.open': '开启配对', 'pairing.close': '关闭配对',
+    'status': '重新检测窗口',
     'document.claim': '占用图纸', 'document.release': '释放图纸',
     'document.renew': '延长图纸占用', 'job.cancel': '请求取消任务',
     'job.submit': '提交图纸检查', 'job.status': '读取任务详情',
@@ -49,7 +49,7 @@ HOST_ACTIONS = {
     'documents.activate': '切换活动图纸',
     'documents.close': '关闭图纸',
 }
-HOST_STAGES = {'calling_api': '正在调用 EDA 接口', 'waiting_for_extension': '等待 EDA 插件响应'}
+HOST_STAGES = {'calling_api': '正在调用 EDA 接口', 'cli_invoke': '等待官方 CLI 响应', 'waiting_for_extension': '等待 EDA 响应'}
 
 
 @lru_cache(maxsize=128)

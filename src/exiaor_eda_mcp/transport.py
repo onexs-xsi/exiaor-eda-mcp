@@ -76,6 +76,13 @@ async def request(s: Settings, operation: str, parameters: dict | None = None, *
             raise AuthenticationError('本机后台已更换，请刷新连接信息')
         if response_budget_bytes is not None and not (hello.get('features') or {}).get('bounded_responses'):
             raise RuntimeError('后台不支持大响应引用协议。请更新后台到包含 bounded_responses 能力的构建并刷新 MCP；本次操作尚未发送。')
+        # A development checkout can share a version number and profile with
+        # an older running build. Gate each control socket before sending work.
+        cli = (hello.get('features') or {}).get('editor_transport') == 'official-cli'
+        maintenance = operation in ('dashboard.state', 'stop') or (
+            operation == 'status' and not (parameters or {}).get('refresh_cli'))
+        if not cli and not maintenance:
+            raise RuntimeError('当前后台不支持官方 CLI 直连。请在工作台切换后台并刷新 MCP，本次操作尚未发送。')
         key = uuid4().hex
         envelope = {'id': key, 'operation': operation, 'parameters': parameters or {}}
         from .mcp_logging import CURRENT_TOOL
@@ -94,6 +101,10 @@ async def request(s: Settings, operation: str, parameters: dict | None = None, *
                 # The SDK may convert this exception into an isError response.
                 tool['_backend_failure'] = True
             raise RequestError(result.get('error', {}))
-        return result['result']
+        payload = result['result']
+        if not cli and operation == 'dashboard.state' and isinstance(payload, dict):
+            # Show the backend switch control without auto-discovering old windows.
+            payload = {**payload, 'backend_legacy': True, 'sessions': [], 'documents': [], 'projects': []}
+        return payload
     finally:
         await socket.close()

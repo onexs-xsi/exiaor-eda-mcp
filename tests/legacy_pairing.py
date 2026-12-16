@@ -4,7 +4,8 @@ import secrets
 import time
 from urllib.parse import urlsplit
 
-from .config import pairing
+def pairing(settings):
+    return {'url': settings.url + '/extension', 'token': settings.token, 'protocol': 1}
 
 
 class PairingWindow:

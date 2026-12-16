@@ -58,7 +58,7 @@ def test_stop_is_immediate_during_slow_poll_and_late_running_state_is_ignored(ui
     assert window.refresh_button.geometry() == geometry
 
 
-def test_poll_does_not_block_pairing_navigation_or_draft(ui):
+def test_poll_does_not_block_cli_navigation_or_draft(ui):
     window, service = ui
     load(window)
     service.delay = .2
@@ -68,14 +68,14 @@ def test_poll_does_not_block_pairing_navigation_or_draft(ui):
     window.navigate(5)
     window.mcp_config_page.format_combo.setCurrentIndex(window.mcp_config_page.format_combo.findData('chatgpt'))
     window.navigate(3)
-    assert window.pair_open_button.isEnabled()
-    window.pair_open_button.click()
-    window.pair_open_button.click()
-    assert window.pair_open_button.property('pending')
+    assert window.cli_refresh.isEnabled()
+    window.cli_refresh.click()
+    window.cli_refresh.click()
+    assert window.cli_refresh.property('pending')
     assert window.refresh_button.isEnabled()
     settle(window)
-    assert len([item for item in service.calls if item[0] == 'pairing.open']) == 1
-    assert window._pairing_code == '841629'
+    assert len([item for item in service.calls if item[0] == 'status']) == 1
+    assert window.cli_version.text() == '4.1.128'
     assert window.document_search.text() == '电源控制器草稿'
     assert window.mcp_config_page.format_combo.currentData() == 'chatgpt'
 
@@ -107,7 +107,7 @@ def test_poll_failure_keeps_actions_and_earlier_action_error(ui):
     load(window)
     assert window.loaded
     assert window.stop_backend_button.isEnabled()
-    assert window.pair_open_button.isEnabled()
+    assert window.cli_refresh.isEnabled()
     assert '图纸占用未释放' in window.banner.text()
     assert '重试' in window.sync_status.text()
     assert window.timer.interval() == 5000
@@ -135,7 +135,7 @@ def test_conflicting_document_actions_are_scoped_and_not_replayed(ui):
     service.delay = .15
     window.activate_button.click()
     assert not window.close_button.isEnabled()
-    assert window.pair_open_button.isEnabled()
+    assert window.cli_refresh.isEnabled()
     window.close_button.click()
     settle(window)
     assert not any(item[0] == 'documents.close' for item in service.calls)

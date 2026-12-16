@@ -80,7 +80,7 @@ def build_documents_page(window):
     placeholder.addWidget(glyph, 0, Qt.AlignmentFlag.AlignHCenter)
     window.documents_empty_title = label('尚未读取到工程图纸', 'cardTitle')
     placeholder.addWidget(window.documents_empty_title, 0, Qt.AlignmentFlag.AlignHCenter)
-    window.documents_empty = label('在「连接设置」配对 EDA，然后点击「重新发现工程」。', 'muted', True)
+    window.documents_empty = label('在嘉立创 EDA 专业版打开工程，然后点击「重新发现工程」。', 'muted', True)
     window.documents_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
     placeholder.addWidget(window.documents_empty)
     placeholder.addStretch()
@@ -360,7 +360,7 @@ def render_documents(window) -> None:
     filtered = bool(query or selected_session)
     window.documents_empty_title.setText('没有匹配的工程或图纸' if filtered else '尚未读取到工程图纸')
     window.documents_empty.setText(
-        '请清除搜索或更换 EDA 实例。' if filtered else '在「连接设置」配对 EDA，然后点击「重新发现工程」。'
+        '请清除搜索或更换 EDA 实例。' if filtered else '在嘉立创 EDA 专业版打开工程，然后点击「重新发现工程」。'
     )
     document_selected(window)
 

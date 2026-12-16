@@ -17,7 +17,7 @@ def signed(monkeypatch):
     payload = dict(schema=1, repository=updates.REPOSITORY, version='1.0.0', min_shell_version='0.2.53',
                    runtime_sha256='1'*64, bundle_sha256='2'*64, assets={
                        kind: dict(name=name, sha256='3'*64, bytes=10)
-                       for kind, name in updates.asset_names('1.0.0').items()})
+                       for kind, name in updates.asset_names('1.0.0', schema=1).items()})
 
     def sign(value):
         signature = base64.b64encode(key.sign(updates.canonical(value))).decode()
@@ -126,11 +126,44 @@ def test_update_dialog_uses_explicit_actions_and_real_versions(qapp, tmp_path, m
     owner._submit = lambda op, args: calls.append((op,args))
     owner._check_update = lambda: None
     dialog = UpdateCenter(owner)
-    dialog.result('update.status', {'sessions':[dict(version='0.3.1',shell_version='0.2.53')]})
+    dialog.result('update.status', {'editor':dict(state='ready', version='4.1.128')})
     assert not dialog.metrics.isChecked()
-    assert '0.2.53' in dialog.rows['EDA 插件'].text()
+    assert '4.1.128' in dialog.rows['官方 CLI'].text()
     dialog.switch.click()
-    dialog.sync.click()
+    dialog.inspect_cli.click()
     dialog.apply()
-    assert [a for a,_ in calls] == ['backend.switch','update.sync','github.download']
+    assert [a for a,_ in calls] == ['backend.switch','update.status','github.download']
     owner.close()
+
+
+@pytest.mark.parametrize('variant', ['ok', 'digest', 'plugin', 'missing', 'extra_asset'])
+def test_cli_bundle_requires_signed_adapter_and_no_extension(signed, tmp_path, variant):
+    import hashlib
+    base, sign = signed
+    digest = hashlib.sha256(b'editor-adapter').hexdigest()
+    payload = dict(schema=2, version=base['version'], repository=base['repository'],
+                   bundle_sha256=base['bundle_sha256'], cli_host_sha256=digest,
+                   assets={k: base['assets'][k] for k in updates.asset_names('1.0.0')})
+    if variant == 'extra_asset':
+        payload['assets']['plugin'] = base['assets']['plugin']
+        with pytest.raises(ValueError):
+            updates.verify_manifest(sign(payload), 'v1.0.0')
+        return
+    verified = updates.verify_manifest(sign(payload), 'v1.0.0')
+    archive = tmp_path / 'bundle.zip'
+    with zipfile.ZipFile(archive, 'w') as z:
+        for exe in ('OTool-EDA.exe', 'OTool-EDA-CLI.exe'):
+            z.writestr('OToolEDA/' + exe, b'fixture')
+        z.writestr('OToolEDA/desktop-release.json', json.dumps(dict(
+            version='1.0.0', complete=True, handoff_protocol=1, cli_host_sha256=digest)))
+        z.writestr('OToolEDA/_internal/runtime', b'runtime')
+        if variant != 'missing':
+            z.writestr('OToolEDA/_internal/exiaor_eda_mcp/data/cli-host.js',
+                       b'wrong' if variant == 'digest' else b'editor-adapter')
+        if variant == 'plugin':
+            z.writestr('OToolEDA/link.eext', b'obsolete')
+    if variant == 'ok':
+        assert updates.unpack(archive, tmp_path / 'check', verified).name == 'OToolEDA'
+    else:
+        with pytest.raises(ValueError):
+            updates.unpack(archive, tmp_path / 'check', verified)

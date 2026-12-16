@@ -4,28 +4,19 @@ import json
 from pathlib import Path
 import sys
 import tomllib
-import re
-import zipfile
 from . import __version__
 
 
 def assert_release_versions(root, installed_python_version):
-    """Reject a mixed backend/shell/runtime distribution before creating files."""
-    root=Path(root)
-    expected=tomllib.loads((root/'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
-    observed={'installed Python/MCP':installed_python_version}
-    for name in ('extension.json','package.json','release.json'):
-        observed[name]=json.loads((root/'extension'/name).read_text(encoding='utf-8'))['version']
-    lock=json.loads((root/'extension/package-lock.json').read_text(encoding='utf-8'))
-    observed['npm lock']=lock['version']
-    observed['npm root package']=lock['packages']['']['version']
-    observed['published runtime']=json.loads((root/'dist'/expected/'updates/latest.json').read_text(encoding='utf-8'))['version']
-    with zipfile.ZipFile(root/'dist'/expected/f'otool-eda-link-{expected}.eext') as archive:
-        observed['packaged extension']=json.loads(archive.read('extension.json'))['version']
-        shell=re.findall(r'^\s*var SHELL = "([^"\r\n]+)";',archive.read('dist/index.js').decode('utf-8'), re.MULTILINE)
-        if len(shell)!=1:
-            raise ValueError('Packaged shell version cannot be verified')
-        observed['packaged shell']=shell[0]
+    """Check the application and locked adapter build inputs before packaging."""
+    root = Path(root)
+    expected = tomllib.loads((root/'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+    observed = {'installed Python/MCP': installed_python_version}
+    package = json.loads((root/'extension/package.json').read_text(encoding='utf-8'))
+    lock = json.loads((root/'extension/package-lock.json').read_text(encoding='utf-8'))
+    observed['npm package'] = package['version']
+    observed['npm lock'] = lock['version']
+    observed['npm root package'] = lock['packages']['']['version']
     mismatches={name:value for name,value in observed.items() if value!=expected}
     if mismatches:
         raise ValueError(f'Release version mismatch: expected {expected}, observed {mismatches}; synchronize and rebuild before packaging')

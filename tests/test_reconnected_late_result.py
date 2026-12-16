@@ -7,7 +7,7 @@ import pytest
 from websockets.asyncio.client import connect
 
 from exiaor_eda_mcp.config import Settings
-from exiaor_eda_mcp.service import Service
+from legacy_editor import Service
 
 
 async def spin(predicate):

@@ -15,7 +15,7 @@ import time
 from uuid import uuid4
 import zipfile
 
-from .updates import version
+from exiaor_eda_mcp.updates import version
 
 UUID = 'c6c84daaf76a43428bd91fe1f30462ab'
 PROBE_UUID = '7723fa85cce44aec846dbbd51f24da10'
@@ -464,7 +464,7 @@ class ShellUpdater:
             if write_started and record['state'] == 'installing':
                 self.save(record, 'uncertain', error=str(error))
                 if not record.get('verification_fault'):
-                    from .incident_hooks import failure
+                    from exiaor_eda_mcp.incident_hooks import failure
                     failure(self.service.settings.directory, 'updater', 'update.install', error)
                 return
             await self.fail(record, error, write_started)
@@ -478,7 +478,7 @@ class ShellUpdater:
 
     async def fail(self, record, error, write_started):
         if not record.get('verification_fault'):
-            from .incident_hooks import failure
+            from exiaor_eda_mcp.incident_hooks import failure
             failure(self.service.settings.directory, 'updater', 'update.install', error)
             self.blocked[record['target']['sha256']] = {'id': record['id'], 'error': str(error)}
         self.save(record, error=str(error))

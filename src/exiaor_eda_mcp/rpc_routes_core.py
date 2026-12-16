@@ -23,6 +23,7 @@ def _status(service: Any, _p: dict[str, Any]):
     from .features import load_flags
     return {
         'version': __version__, 'protocol': 1, 'pid': os.getpid(), 'service_id': service.instance_id,
+        **({'editor': dict(service.cli_host.health)} if getattr(service, 'cli_host', None) else {}),
         'uptime_seconds': round(time.time() - service.started),
         'build': service.build_info, 'profile': profile_diagnostics(service.settings),
         'experimental_features': load_flags(service.settings.directory),
@@ -33,19 +34,15 @@ def _status(service: Any, _p: dict[str, Any]):
         },
         'sessions': [{
             'id': k, 'instance_id': v.get('instance_id'), 'document': v.get('document'),
+            'transport': v.get('transport'), 'eda_version': v.get('eda_version'),
             'version': v.get('version'), 'last_seen': v['last_seen'],
-            'shell_version': v.get('shell_version'), 'update_status': v.get('update_status'),
-            'delivery_protocol': v.get('delivery_protocol'), 'pending_results': v.get('pending_results'),
-            'foreground_events': v.get('foreground_events'),
-            'update_error': v.get('update_error'), 'unsettled_write': service.unsettled_writes.get(k),
+            'unsettled_write': service.unsettled_writes.get(k),
         } for k, v in service.extensions.items()],
         'pending_requests': len(service.pending),
     }
 
 
 def _stop(service: Any, _p: dict[str, Any]):
-    if service.shell_updater.busy:
-        raise ValueError('Shell installation or recovery is active; wait before stopping')
     if service.python_executions.tasks:
         raise ValueError('Service has active Python executions; wait or cancel them before stopping')
     if service.pending or service.active_operations or service.jobs.tasks or any(v.get('updating') for v in service.extensions.values()):
@@ -132,57 +129,7 @@ def _job_status(service: Any, p: dict[str, Any]):
 
 
 def _update_status(service: Any, _p: dict[str, Any]):
-    service.shell_updater.feed.runtime_feed = service.runtime_feed
-    return {
-        **service.runtime_feed.summary(),
-        'github': service.github.status,
-        'shell': service.shell_updater.summary(),
-        'sync_shell': service.sync_shell,
-        'sessions': [{
-            'id': k,
-            **{field: v.get(field) for field in ['version', 'shell_version', 'eda_version', 'runtime_hash', 'instance_id',
-               'update_status', 'update_state', 'update_error', 'failed_hash']},
-            'active_operations': service.active_operations.get(k, 0),
-        } for k, v in service.extensions.items()],
-    }
-
-
-async def _sync_extensions(service, parameters):
-    if not service.extensions:
-        raise ValueError('请先连接 EDA 插件。')
-    if service.unsettled_writes or service.pending or service.active_operations or service.jobs.tasks or service.shell_updater.busy:
-        raise ValueError('尚有任务或写入等待确认，请在空闲时同步。')
-    if not service.runtime_feed.read():
-        raise ValueError('本机插件发布清单不可用。')
-    for sid in tuple(service.extensions):
-        await service.offer_update(sid)
-    result = _update_status(service, parameters)
-    target = result['published']
-    current = result['sessions'] and target and all(
-        s['update_status'] == 'current' and not s.get('update_error')
-        and s['version'] == s['shell_version'] == target['version'] and s['runtime_hash'] == target['sha256']
-        for s in result['sessions'])
-    result['message'] = '插件外壳与运行代码已同步。' if current else '正在核对插件状态，请留意外壳与运行代码的版本。'
-    return result
-
-
-def _update_shell(service: Any, p: dict[str, Any], operation: str):
-    service.shell_updater.feed.runtime_feed = service.runtime_feed
-    if p.get('expected_sha256'):
-        publication = service.shell_updater.feed.read()
-        if (not publication or publication['sha256'] != p['expected_sha256'] or service.shell_updater.busy):
-            raise ValueError('外壳发布或安装状态已变化，请重新检查。')
-    return service.shell_updater.begin(
-        p['session'],
-        reload=operation != 'update.shell.apply',
-        test_rollback=operation.endswith('.rollback_test'),
-    )
-
-
-def _pairing_open(service: Any, p: dict[str, Any]):
-    result = service.pairing_window.open(p.get('ttl_seconds', 120))
-    service.store.log('pairing.opened')
-    return result
+    return {'editor': dict(service.cli_host.health), 'github': service.github.status}
 
 
 def _coordination_status(service: Any, _p: dict[str, Any]):
@@ -287,9 +234,6 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('dashboard.state', _dashboard_state, scope='local', is_read=True),
         RpcRoute('features.list', _features_list, scope='local', is_read=True),
         RpcRoute('features.set', _features_set, scope='local'),
-        # Pairing
-        RpcRoute('pairing.open', _pairing_open, scope='local'),
-        RpcRoute('pairing.close', lambda svc, _p: svc.pairing_window.close(), scope='local'),
         # Coordination & document leases
         RpcRoute('coordination.status', _coordination_status, scope='local', is_read=True),
         RpcRoute('coordination.reconcile_navigation', _reconcile_navigation, scope='local'),
@@ -304,13 +248,7 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('job.cancel', lambda svc, p: svc.jobs.cancel(p['job_id'], client=p.get('_client')), scope='local'),
         RpcRoute('job.steps', lambda svc, p: svc.store.job_steps(p['job_id']), scope='local', is_read=True),
         RpcRoute('workflow.run', _workflow_run, scope='document', job_capable=True, prepare_job=_prepare_workflow_job),
-        # Extension runtime & shell maintenance
-        RpcRoute('update.sync', _sync_extensions, scope='local', blocked_during_shell_maintenance=True),
         RpcRoute('update.status', _update_status, scope='local', is_read=True),
-        RpcRoute('update.shell.apply', lambda svc, p: _update_shell(svc, p, 'update.shell.apply'), scope='local'),
-        RpcRoute('update.shell.reload', lambda svc, p: _update_shell(svc, p, 'update.shell.reload'), scope='local'),
-        RpcRoute('update.shell.rollback_test', lambda svc, p: _update_shell(svc, p, 'update.shell.rollback_test'), scope='local'),
-        RpcRoute('update.shell.selftest', lambda svc, p: svc.shell_updater.begin_selftest(p['session']), scope='local'),
         # Observability, telemetry & storage
         RpcRoute('observability.query', lambda svc, p: _observability(svc, p, 'query'), scope='local', is_read=True),
         RpcRoute('observability.events', lambda svc, p: _observability(svc, p, 'events'), scope='local', is_read=True),

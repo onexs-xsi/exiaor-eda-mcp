@@ -63,21 +63,20 @@ def test_task_tables_scroll_independently_and_preserve_action_area(ui):
     assert not window.cancel_button.isEnabled()
 
 
-def test_pairing_and_version_warning_fit_compact_and_wide_windows(ui):
+def test_cli_and_version_warning_fit_compact_and_wide_windows(ui):
     window, service = ui
-    service.state['pairing'] = {'enabled': True, 'code': '123456', 'expires_in': 120}
     service.state['service']['version'] = '0.1.0'
     load(window)
     window.navigate(3)
     for size in ((1040, 720), (1440, 900)):
         window.resize(*size)
-        _fits(window, window.pair_countdown, window.pair_copy_button, window.pair_close_button,
-              window.connected_eda_box, window.backend_warning, window.switch_backend_button, window.open_distribution)
-        assert window.pair_countdown.height() < window.pair_code_box.height()
+        _fits(window, window.cli_state, window.cli_detail, window.cli_refresh,
+              window.connected_eda_box, window.backend_warning, window.switch_backend_button, window.cli_version)
+        assert window.cli_refresh.isVisible()
     window.resize(1040, 720)
     service.state['sessions'] = []
     load(window)
-    _fits(window, window.steps_container, window.open_distribution)
+    _fits(window, window.steps_container, window.cli_version)
 
 
 def test_task_labels_show_readable_progress_but_keep_filtered_tooltips(ui):

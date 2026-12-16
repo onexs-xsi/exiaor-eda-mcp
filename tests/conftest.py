@@ -2,6 +2,8 @@
 import os
 os.environ["EXIAOR_TELEMETRY"] = "0"
 os.environ["EXIAOR_UPDATE_CHECK"] = "0"
+# Unit tests must never discover the operator’s editor windows.
+os.environ["EXIAOR_CLI_OFFLINE"] = "1"
 
 import pytest
 

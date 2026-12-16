@@ -4,7 +4,28 @@ from pathlib import Path
 
 import pytest
 
-from exiaor_eda_mcp.cli import validate_manifest
+import re
+
+
+def validate_manifest(manifest):
+    """Check fields consumed by the EDA loader and installed-extension detail view."""
+    for key in ['name', 'displayName', 'description', 'publisher', 'license', 'entry']:
+        if not isinstance(manifest.get(key), str) or not manifest[key].strip():
+            raise ValueError(f'Extension manifest requires a nonempty {key}')
+    if not re.fullmatch(r'[a-z0-9-]{5,30}', manifest['name']):
+        raise ValueError('Invalid extension name')
+    if not re.fullmatch(r'[a-z0-9]{32}', manifest.get('uuid', '')):
+        raise ValueError('Invalid extension UUID')
+    keywords = manifest.get('keywords')
+    if not isinstance(keywords, list) or not all(isinstance(word, str) for word in keywords):
+        raise ValueError('keywords must be an array of strings: EDA detail rendering requires it')
+    categories = manifest.get('categories')
+    if not isinstance(categories, (str, list)) or not categories:
+        raise ValueError('categories must be a nonempty string or array')
+    if not isinstance(manifest.get('engines', {}).get('eda'), str):
+        raise ValueError('engines.eda is required')
+    if not re.fullmatch(r'\d+\.\d+\.\d+', manifest.get('version', '')):
+        raise ValueError('Extension version must be major.minor.patch')
 
 
 def test_rejects_manifest_that_crashes_eda_details():

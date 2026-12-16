@@ -40,7 +40,7 @@ BASE_STATE = {
     'jobs': [{'id': 'job1', 'operation': 'circuit.verify', 'document_id': 'sheet-1', 'state': 'running',
               'progress': {'stage': '读取图纸'}},
              {'id': 'job2', 'operation': 'pcb.routing_plan', 'document_id': 'pcb-1', 'state': 'finished'}],
-    'pairing': {'enabled': False},
+    'editor': {'state': 'ready', 'version': '4.1.128', 'transport': 'official-cli'},
     'logs': [{'time': '14:23:18', 'level': 'info', 'message': 'extension.connected · EDA A'},
              {'time': '14:23:21', 'level': 'info', 'message': '图纸读取完成 · 主控原理图'}],
 }
@@ -67,11 +67,6 @@ class FakeService:
         if operation == 'schematic.native_check':
             return {'canvas': {'state': 'ready'}, 'persistence': {'state': 'cloud'},
                     'overlaps': {'state': 'incomplete', 'checked': 48, 'count': 0, 'unchecked': 1}}
-        if operation == 'pairing.open':
-            self.state['pairing'] = {'enabled': True, 'code': '841629', 'expires_in': 120}
-            return self.state['pairing']
-        if operation == 'pairing.close':
-            self.state['pairing'] = {'enabled': False}
         return {'ok': True}
 
 
@@ -225,70 +220,32 @@ def test_only_owned_lease_can_be_renewed_or_released(ui):
     assert release[1] == {'lease_id': 'lease-A'}
 
 
-def test_pairing_uses_temporary_code_and_does_not_display_token(ui, app):
+def test_cli_refresh_does_not_copy_or_show_any_secret(ui, app):
     window, service = ui
     load(window)
     window.navigate(3)
-    app.clipboard().setText('previous clipboard')
-    window.pair_open_button.click()
-    settle(window)
-    assert window.pair_code.text() == '841629'
-    assert window.pair_open_button.text() == '开启配对并复制'
-    assert app.clipboard().text() == '841629'
-    assert window.pair_countdown.text() == '02:00'
-    assert 'never-display-this-token' not in window.service_details.text()
-    assert 'never-display-this-token' not in window.log_view.toPlainText()
-    window.pair_close_button.click()
-    settle(window)
-    assert window.pair_countdown.text() == '--:--'
-    assert not window.pair_close_button.isEnabled()
-
-
-def test_pairing_countdown_resets_and_expires_without_copying_from_refresh(ui, app, monkeypatch):
-    from types import SimpleNamespace
-    from exiaor_eda_mcp import desktop
-    window, service = ui
-    load(window)
-    clock = [100.0]
-    monkeypatch.setattr(desktop, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=desktop.time.time))
     app.clipboard().setText('unchanged')
-    window._render_pairing({'enabled': True, 'code': '123456', 'expires_in': 120})
-    assert window.pair_countdown.text() == '02:00'
-    assert app.clipboard().text() == 'unchanged', 'Polling a pairing status must not overwrite the clipboard'
-    clock[0] = 101.01
-    window._update_pairing_clock()
-    assert window.pair_countdown.text() == '01:59'
-    clock[0] = 220.0
-    window._update_pairing_clock()
-    assert window.pair_countdown.text() == '00:00'
-    assert window._pairing_code == '' and not window.pair_close_button.isEnabled()
-    clock[0] = 221.0
-    window._update_pairing_clock()
-    assert window.pair_countdown.text() == '00:00'
-    assert '已过期' in window.pair_description.text()
-    window._render_pairing({'enabled': True, 'code': '654321', 'expires_in': 120})
-    assert window.pair_countdown.text() == '02:00'
-
-
-def test_failed_pairing_open_does_not_copy_previous_code(ui, app):
-    window, service = ui
-    load(window)
-    window._render_pairing({'enabled': True, 'code': '123456', 'expires_in': 120})
-    app.clipboard().setText('unchanged')
-    service.error = 'pairing failed'
-    window.pair_open_button.click()
+    window.cli_refresh.click()
     settle(window)
+    assert window.cli_state.text() == '官方 CLI 已就绪'
+    assert window.cli_version.text() == '4.1.128'
+    assert [params for op, params, _ in service.calls if op == 'status'] == [{'refresh_cli': True}]
+    assert not any(op.startswith('pairing.') for op, *_ in service.calls)
     assert app.clipboard().text() == 'unchanged'
-    assert 'pairing failed' in window.banner.text()
+    assert not hasattr(window, 'pair_open_button')
+    assert window.settings.token not in window.cli_detail.text()
 
 
-def test_pairing_copy_includes_current_custom_port(ui, app):
+@pytest.mark.parametrize('state,expected', [('no_windows', '等待工程窗口'), ('unavailable', '官方 CLI 不可用'),
+                                             ('idle', '等待官方 CLI 状态')])
+def test_cli_diagnostics_distinguish_failures_from_empty_windows(ui, state, expected):
     window, service = ui
+    service.state.update(editor={'state': state, 'reason': 'untrusted_client'}, sessions=[])
     load(window)
-    window.settings = Settings(window.settings.directory, 18768, window.settings.token)
-    window.pair_open_button.click()
-    settle(window)
-    assert app.clipboard().text() == '18768:841629'
+    assert window.cli_state.text() == expected
+    if state == 'unavailable':
+        assert 'untrusted_client' in window.cli_detail.text()
+    assert window.cli_refresh.isEnabled()
 
 
 def test_action_error_remains_visible_after_successful_background_refresh(ui):

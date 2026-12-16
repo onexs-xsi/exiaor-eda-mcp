@@ -81,8 +81,17 @@ def test_first_confirmation_is_persisted_only_after_click(qapp, profile, monkeyp
     assert initial == [(True, None)]
 
 
-@pytest.mark.parametrize('command', ['serve', 'service', 'doctor', 'pair', 'restart', 'update-status',
-                                     'shell-update', 'shell-reload', 'shell-self-test', 'shell-rollback-test'])
+@pytest.mark.parametrize('command', ['pair', 'build-extension', 'update-status', 'shell-update',
+                                     'shell-reload', 'shell-self-test', 'shell-rollback-test'])
+def test_plugin_commands_removed(monkeypatch, capsys, command):
+    monkeypatch.setattr(sys, 'argv', ['exiaor-eda-mcp', command])
+    with pytest.raises(SystemExit) as failure:
+        cli.main()
+    assert failure.value.code == 2
+    assert 'invalid choice' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('command', ['serve', 'service', 'doctor', 'restart'])
 def test_cli_refuses_unauthorized_service_and_mcp(profile, monkeypatch, capsys, command):
     monkeypatch.setattr(sys, 'argv', ['exiaor-eda-mcp', command])
     with pytest.raises(SystemExit) as failure:
@@ -122,7 +131,7 @@ async def test_service_refuses_without_listening(profile, monkeypatch):
         backend.store.db.close()
 
 
-async def test_revoke_blocks_new_plugin_and_operations_then_drains(profile, monkeypatch):
+async def test_revoke_blocks_new_client_and_operations_then_drains(profile, monkeypatch):
     from exiaor_eda_mcp import rpc_routes_core
 
     usage.consent(profile.directory, True)
@@ -142,13 +151,13 @@ async def test_revoke_blocks_new_plugin_and_operations_then_drains(profile, monk
     monkeypatch.setattr(backend.github, 'schedule', ready.set)
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
-        url = f'ws://127.0.0.1:{listener.getsockname()[1]}/extension'
+        url = f'ws://127.0.0.1:{listener.getsockname()[1]}/control'
         running = asyncio.create_task(backend.run(listener=listener))
         try:
             await asyncio.wait_for(ready.wait(), 5)
-            async with connect(url, proxy=None) as plugin:
-                await plugin.send(json.dumps({'protocol': 1, 'token': profile.token}))
-                welcome = json.loads(await asyncio.wait_for(plugin.recv(), 2))
+            async with connect(url, proxy=None) as client:
+                await client.send(json.dumps({'protocol': 1, 'token': profile.token}))
+                welcome = json.loads(await asyncio.wait_for(client.recv(), 2))
                 assert welcome['type'] == 'welcome' and welcome['authorized'] is True
                 backend.active_operations['in-flight'] = 1
                 usage.consent(profile.directory, False)
@@ -161,7 +170,7 @@ async def test_revoke_blocks_new_plugin_and_operations_then_drains(profile, monk
                 assert not running.done()
                 backend.active_operations.clear()
                 await asyncio.wait_for(running, 4)
-                assert plugin.close_code is not None
+                assert client.close_code is not None
         finally:
             backend.stop_event.set()
             await asyncio.gather(running, return_exceptions=True)
@@ -260,7 +269,7 @@ async def test_permission_revoked_during_hello_cannot_receive_welcome(profile):
         return json.dumps({'protocol': 1, 'token': profile.token})
 
     peer = AsyncMock()
-    peer.request.path = '/extension'
+    peer.request.path = '/control'
     peer.recv.side_effect = receive
     try:
         await backend.connection(peer)

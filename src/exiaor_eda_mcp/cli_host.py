@@ -1,0 +1,278 @@
+"""Authenticated backend to the local signed JLCEDA client, without EDA Link."""
+import asyncio
+from contextlib import suppress
+from functools import lru_cache
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+from . import __version__, jlc_cli
+from .jlc_stdio import PrivateClient, _require
+
+_CURRENT = """
+const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+return {document:doc ? {id:doc.uuid,tab_id:doc.tabId,type:doc.documentType,
+                        project_id:doc.parentProjectUuid??null} : null};
+"""
+
+
+@lru_cache(maxsize=1)
+def adapter_source():
+    """Only run the project-owned host adapter. Never accept code or paths from RPC."""
+    if getattr(sys, 'frozen', False):
+        directory = Path(__file__).parent / 'data'
+        body = (directory / 'cli-host.js').read_bytes()
+        manifest = json.loads((directory / 'build-info.json').read_bytes())
+        if manifest.get('version') != __version__ or hashlib.sha256(body).hexdigest() != manifest.get('cli_host_sha256'):
+            raise ValueError('CLI adapter version or digest mismatch.')
+    else:
+        root = Path(__file__).resolve().parents[2] / 'extension'
+        node = shutil.which('node')
+        if not node or not (root / 'node_modules/esbuild/package.json').is_file():
+            raise ValueError('Missing CLI adapter build dependencies. Run npm ci --prefix extension.')
+        result = subprocess.run([node, str(root / 'build-cli.mjs')], cwd=root,
+                                shell=False, env=jlc_cli._environment(), timeout=25,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if result.returncode:
+            raise ValueError('Official CLI adapter build failed.')
+        body = result.stdout
+    if not 0 < len(body) < 1024 * 1024 or not body.rstrip().endswith(b'return await ExiaorHost.run(__CLI__.args);'):
+        raise ValueError('Invalid official CLI adapter.')
+    return body.decode('utf-8')
+
+
+def _document(doc):
+    if doc is None:
+        return None
+    _require(isinstance(doc, dict) and type(doc.get('type')) is int
+             and isinstance(doc.get('id'), str) and bool(doc['id'])
+             and (doc.get('tab_id') is None or isinstance(doc['tab_id'], str))
+             and (doc.get('project_id') is None or isinstance(doc['project_id'], str)))
+    return {k: doc.get(k) for k in ('id', 'type', 'tab_id', 'project_id')}
+
+
+class EditorClient(PrivateClient):
+    commands = {'session.list': set(), 'invoke': {'session', 'code', 'args', 'timeout'}}
+    reply_limit = 48 * 1024 * 1024
+
+    def _call(self, name, fields):
+        _require(name in self.commands)
+        value = self._tool('lceda-pro.call', {'path': name, 'input': fields})
+        _require(value.get('ok') is True and value.get('path') == name and 'data' in value)
+        return value['data']
+
+    def windows(self):
+        rows = self._call('session.list', {})
+        _require(isinstance(rows, list))
+        found, seen = {}, set()
+        for row in rows:
+            _require(isinstance(row, dict))
+            sid = row.get('sessionId')
+            if type(sid) is int and sid > 0:
+                sid = str(sid)
+            sid = jlc_cli._id(sid)
+            _require(sid not in seen)
+            seen.add(sid)
+            if row.get('status') == 'alive' and row.get('headless') is False:
+                _require(type(row.get('renderId')) is int and row.get('origin') in ('user', 'cli'))
+                found[sid] = row['renderId']
+        return found
+
+    def current(self, session):
+        value = self._call('invoke', dict(session=session, code=_CURRENT, args={}, timeout=5000))
+        _require(isinstance(value, dict) and 'document' in value)
+        return _document(value['document'])
+
+    def execute(self, sid, render, scope, request, project, tab, timeout, guard):
+        # Re-list for every dispatch. An ID alone must never authorize a reused window.
+        if self.windows().get(sid) != render:
+            raise ValueError('CLI 窗口已关闭或更换，请重新查询会话。')
+        args = dict(request=request, project=project, tab=tab, scope=scope, version=__version__)
+        if len(json.dumps(args, ensure_ascii=False, allow_nan=False).encode()) > 24 * 1024 * 1024:
+            raise ValueError('CLI 请求超过 24 MiB，未派发。')
+        code = adapter_source()
+        self._check()
+        ms = int(min(timeout, self.deadline - time.monotonic()) * 1000) - 250
+        if ms <= 0:
+            raise ValueError('CLI 调用准备超时，未派发。')
+        guard()
+        try:
+            reply = self._call('invoke', dict(session=sid, code=code, args=args, timeout=ms))
+            _require(isinstance(reply, dict) and reply.get('id') == request['id']
+                     and reply.get('scope') == scope and reply.get('action') == request['action']
+                     and type(reply.get('ok')) is bool and 'document' in reply
+                     and ('result' in reply if reply['ok'] else isinstance(reply.get('error'), str)))
+            reply['document'] = _document(reply['document'])
+        except Exception as exc:
+            # The host may still be executing. Never try another window or resend.
+            raise ConnectionError('CLI 未能确认原生回执。') from exc
+        return reply
+
+
+class CliHost:
+    """A service-owned stdio process. All pipe activity runs on serialized workers."""
+
+    def __init__(self, service):
+        self.service = service
+        self._lock = threading.Lock()
+        self._refresh_lock = asyncio.Lock()
+        self._stop = threading.Event()
+        self._client = None
+        self._last = 0
+        self._offline = os.environ.get('EXIAOR_CLI_OFFLINE') == '1'
+        self.health = {'state': 'idle', 'transport': 'official-cli'}
+
+    def _reset(self):
+        client, self._client = self._client, None
+        if client:
+            with suppress(Exception):
+                client._close(abort=True)
+
+    def _run(self, until, fn):
+        with self._lock:
+            if self._stop.is_set() or time.monotonic() >= until:
+                raise TimeoutError('CLI queue expired')
+            try:
+                if self._client is None:
+                    self._client = EditorClient(until, self._stop).__enter__()
+                client = self._client
+                client.deadline = until
+                client.rpc_timeout = max(1, until - time.monotonic())
+                return fn(client)
+            except BaseException:
+                self._reset()
+                raise
+
+    def _scan(self, client):
+        adapter_source()  # Readiness includes the ability to dispatch the fixed adapter.
+        found = {}
+        for sid, render in client.windows().items():
+            try:
+                doc = client.current(sid)
+            except jlc_cli.JlcCliError as exc:
+                if exc.code in ('cancelled', 'time_limit', 'timeout', 'process_exit'):
+                    raise
+                continue
+            found[sid] = (render, doc)
+        return client.version, found
+
+    async def refresh(self, *, force=False):
+        async with self._refresh_lock:
+            svc = self.service
+            if self._stop.is_set() or (svc.authorized and not svc.authorized()):
+                return
+            if self._offline:
+                self.health = dict(transport='official-cli', state='offline')
+                return
+            if not force and time.monotonic() - self._last < 3:
+                return
+            try:
+                version, windows = await asyncio.to_thread(self._run, time.monotonic() + 15, self._scan)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                self.health = dict(transport='official-cli', state='unavailable',
+                                   reason=getattr(exc, 'code', 'client_error'))
+                windows = {}
+            else:
+                self.health = dict(transport='official-cli', state='ready' if windows else 'no_windows',
+                                   version=version)
+            self._last = time.monotonic()
+            if self._stop.is_set() or (svc.authorized and not svc.authorized()):
+                return
+            for sid, peer in list(svc.extensions.items()):
+                if peer.get('transport') != 'official-cli':
+                    continue
+                if svc.active_operations.get(sid) or svc.locks.get(sid) and svc.locks[sid].locked():
+                    windows.pop(sid, None)
+                    continue
+                if sid not in windows or peer['render_id'] != windows[sid][0]:
+                    svc.extensions.pop(sid)
+                    svc.workspaces.pop(sid, None)
+                    svc.host_settle_until.pop(sid, None)
+                    svc.locks.pop(sid, None)
+                    # Unresolved writes stay in the durable project ledger.
+                    svc.unsettled_writes.pop(sid, None)
+            for sid, (render, doc) in windows.items():
+                peer = svc.extensions.setdefault(sid, {})
+                if peer and peer.get('transport') != 'official-cli':
+                    continue
+                instance = hashlib.sha256(f'{sid}/{render}'.encode()).hexdigest()
+                peer.update(transport='official-cli', instance_id=instance, render_id=render,
+                            document=doc, name=f'EDA CLI · {sid[:8]}', last_seen=time.time(),
+                            eda_version=version, version=__version__, update_status='cli',
+                            pending_results=0, delivery_protocol=1, foreground_events=0,
+                            native_document_heartbeat=time.time() if doc else 0)
+            if windows:
+                from .check_recovery import schedule
+                schedule(svc)
+
+    async def call(self, sid, peer, request, timeout, project):
+        svc = self.service
+        if self._offline:
+            raise ValueError('Editor access disabled for offline verification')
+        if peer.get('transport') != 'official-cli':
+            raise ValueError('Invalid CLI host identity')
+        doc = peer.get('document') or {}
+        params = request['parameters']
+        project = params.get('project_id') or project or doc.get('project_id')
+        tab = doc.get('tab_id') if doc.get('id') == params.get('document_id') else None
+        scope = hashlib.sha256(f"{svc.instance_id}/{peer['instance_id']}".encode()).hexdigest()
+        until = time.monotonic() + timeout
+        dispatch_gate = threading.Lock()
+        cancelled = False
+        started = False
+
+        def guard(*, dispatch=True):
+            nonlocal started
+            if svc.authorized and not svc.authorized():
+                raise PermissionError('授权已撤回，未派发。')
+            with dispatch_gate:
+                if cancelled or self._stop.is_set():
+                    raise ValueError('请求已取消，未派发。')
+                if dispatch:
+                    started = True
+
+        def execute(client):
+            # Recheck both after the queue and just before native dispatch.
+            guard(dispatch=False)
+            return client.execute(sid, peer['render_id'], scope, request, project, tab, timeout, guard)
+
+        try:
+            reply = await asyncio.wait_for(asyncio.to_thread(self._run, until, execute), timeout)
+        except BaseException:
+            # A cancelled to_thread worker may still be in preflight. Atomically
+            # close the gate before recording a definite non-dispatch.
+            with dispatch_gate:
+                cancelled = True
+                not_sent = not started
+            if not_sent:
+                svc.host_receipts.not_sent(request['id'])
+            raise
+        if svc.extensions.get(sid) is not peer:
+            raise ConnectionError('CLI 会话已更换。')
+        peer.update(document=reply['document'], last_seen=time.time(),
+                    native_document_heartbeat=time.time() if reply['document'] else 0)
+        msg = dict(id=request['id'], instance_id=peer['instance_id'], receipt_id='cli-' + request['id'],
+                   ok=reply['ok'], result=reply.get('result'), error=reply.get('error'))
+        try:
+            accepted = svc.host_receipts.accept(sid, peer, msg)
+        except Exception as exc:
+            raise ConnectionError('CLI 操作回执无法保存。') from exc
+        if not accepted:
+            raise ConnectionError('CLI 操作回执身份无法确认。')
+        if not msg['ok']:
+            raise RuntimeError(msg['error'])
+        return msg['result']
+
+    async def close(self):
+        self._stop.set()
+        def close_worker():
+            with self._lock:
+                self._reset()
+        await asyncio.to_thread(close_worker)

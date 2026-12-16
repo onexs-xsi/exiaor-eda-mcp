@@ -24,7 +24,7 @@ class UsageChoice(QDialog):
         self.setWindowTitle('EXIAOR EDA · 使用统计授权')
         body = page(self, 568, 432)
         body.addWidget(label('启用工作台与 EDA 连接', 'dialogTitle'))
-        body.addWidget(label('工作台、后台、MCP 和插件服务需要授权后才能启动。'
+        body.addWidget(label('工作台、后台和 MCP 服务需要授权后才能启动。'
                              '不授权或关闭此窗口会退出本程序，嘉立创 EDA 将保持打开。'))
         details = panel(body)
         details.addWidget(label('设备识别与使用统计', 'dialogHeading'))

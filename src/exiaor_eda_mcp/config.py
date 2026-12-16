@@ -52,7 +52,3 @@ def settings() -> Settings:
         pass
     token = read_token(root)
     return Settings(root, int(os.environ.get('OTOOL_PORT', '18767')), token)
-
-
-def pairing(s: Settings) -> dict:
-    return {'url': s.url + '/extension', 'token': s.token, 'protocol': 1}

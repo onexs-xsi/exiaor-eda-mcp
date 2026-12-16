@@ -116,12 +116,7 @@ async def _update_all(settings, client):
         state = await _start(settings, client=client)
     if state['service'].get('version') != __version__:
         raise RuntimeError('后台版本与工作台不一致，未覆盖较新的服务。')
-    if not state.get('sessions'):
-        return {'message': '工作台与后台已就绪。连接 EDA 后会自动同步插件。'}
-    if any(s.get('update_status') in ('shell_installing', 'switching', 'waiting_for_idle')
-           for s in state['sessions']):
-        return {'message': '插件正在等待空闲或同步，完成后将自动检查。'}
-    return await connected_request(settings, 'update.sync', {}, client=client, request_fn=request, autostart=False)
+    return {'message': '工作台与后台已就绪。', 'editor': state.get('editor', {})}
 
 
 async def desktop_request(settings: Settings, operation: str, parameters: dict | None = None,

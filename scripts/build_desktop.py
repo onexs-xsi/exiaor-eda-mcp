@@ -1,5 +1,6 @@
-"""Build an offline Windows directory with native GUI, MCP CLI and EDA extension."""
+"""Build an offline Windows directory with native GUI, MCP CLI and the editor adapter."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -64,11 +65,15 @@ def main():
     from prepare_python_runtime import prepare_runtime
     prepare_runtime(root / '.otool' / 'python')
     from exiaor_eda_mcp.build_info import source_digest
-    manifest={'version':__version__,'source_sha256':source_digest(root/'src'/'exiaor_eda_mcp')}
-    (root/'src'/'exiaor_eda_mcp'/'data'/'build-info.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
     output = root / 'dist' / (__version__ + ('-staging' if args.staging else ''))
     work = root / '.otool' / 'desktop-build' / __version__
     work.mkdir(parents=True, exist_ok=True)
+    from exiaor_eda_mcp.cli_host import adapter_source
+    adapter = work / 'cli-host.js'
+    adapter.write_bytes(adapter_source().encode('utf-8'))
+    manifest = {'version': __version__, 'source_sha256': source_digest(root/'src'/'exiaor_eda_mcp'),
+                'cli_host_sha256': hashlib.sha256(adapter.read_bytes()).hexdigest()}
+    (root/'src'/'exiaor_eda_mcp'/'data'/'build-info.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     output.mkdir(parents=True, exist_ok=True)
     # Readers ignore a bundle until every build/copy step has completed.
     (output / 'OToolEDA' / 'desktop-release.json').unlink(missing_ok=True)
@@ -105,6 +110,7 @@ def metadata(title, filename):
 
 datas = collect_data_files('exiaor_eda_mcp') + copy_metadata('exiaor-eda-mcp')
 datas += copy_metadata('mcp')
+datas.append(({str(adapter)!r}, 'exiaor_eda_mcp/data'))
 a = Analysis([{str(root / 'scripts/desktop_entry.py')!r}], pathex=[{str(root / 'src')!r}], datas=datas, binaries={grid_search!r},
              hiddenimports=['websockets.asyncio.server','websockets.asyncio.client'],
              excludes=['tkinter','PySide6.QtQml','PySide6.QtQuick','PySide6.QtWebEngineCore'])
@@ -126,15 +132,11 @@ coll = COLLECT(gui,cli,a.binaries,a.datas,name='OToolEDA')
         for item in ('direct_url.json', 'RECORD', 'INSTALLER', 'REQUESTED', 'uv_cache.json'):
             (meta / item).unlink(missing_ok=True)
     copy_python_runtime(root, target)
-    release = json.loads((root / 'dist' / __version__ / 'updates/latest.json').read_text(encoding='utf-8'))
-    (target / 'updates').mkdir(exist_ok=True)
-    for name in ['latest.json', release['filename']]:
-        shutil.copy2(root / 'dist' / __version__ / 'updates' / name, target / 'updates' / name)
-    shell = json.loads((root / 'dist' / __version__ / 'updates/shell.json').read_text(encoding='utf-8'))
-    for name in ['shell.json', shell['filename']]:
-        shutil.copy2(root / 'dist' / __version__ / 'updates' / name, target / 'updates' / name)
-    extension = root / 'dist' / __version__ / f'otool-eda-link-{release["version"]}.eext'
-    shutil.copy2(extension, target / extension.name)
+    installed = target / '_internal/exiaor_eda_mcp/data/cli-host.js'
+    if hashlib.sha256(installed.read_bytes()).hexdigest() != manifest['cli_host_sha256']:
+        raise RuntimeError('The packaged CLI adapter differs from the verified input')
+    if any(target.rglob('*.eext')) or (target / 'updates').exists():
+        raise RuntimeError('Unexpected extension assets in the desktop distribution')
     shutil.copy2(root / 'LICENSE', target / 'LICENSE')
     shutil.copy2(root / 'THIRD_PARTY.md', target / 'THIRD_PARTY.md')
     # Keep the upstream notices with the redistributable shared libraries.
@@ -149,23 +151,22 @@ coll = COLLECT(gui,cli,a.binaries,a.datas,name='OToolEDA')
     (target / '使用说明.txt').write_text(
         f'{WORKBENCH_CAPTION} · v{__version__}\n\n'
         '双击 OTool-EDA.exe 阅读并确认授权，随后启动工作台和后台服务。\n'
-        '首次安装请在 EDA 扩展管理器导入随附的 EXIAOR EDA Link 扩展包。升级时请在更新中心检查外壳版本。\n'
-        '在「已安装」选中 EXIAOR EDA Link，确认已启用。在「配置」核对来源后勾选「允许外部交互」「显示在顶部菜单」，建议开启「自动更新」。\n'
-        '在工作台的「连接设置」点击「开启配对并复制」，再到 EDA 的「EXIAOR → 连接设置」粘贴短码。\n'
+        '打开支持官方 CLI 的嘉立创 EDA 专业版，打开工程和图页。\n'
+        '在工作台「连接设置」重新检测窗口，核对客户端版本和目标图纸。\n'
         '「工程与图纸」按工程、板和原理图展示图页。关闭前请保存并占用目标，确认暂停手动编辑。\n'
         '从错误提示或「运行日志」反馈时默认附带本次诊断日志，可取消。预览并确认后才会发送。\n'
         'MCP 客户端命令为 OTool-EDA-CLI.exe，参数为 serve。各客户端自动具有独立身份。\n'
         'Python 执行工具使用随附 python 目录中的 CPython 3.15.2，无需系统 Python；包含标准库与 EXIAOR SDK，不包含 pip 或第三方包。\n'
         '脚本在独立进程运行，可访问本机文件和网络；该执行环境不是操作系统安全沙箱。\n'
         '更新中心支持匿名检查和下载。最新正式版 https://github.com/onexs-xsi/exiaor-eda-mcp/releases/latest\n'
-        '首次授权框默认勾选，确认后向 onexs.xyz 发送专用机器码、安装实例、日期、系统类别、版本和使用及升级事件，保留 90 天。拒绝或在更新中心撤回授权后退出，后台、MCP 和插件服务停用。\n'
+        '首次授权框默认勾选，确认后向 onexs.xyz 发送专用机器码、安装实例、日期、系统类别、版本和使用及升级事件，保留 90 天。拒绝或在更新中心撤回授权后退出，后台与 MCP 服务停用。\n'
         '对应源码见 https://github.com/onexs-xsi/exiaor-eda-mcp/releases ，本项目许可为 AGPL-3.0-only。\n'
         '请保留整个 OToolEDA 文件夹，不能只复制其中的 exe。\n'
         '第三方组件授权文件位于 _internal 对应模块目录和 licenses 目录。\n', encoding='utf-8-sig')
     release_receipt = target / 'desktop-release.json'
     temporary = release_receipt.with_suffix('.tmp')
     temporary.write_text(json.dumps({'version': __version__, 'handoff_protocol': 1, 'complete': True,
-                                    'source_sha256': manifest['source_sha256']}, indent=2), encoding='utf-8')
+                                    'source_sha256': manifest['source_sha256'], 'cli_host_sha256': manifest['cli_host_sha256']}, indent=2), encoding='utf-8')
     temporary.replace(release_receipt)
     print(json.dumps({'version': __version__, 'directory': str(target), 'gui': str(target / 'OTool-EDA.exe')}, ensure_ascii=False))
 

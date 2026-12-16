@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from . import __version__
 from .desktop_update import _complete_bundle, _update_root
-from .updates import RuntimeFeed, version
+from .updates import version
 
 REPOSITORY = 'onexs-xsi/exiaor-eda-mcp'
 PUBLIC_KEY = bytes.fromhex('f76a11670322548fcc74fdbe344bac94988e2640d1089d7142f7efbaa084201f')
@@ -39,10 +39,12 @@ def canonical(payload):
     return json.dumps(payload, separators=(',', ':'), sort_keys=True, ensure_ascii=True).encode('ascii')
 
 
-def asset_names(revision):
-    return {'windows': f'exiaor-eda-mcp-{revision}-windows-x64.zip',
-            'plugin': f'otool-eda-link-{revision}.eext',
-            'source': f'exiaor-eda-mcp-{revision}-source.zip'}
+def asset_names(revision, *, schema=2):
+    names = {'windows': f'exiaor-eda-mcp-{revision}-windows-x64.zip',
+             'source': f'exiaor-eda-mcp-{revision}-source.zip'}
+    if schema == 1:  # Old signed tags can still be displayed, never installed.
+        names['plugin'] = f'otool-eda-link-{revision}.eext'
+    return names
 
 
 def verify_manifest(data, tag):
@@ -51,13 +53,21 @@ def verify_manifest(data, tag):
         payload = envelope['payload']
         Ed25519PublicKey.from_public_bytes(PUBLIC_KEY).verify(
             base64.b64decode(envelope['signature'], validate=True), canonical(payload))
-        if (not TAG.fullmatch(tag) or set(payload['assets']) != set(asset_names(tag[1:])) or payload['schema'] != 1 or payload['repository'] != REPOSITORY
-                or payload['version'] != tag[1:] or version(payload['min_shell_version']) > version(tag[1:])
-                or not DIGEST.fullmatch(payload['runtime_sha256'])):
+        schema = payload['schema']
+        if (type(schema) is not int or schema not in (1, 2) or not TAG.fullmatch(tag)
+                or payload['repository'] != REPOSITORY or payload['version'] != tag[1:]
+                or not DIGEST.fullmatch(payload['bundle_sha256'])):
             raise ValueError
-        if not DIGEST.fullmatch(payload['bundle_sha256']):
+        names = asset_names(tag[1:], schema=schema)
+        if set(payload['assets']) != set(names):
             raise ValueError
-        for kind, name in asset_names(tag[1:]).items():
+        if schema == 1:
+            if (version(payload['min_shell_version']) > version(tag[1:])
+                    or not DIGEST.fullmatch(payload['runtime_sha256'])):
+                raise ValueError
+        elif not DIGEST.fullmatch(payload['cli_host_sha256']):
+            raise ValueError
+        for kind, name in names.items():
             info = payload['assets'][kind]
             limit = 4 * 1024**2 if kind == 'plugin' else MAX_ARCHIVE
             if (info['name'] != name or not DIGEST.fullmatch(info['sha256'])
@@ -136,9 +146,10 @@ def check():
         release, _ = latest()
         revision = release['version']
         newer = version(revision) > version(__version__)
+        if newer and release['schema'] != 2:
+            return {'state': 'unavailable', 'available': False, 'message': '该发布未包含官方 CLI 适配器。'}
         return {'state': 'available' if newer else 'current', 'version': revision,
                 'available': newer, 'url': f'{RELEASES}/tag/v{revision}',
-                'min_shell_version': release['min_shell_version'],
                 'message': f'GitHub 有新版本 v{revision}' if newer else f'GitHub 最新正式版 v{revision}'}
     except (RuntimeError, ValueError) as exc:
         return {'state': 'unavailable', 'available': False, 'message': str(exc)[:180]}
@@ -195,16 +206,14 @@ def unpack(archive, folder, release):
         z.extractall(folder)
     bundle = folder / 'OToolEDA'
     rev = release['version']
-    plugin = release['assets']['plugin']
-    feed = RuntimeFeed(bundle / 'updates').read()
-    if (not _complete_bundle(bundle, rev) or not feed or feed['version'] != rev
-            or feed['sha256'] != release['runtime_sha256'] or feed['min_shell_version'] != release['min_shell_version']
-            or file_digest(bundle / plugin['name']) != plugin['sha256']):
-        raise ValueError('工作台、后台与插件版本或内容不一致')
-    from .shell_updates import ShellFeed
-    shell = ShellFeed(RuntimeFeed(bundle / 'updates')).read()
-    if not shell or shell['sha256'] != plugin['sha256']:
-        raise ValueError('插件发布包未通过验证')
+    if (release.get('schema') != 2 or not _complete_bundle(bundle, rev)
+            or (bundle / 'updates').exists() or any(bundle.rglob('*.eext'))):
+        raise ValueError('工作台包不符合官方 CLI 直连版本要求。')
+    adapter = bundle / '_internal/exiaor_eda_mcp/data/cli-host.js'
+    metadata = json.loads((bundle / 'desktop-release.json').read_bytes())
+    if (not adapter.is_file() or file_digest(adapter) != release['cli_host_sha256']
+            or metadata.get('cli_host_sha256') != release['cli_host_sha256']):
+        raise ValueError('官方 CLI 适配器未通过验证。')
     return bundle
 
 
@@ -212,10 +221,10 @@ def stage(selected, *, executable=None):
     """Download into a sibling staging directory. Never run or replace a partial release."""
     release, paths, envelope = _latest()
     rev = release['version']
-    if rev != selected or version(rev) <= version(__version__):
+    if release.get('schema') != 2 or rev != selected or version(rev) <= version(__version__):
         raise ValueError('版本已变化或没有更新，请重新检查。')
     if executable is None and not getattr(sys, 'frozen', False):
-        raise ValueError('源码运行请在核实标签后使用 Git 更新，再同步依赖和构建扩展。')
+        raise ValueError('源码运行请在核实标签后使用 Git 更新，再同步依赖和构建工作台。')
     root = _update_root(Path(executable or sys.executable).resolve().parent, __version__)
     if root is None or (root / rev).exists():
         raise ValueError('目标目录不可用或已存在，请重新检查本机版本。')

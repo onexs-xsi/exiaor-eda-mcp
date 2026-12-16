@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from exiaor_eda_mcp.workflows import Workflows
 from exiaor_eda_mcp.config import Settings
-from exiaor_eda_mcp.service import Service
+from legacy_editor import Service
 
 
 @pytest.mark.asyncio

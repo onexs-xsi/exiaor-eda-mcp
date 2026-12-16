@@ -44,5 +44,6 @@ def test_workbench_pages_titles_and_tooltips_use_current_name(ui, app):
     for widget in [window, *window.findChildren(QWidget)]:
         for text in (widget.windowTitle(), widget.toolTip(), widget.accessibleName()):
             assert 'OTool ' not in text and 'OTool ·' not in text
-    assert any('EXIAOR → 连接设置' in label.text() for label in window.findChildren(QLabel))
+    assert any('官方 CLI' in label.text() for label in window.findChildren(QLabel))
+    assert not any('配对' in label.text() for label in window.findChildren(QLabel))
     window._result_dialogs[-1].close()

@@ -6,8 +6,8 @@ import socket
 import pytest
 
 from exiaor_eda_mcp.config import Settings
-from exiaor_eda_mcp.service import Service
-from exiaor_eda_mcp.updates import RuntimeFeed
+from legacy_editor import Service
+from legacy_feed import RuntimeFeed
 from exiaor_eda_mcp.transport import request
 from websockets.asyncio.client import connect
 

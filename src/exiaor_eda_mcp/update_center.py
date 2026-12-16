@@ -20,53 +20,10 @@ from .usage_reporting import consent, identity, observe
 _RETRIES = {
     'github.check': ('GitHub 版本检查失败', '重试检查'),
     'desktop.check_update': ('本机版本检查失败', '重查本机版本'),
-    'update.status': ('插件状态查询失败', '重试查询'),
+    'update.status': ('CLI 状态查询失败', '重试查询'),
     'github.download': ('版本下载或校验失败', '重试下载'),
 }
 _UPDATING = BACKEND_ACTIONS.union(_RETRIES)
-
-
-_PLUGIN_STATUS = {
-    'current': '已同步', 'checking': '正在检查', 'waiting_for_idle': '等待空闲',
-    'shell_pending': '等待外壳', 'shell_installing': '正在安装外壳', 'shell_upgrade_required': '需更新外壳',
-    'failed_shell_release_blocked': '外壳升级失败，已暂停重试',
-    'failed_release_blocked': '运行代码更新失败，已暂停重试',
-    'switching': '正在切换', 'failed': '同步失败', 'newer_runtime': '运行版本较新',
-    'invalid_runtime_metadata': '版本信息无效', 'version_conflict': '版本冲突',
-}
-
-
-def _plugin_details(sessions):
-    if not sessions:
-        return '等待 EDA 连接', '未连接', 'Muted'
-    lines = []
-    tone = 'Ok'
-    for session in sessions:
-        status = session.get('update_status')
-        state = _PLUGIN_STATUS.get(status, '等待状态')
-        error = session.get('update_error')
-        if error and status is None:
-            state = '同步异常'
-        if error or status in ('failed', 'version_conflict', 'invalid_runtime_metadata',
-                               'failed_release_blocked', 'failed_shell_release_blocked'):
-            tone = 'Error'
-        elif tone != 'Error' and status != 'current':
-            tone = 'Warn'
-        details = f"运行 {session.get('version') or '未知'}"
-        if not status:
-            details += f"  ·  外壳 {session.get('shell_version') or '未知'}"
-        if len(sessions) > 1:
-            details = (session.get('id') or '')[:8] + '  ' + details
-        if len(sessions) > 1 or len(state) > 6:
-            details += '  ·  ' + state
-        if error:
-            details += '\n' + str(error)
-        lines.append(details)
-    if tone == 'Error':
-        state = '同步异常'
-    elif len(sessions) > 1:
-        state = '已同步' if tone == 'Ok' else '待同步'
-    return '\n'.join(lines), state, tone
 
 
 class UpdateCenter(QDialog):
@@ -82,17 +39,14 @@ class UpdateCenter(QDialog):
         self.badges = {}
         self.check = QPushButton('检查更新')
         self.switch = QPushButton('切换后台')
-        self.sync = QPushButton('同步插件')
+        self.inspect_cli = QPushButton('重新检测')
         self.upgrade = QPushButton('下载并校验')
-        self.shell = {}
-        self.sync_shell = QPushButton('同步外壳')
-        self.sync_shell.clicked.connect(self._install_shell)
         self.update_all = QPushButton('一键更新')
         self.update_all.setObjectName('primary')
         self.update_all.setMinimumWidth(136)
         self.update_all.setAutoDefault(False)
         self.update_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_all.setToolTip('检查正式版、下载并验签、切换工作台和后台，空闲后同步插件外壳与运行代码。')
+        self.update_all.setToolTip('检查正式版、下载并验签、切换工作台和后台。')
         self.update_all.clicked.connect(lambda: self.run('desktop.update_all'))
         self._poll = QTimer(self, interval=3000)
         self._poll.timeout.connect(self._poll_status)
@@ -102,8 +56,7 @@ class UpdateCenter(QDialog):
         components.addLayout(self._table)
         self._items = []
         for key, symbol, action in (('GitHub 正式版', 'refresh', self.check), ('本机工作台', 'monitor', self.upgrade),
-                                    ('运行中后台', 'pulse', self.switch), ('EDA 插件', 'grid', self.sync),
-                                    ('插件外壳', 'chip', self.sync_shell)):
+                                    ('运行中后台', 'pulse', self.switch), ('官方 CLI', 'grid', self.inspect_cli)):
             action.setCursor(Qt.CursorShape.PointingHandCursor)
             action.setAutoDefault(False)
             action.setMinimumWidth(136)
@@ -137,9 +90,9 @@ class UpdateCenter(QDialog):
         components.addLayout(bottom)
         self.check.clicked.connect(self.refresh)
         self.switch.clicked.connect(lambda: self.run('backend.switch'))
-        self.sync.clicked.connect(lambda: self.run('update.sync'))
+        self.inspect_cli.clicked.connect(lambda: self.run('update.status', {'refresh_cli': True}))
         self.upgrade.clicked.connect(self.apply)
-        self.sessions = []
+        self.editor = {}
         self.message = ''
 
         privacy = panel(body)
@@ -271,69 +224,16 @@ class UpdateCenter(QDialog):
                 and not getattr(w, '_closed', False)):
             w._submit('update.status', {})
 
-    def _shell_row(self, sessions):
-        publication = self.shell.get('published') or {}
-        target = publication.get('version')
-        last = self.shell.get('last') or {}
-        if self.shell.get('busy'):
-            if last.get('state') in ('uncertain', 'rollback_failed') or self.shell.get('error'):
-                return '安装结果待核对，已暂停重试', '需核对', 'Error', []
-            return '等待安装、重连及版本核验', '同步中', 'Warn', []
-        if not sessions:
-            return '等待 EDA 连接', '未连接', 'Muted', []
-        installed = '、'.join(dict.fromkeys(s.get('shell_version') or '未知' for s in sessions))
-        if not target:
-            return f'已安装 {installed}，未找到外壳包', '不可用', 'Muted', []
-        text = f'已安装 {installed}  ·  目标 {target}'
-        if all(s.get('shell_version') == target for s in sessions):
-            return text, '版本一致', 'Ok', []
-        if publication.get('sha256') in (self.shell.get('blocked') or {}):
-            return text + '，此次安装失败已暂停', '安装失败', 'Error', []
-        hosts = {h['instance_id'] for h in self.shell.get('hosts', []) if h.get('installer_protocol') == 1}
-        try:
-            outdated = [s for s in sessions if version(s.get('shell_version')) < version(target)]
-        except ValueError:
-            return text, '待核对', 'Warn', []
-        if not outdated:
-            return text, '版本较新', 'Muted', []
-        ready = [s for s in outdated if s.get('instance_id') in hosts and s.get('id')
-                 and publication.get('sha256') and not s.get('active_operations')
-                 and s.get('update_status') not in ('switching', 'version_conflict', 'newer_runtime',
-                                                    'failed_release_blocked', 'waiting_for_idle')]
-        if not ready and not any(s.get('instance_id') in hosts for s in outdated):
-            return text + '，请连接维护服务或手动导入 .eext', '待连接', 'Warn', []
-        return text, '待同步' if ready else '等待空闲', 'Warn', ready
-
-    def _install_shell(self):
-        from PySide6.QtWidgets import QInputDialog
-        ready = self._shell_row(self.sessions)[3]
-        if not ready:
-            return
-        selected = ready[0]
-        if len(ready) > 1:
-            ids = [s['id'] for s in ready]
-            sid, ok = QInputDialog.getItem(self, '同步外壳', '选择 EDA 实例', ids, 0, False)
-            if not ok:
-                return
-            selected = ready[ids.index(sid)]
-        package = self.shell['published']
-        choice = QMessageBox.question(self, '同步外壳',
-            f"将外壳从 {selected['shell_version']} 更新至 {package['version']}，插件会重新连接。请保存工程后继续。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-        if choice == QMessageBox.StandardButton.Yes:
-            self.run('update.shell.apply', {'session': selected['id'], 'expected_sha256': package['sha256']})
-
     def run(self, operation, data=None):
         if operation == 'github.download':
             self._download_version = (data or {}).get('version')
         if self._manual_failure and self._manual_failure[0] == operation:
             self._manual_failure = None
         self.message = {'desktop.update_all': '正在检查正式版并校验更新，完成后将自动切换。请勿关闭工作台。',
-                        'update.shell.apply': '正在提交外壳更新，请等待插件重连。',
                         'github.download': '正在下载并验证签名与文件摘要，请勿关闭工作台。',
                         'desktop.update': '正在等待新工作台启动和后台接管。',
                         'backend.switch': '正在切换后台…',
-                        'update.sync': '等待插件空闲并核验实际运行版本。'}.get(operation, '正在检查…')
+                        'update.status': '正在检查…'}.get(operation, '正在检查…')
         self.owner._submit(operation, data or {})
         self.render()
 
@@ -345,10 +245,9 @@ class UpdateCenter(QDialog):
         if operation in _RETRIES:
             self._failures[operation] = message or '请检查连接后再试。'
             if operation == 'update.status':
-                self.sessions = []
-                self.shell = {}
+                self.editor = {}
             self.message = ''
-        elif operation in ('desktop.update', 'backend.switch', 'update.sync', 'update.shell.apply', 'desktop.update_all'):
+        elif operation in ('desktop.update', 'backend.switch', 'desktop.update_all'):
             self._manual_failure = (operation, message + ' 请先核对当前版本和运行状态。此操作不会自动重试。')
             self.message = ''
         self.render()
@@ -397,17 +296,8 @@ class UpdateCenter(QDialog):
         self._failures.pop(op, None)
         if self._manual_failure and op == self._manual_failure[0]:
             self._manual_failure = None
-        if op == 'update.shell.apply':
-            self.shell = {**self.shell, 'busy': True, 'last': value}
-            self.message = '正在安装，等待插件重连和核验。'
-        if op in {'update.sync', 'update.status', 'desktop.update_all'}:
-            self.shell = value.get('shell') or {}
-            if self.shell and not self.shell.get('busy') and not self._manual_failure:
-                if (self.shell.get('last') or {}).get('state') in ('rolled_back', 'failed'):
-                    self.message = '上次安装未通过核验，请检查外壳状态和运行日志。'
-                elif self.message.startswith(('正在安装', '正在核对', '工作台与后台已就绪')):
-                    self.message = ''
-            self.sessions = value.get('sessions', [])
+        if op in {'update.status', 'desktop.update_all'} and isinstance(value.get('editor'), dict):
+            self.editor = value['editor']
             self._failures.pop('update.status', None)
         if op == 'github.download':
             self._download_version = None
@@ -416,8 +306,8 @@ class UpdateCenter(QDialog):
             self._failures.pop('github.download', None)
         if op == 'desktop.check_update' and value.get('available'):
             self._failures.pop('github.download', None)
-        if op in {'github.download', 'update.sync', 'backend.switch', 'desktop.update_all'}:
-            self.message = value.get('message') or ('后台已切换，插件将在空闲时自动同步。' if op == 'backend.switch' else '')
+        if op in {'github.download', 'backend.switch', 'desktop.update_all'}:
+            self.message = value.get('message') or ('后台已切换。' if op == 'backend.switch' else '')
         elif self.message == '正在检查…':
             self.message = ''
         self.render()
@@ -454,18 +344,18 @@ class UpdateCenter(QDialog):
             self._row('运行中后台', 'v' + backend, '待切换' if older else '已连接', 'Warn' if older else 'Ok')
         else:
             self._row('运行中后台', '等待后台连接', '未连接', 'Muted')
+        editor = self.editor if w.loaded else {}
         if 'update.status' in self._failures:
-            self._row('EDA 插件', '等待重新查询' if w.loaded else '请先连接后台', '查询失败', 'Error')
+            self._row('官方 CLI', '等待重新查询' if w.loaded else '请先连接后台', '查询失败', 'Error')
         else:
-            self._row('EDA 插件', *_plugin_details(self.sessions if w.loaded else []))
-        shell_text, shell_state, tone, ready = self._shell_row(self.sessions if w.loaded else [])
-        self._row('插件外壳', shell_text, shell_state, tone)
-        busy = busy or bool(self.shell.get('busy')) or conflicts('desktop.update_all', w._busy)
-        self.sync_shell.setEnabled(not busy and bool(ready))
+            status, tone = {'ready': ('已就绪', 'Ok'), 'no_windows': ('等待窗口', 'Warn'),
+                            'unavailable': ('不可用', 'Error')}.get(editor.get('state'), ('待检测', 'Muted'))
+            self._row('官方 CLI', editor.get('version') or editor.get('reason') or '等待客户端连接', status, tone)
+        busy = busy or conflicts('desktop.update_all', w._busy)
+        self.inspect_cli.setEnabled(w.loaded and not busy and 'update.status' not in self._failures)
         self.update_all.setEnabled(not busy)
         self.update_all.setText('更新中…' if 'desktop.update_all' in w._busy else '一键更新')
         self.switch.setEnabled(not busy and older)
-        self.sync.setEnabled(not busy and bool(self.sessions) and w.loaded)
         self.upgrade.setText('升级工作台与后台' if local.get('available') else '下载并校验')
         self.upgrade.setEnabled(not busy and 'desktop.check_update' not in self._failures
                                 and (bool(local.get('available')) or
@@ -483,8 +373,8 @@ class UpdateCenter(QDialog):
                     heading = f'v{self._download_version} 下载或校验失败'
                 text.setText('正在重试…' if pending else message_text(f'{heading}。{error}'))
                 button.setEnabled(self._can_retry(operation))
-        hint = '请先保存工程。更新后，插件外壳与运行代码将在空闲时自动同步。'
+        hint = '更新前请保存工程。嘉立创 EDA 客户端由官方渠道更新。'
         if not getattr(sys, 'frozen', False):
-            hint = '从源码运行。请核对 GitHub 标签，更新源码并重新构建扩展。'
+            hint = '从源码运行。请核对 GitHub 标签，更新源码并重新构建工作台。'
         role(self.hint, 'dialogError' if self._manual_failure else 'dialogNote')
         self.hint.setText(message_text(self._manual_failure[1] if self._manual_failure else self.message or hint))

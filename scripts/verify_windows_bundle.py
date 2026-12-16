@@ -127,7 +127,7 @@ async def main(bundle_override=None, report_override=None):
                      'progress': {}, 'result': {'state': 'violations_found', 'warnings': 31}})
         finally:
             seed.db.close()
-        env = {**os.environ, 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'OTOOL_DATA_DIR': str(folder), 'OTOOL_PORT': str(port),
+        env = {**os.environ, 'EXIAOR_CLI_OFFLINE':'1', 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'OTOOL_DATA_DIR': str(folder), 'OTOOL_PORT': str(port),
                'CODEX_HOME': str(folder / 'codex'),
                'PYINSTALLER_RESET_ENVIRONMENT': '1', 'OTOOL_DEBUG_STARTUP': '1'}
         env.update(PATH=str(Path(os.environ.get('SYSTEMROOT', r'C:\Windows')) / 'System32'),
@@ -167,22 +167,20 @@ async def main(bundle_override=None, report_override=None):
             historical = next(job for job in status['jobs'] if job['id'] == 'bundle-drc-history')
             assert historical['summary'] == '已完成，31 条提示'
             assert historical['result_state'] == 'violations_found'
-            expected_runtime = json.loads((root / 'dist' / __version__ / 'updates/latest.json').read_text(encoding='utf-8'))['version']
-            assert status['updates']['published']['version'] == expected_runtime
-            shell_status = await request(config, 'update.status', autostart=False)
-            assert shell_status['shell']['published']['version'] == __version__
-            assert shell_status['shell']['published']['runtime_sha256'] == shell_status['published']['sha256']
-            assert shell_status['shell']['hosts'] == [] and shell_status['shell']['error'] is None
+            import hashlib
+            assert status['editor'] == {'transport': 'official-cli', 'state': 'offline'}
+            assert not any(bundle.rglob('*.eext')) and not (bundle / 'updates').exists()
+            data = bundle / '_internal/exiaor_eda_mcp/data'
+            packaged = json.loads((data / 'build-info.json').read_bytes())
+            actual = hashlib.sha256((data / 'cli-host.js').read_bytes()).hexdigest()
+            assert actual == packaged['cli_host_sha256']
+            assert actual == json.loads((bundle / 'desktop-release.json').read_bytes())['cli_host_sha256']
             async with Client(StdioServerParameters(command=str(bundle / 'OTool-EDA-CLI.exe'), args=['serve'], env=env)) as client:
                 listed = (await client.list_tools()).tools
                 available = {t.name for t in listed}
                 assert {'eda_documents', 'eda_document_activate', 'eda_document_claim', 'eda_coordination'} <= available
-                assert {'extension_shell_update', 'extension_update_status'} <= available
-                shell_tool = next(t for t in listed if t.name == 'extension_shell_update')
-                assert shell_tool.input_schema['properties']['action']['enum'] == ['apply', 'reload', 'self_test', 'rollback_test']
-                assert shell_tool.annotations.read_only_hint is False
-                offline_shell = await client.call_tool('extension_shell_update', {'session': 'offline'})
-                assert offline_shell.is_error, 'Shell maintenance requires a real paired host'
+                assert not any(name.startswith('extension_') for name in available)
+                assert {'jlceda_cli_sessions', 'jlceda_cli_inspect'} <= available
                 assert LIBRARY_TOOLS <= available, f'Missing library MCP tools: {sorted(LIBRARY_TOOLS - available)}'
                 assert AUTOMATION_TOOLS <= available, f'Missing automation MCP tools: {sorted(AUTOMATION_TOOLS - available)}'
                 layout_capture = next(t for t in listed if t.name == 'schematic_layout_view_capture')
@@ -224,8 +222,8 @@ async def main(bundle_override=None, report_override=None):
                 assert isolated['sessions'] == [], 'The isolated package check must not connect to live EDA'
             report = {'state': 'verified', 'version': __version__, 'market': market, 'gui_stayed_running': True,
                       'drc_history_dashboard_verified': True,
-                      'gui_started_backend': True, 'bundled_updates_loaded': True, 'mcp_stdio_verified': True,
-                      'shell_publication_verified': True, 'shell_tool_schema_verified': True, 'offline_shell_write_refused': True,
+                      'gui_started_backend': True, 'mcp_stdio_verified': True,
+                      'cli_host_sha256': actual, 'extension_assets_absent': True,
                       'isolated_profile': True, 'mcp_tools': len(available),
                       'experimental_board_lab_default_off': True,
                       'library_tools': sorted(LIBRARY_TOOLS), 'library_offline_check': library,

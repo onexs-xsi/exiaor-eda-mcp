@@ -9,10 +9,10 @@ import zipfile
 import pytest
 
 from exiaor_eda_mcp.config import Settings
-from exiaor_eda_mcp.service import Service
-from exiaor_eda_mcp.shell_updates import (UUID, HOST, ShellFeed, ShellUpdater, atomic_json,
+from legacy_editor import Service
+from legacy_shell_updates import (UUID, HOST, ShellFeed, ShellUpdater, atomic_json,
                                              digest, validate_package)
-from exiaor_eda_mcp.updates import RuntimeFeed
+from legacy_feed import RuntimeFeed
 
 
 def package(number='0.1.101', **extra):

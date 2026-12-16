@@ -1,16 +1,11 @@
-"""Connection settings, pairing clock, guide steps and local service control page."""
+"""Official editor detection, first-use steps and local service control."""
 from __future__ import annotations
 
-import math
-import time
-
-from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
 from .desktop_theme import glyph
 from . import __version__ as DESKTOP_VERSION
-from .desktop_interaction import BACKEND_ACTIONS, PAIRING_ACTIONS
 from .desktop_widgets import button, card, duration, first, label, page_container, polish_widget, rows
 
 
@@ -19,51 +14,17 @@ def build_connection_page(window):
     top = QHBoxLayout()
     top.setSpacing(12)
 
-    pair_card, pairing = card()
-    code_header = QHBoxLayout()
-    code_header.addWidget(label('临时配对码', 'cardTitle'))
-    code_header.addStretch()
-    window.pair_status_tag = label('待生成', 'statusTagMuted')
-    window.pair_countdown = label('--:--', 'pairCountdown')
-    window.pair_countdown.setProperty('expired', False)
-    window.pair_countdown.setToolTip('配对码剩余有效时间')
-    window.pair_countdown.hide()
-    code_header.addWidget(window.pair_countdown, 0, Qt.AlignmentFlag.AlignVCenter)
-    code_header.addWidget(window.pair_status_tag, 0, Qt.AlignmentFlag.AlignVCenter)
-    pairing.addLayout(code_header)
-    pairing.addWidget(label('首次连接或添加 EDA 实例时使用，短码 2 分钟内有效。', 'muted', True))
-
-    window.pair_code_box = QFrame()
-    window.pair_code_box.setObjectName('pairCodeBox')
-    window.pair_code_box.setProperty('active', False)
-    code_box_layout = QHBoxLayout(window.pair_code_box)
-    code_box_layout.setContentsMargins(14, 12, 14, 12)
-    window.pair_code_box.setMinimumHeight(74)
-    window.pair_code = label('······', 'pairCode')
-    window.pair_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    window.pair_code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    code_box_layout.addWidget(window.pair_code, 1)
-    pairing.addWidget(window.pair_code_box)
-
-    window.pair_description = label('开启后自动复制短码，请在本机 EDA 插件中使用。', 'muted', True)
-    pairing.addWidget(window.pair_description)
-
-    buttons = QHBoxLayout()
-    buttons.setSpacing(8)
-    window.pair_open_button = button('开启配对并复制', lambda: window.perform('pairing.open', {'ttl_seconds': 120}), True)
-    window.pair_copy_button = button('重新复制', window._copy_pairing)
-    window.pair_copy_button.setToolTip('再次复制当前有效的临时配对码')
-    window.pair_copy_button.hide()
-    window.pair_close_button = button('结束配对', lambda: window.perform('pairing.close'), name='danger')
-    window.pair_close_button.setEnabled(False)
-    window.pair_close_button.hide()
-    buttons.addWidget(window.pair_open_button)
-    buttons.addWidget(window.pair_copy_button)
-    buttons.addWidget(window.pair_close_button)
-    buttons.addStretch()
-    pairing.addLayout(buttons)
-    pairing.addStretch(1)
-    top.addWidget(pair_card, 1)
+    cli_card, cli = card()
+    cli.addWidget(label('嘉立创 EDA 专业版', 'cardTitle'))
+    window.cli_state = label('正在检查官方 CLI…', 'connectedTitle', True)
+    window.cli_detail = label('', 'muted', True)
+    window.cli_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    cli.addWidget(window.cli_state)
+    cli.addWidget(window.cli_detail)
+    cli.addStretch(1)
+    window.cli_refresh = button('重新检测窗口', lambda: window.perform('status', {'refresh_cli': True}), True)
+    cli.addWidget(window.cli_refresh, 0, Qt.AlignmentFlag.AlignLeft)
+    top.addWidget(cli_card, 1)
 
     steps_card, steps = card()
     step_header = QHBoxLayout()
@@ -83,12 +44,12 @@ def build_connection_page(window):
     window.connected_eda_tag = label('未连接', 'statusTagMuted')
     connected_head.addWidget(window.connected_eda_tag, 0, Qt.AlignmentFlag.AlignVCenter)
     connected_layout.addLayout(connected_head)
-    window.connected_eda_detail = label('按下方步骤连接，已配对的实例将自动重连。', 'connectedMeta', True)
+    window.connected_eda_detail = label('请打开工程，后台会自动检测可见窗口。', 'connectedMeta', True)
     window.connected_eda_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     connected_layout.addWidget(window.connected_eda_detail)
     steps.addWidget(window.connected_eda_box)
 
-    window.steps_toggle_button = button('展开首次配对步骤', window._toggle_steps, name='stepToggle')
+    window.steps_toggle_button = button('展开连接步骤', window._toggle_steps, name='stepToggle')
     glyph(window.steps_toggle_button, 'chevron_down', 'accent')
     window.steps_toggle_button.setIconSize(QSize(14, 14))
     window.steps_toggle_button.hide()
@@ -99,9 +60,9 @@ def build_connection_page(window):
     steps_list.setContentsMargins(0, 2, 0, 0)
     steps_list.setSpacing(8)
     for number, title, description in [
-        ('1', '打开嘉立创 EDA 专业版', '在扩展管理器导入 .eext，启用 EXIAOR EDA Link。'),
-        ('2', '打开 EXIAOR → 连接设置', '在插件「配置」中允许外部交互、显示在顶部菜单，再打开工程图纸。'),
-        ('3', '粘贴左侧生成的短码并连接', '配对配置会自动保存。'),
+        ('1', '启动嘉立创 EDA 专业版', '使用支持官方 CLI 的桌面客户端，按客户端提示启用本机服务。'),
+        ('2', '打开工程和图页', '保持目标图纸可见，点击左侧「重新检测窗口」。'),
+        ('3', '核对工程与图纸', '在「工程与图纸」中选择目标窗口和图页。'),
     ]:
         line = QHBoxLayout()
         line.setSpacing(10)
@@ -116,7 +77,7 @@ def build_connection_page(window):
         line.addLayout(copy, 1)
         steps_list.addLayout(line)
     steps.addWidget(window.steps_container)
-    window.connected_tip = label('添加其他实例时，请在新窗口的插件中使用新的短码。', 'muted', True)
+    window.connected_tip = label('多个窗口同时打开时，请按窗口编号核对目标。', 'muted', True)
     window.connected_tip.hide()
     steps.addWidget(window.connected_tip)
     steps.addStretch(1)
@@ -196,14 +157,10 @@ def build_connection_page(window):
     version_row.addWidget(window.version_align_tag, 0, Qt.AlignmentFlag.AlignVCenter)
     grid.addWidget(version_tile, 1, 0)
 
-    dist_tile, dist_row = tile('插件分发')
-    window.update_details = label('插件更新状态将在 EDA 连接后显示。', 'infoValue', True)
-    dist_row.addWidget(window.update_details, 1)
-    window.open_distribution = button('查看安装包', window._open_distribution, name='inlineAction')
-    window.open_distribution.setToolTip('打开插件安装包所在目录')
-    window.open_distribution.setEnabled(False)
-    dist_row.addWidget(window.open_distribution)
-    grid.addWidget(dist_tile, 1, 1)
+    client_tile, client_row = tile('嘉立创 EDA 客户端')
+    window.cli_version = label('尚未检测', 'infoValue', True)
+    client_row.addWidget(window.cli_version, 1)
+    grid.addWidget(client_tile, 1, 1)
 
     service.addLayout(grid)
     layout.addWidget(service_card)
@@ -223,7 +180,7 @@ def apply_steps_visibility(window, has_online: bool) -> None:
     if has_online:
         expanded = bool(window._steps_manual_toggle)
         window.steps_toggle_button.show()
-        window.steps_toggle_button.setText('收起首次配对步骤' if expanded else '展开首次配对步骤')
+        window.steps_toggle_button.setText('收起连接步骤' if expanded else '展开连接步骤')
         glyph(window.steps_toggle_button, 'chevron_up' if expanded else 'chevron_down', 'accent')
         window.steps_container.setVisible(expanded)
     else:
@@ -231,7 +188,7 @@ def apply_steps_visibility(window, has_online: bool) -> None:
         window.steps_container.setVisible(True)
 
 
-def render_connection(window, *, service: dict, stopped: bool, online: list[dict], version: str, monotonic=None) -> None:
+def render_connection(window, *, service: dict, stopped: bool, online: list[dict], version: str) -> None:
     connected_online = [] if stopped else online
     window.connected_eda_box.setProperty('empty', not bool(connected_online))
     polish_widget(window.connected_eda_box)
@@ -240,7 +197,7 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
         window.connected_eda_tag.setText('已停止')
         window.connected_eda_tag.setObjectName('statusTagWarn')
         polish_widget(window.connected_eda_tag)
-        window.connected_eda_detail.setText('点击下方「启动后台」恢复与 EDA 插件的连接。')
+        window.connected_eda_detail.setText('点击下方「启动后台」恢复窗口检测。')
     elif connected_online:
         window.connected_eda_title.setText(f'已连接 {len(connected_online)} 个 EDA 实例')
         window.connected_eda_tag.setText('已就绪')
@@ -250,24 +207,31 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
         for item in connected_online[:2]:
             inst_name = str(first(item, 'name', 'label', 'id', 'session'))
             target = ' / '.join(str(v) for v in (item.get('project_name'), first(item, 'document_name', default=None)) if v) or '尚未读取图纸'
-            run_ver = str(first(item, 'runtime_version', 'version', default='—'))
-            shell_ver = item.get('shell_version')
-            ver_text = f'v{run_ver}（外壳 v{shell_ver}）' if shell_ver and shell_ver != run_ver else f'v{run_ver}'
-            summary_lines.append(f'{inst_name}    插件 {ver_text}\n{target}')
+            eda_version = item.get('eda_version') or '版本未知'
+            summary_lines.append(f'{inst_name}    EDA {eda_version}\n{target}')
         if len(connected_online) > 2:
             summary_lines.append(f'另有 {len(connected_online) - 2} 个已连接实例，可在「工作概览」查看全部。')
         window.connected_eda_detail.setText('\n\n'.join(summary_lines))
     else:
         window.connected_eda_title.setText('尚未检测到已连接的 EDA')
-        window.connected_eda_tag.setText('待配对')
+        window.connected_eda_tag.setText('待检测')
         window.connected_eda_tag.setObjectName('statusTagMuted')
         polish_widget(window.connected_eda_tag)
-        window.connected_eda_detail.setText('按下方步骤连接，已配对的实例将自动重连。')
+        window.connected_eda_detail.setText('请打开工程，后台会自动检测可见窗口。')
     apply_steps_visibility(window, bool(connected_online) or stopped)
 
-    render_pairing(window, window.state.get('pairing') or {}, monotonic=monotonic)
-
-    window.service_details.setText('启动和重启使用随附版本，保留本机数据与配对配置。')
+    editor = window.state.get('editor') or {}
+    status = 'stopped' if stopped else editor.get('state')
+    title, detail = {
+        'ready': ('官方 CLI 已就绪', '可以读取图纸、检查选择集和执行已确认的编辑。隐藏窗口不会列为编辑目标。'),
+        'no_windows': ('等待工程窗口', '官方 CLI 已连接。请在可见窗口中打开工程。'),
+        'unavailable': ('官方 CLI 不可用', '请检查客户端安装和本机服务。诊断代码 ' + str(editor.get('reason') or 'unknown')),
+        'stopped': ('检测已暂停', '启动后台后可重新检测窗口。'),
+    }.get(status, ('等待官方 CLI 状态', '请刷新检测结果，并确认工作台和后台来自同一构建。'))
+    window.cli_state.setText(title)
+    window.cli_detail.setText(detail)
+    window.cli_version.setText('未连接' if stopped else editor.get('version') or '尚未核实')
+    window.service_details.setText('启动和重启使用随附版本，保留本机数据。')
     port = service.get('port', window.settings.port)
     window.service_state_value.setText('●  已停止' if stopped else f'●  运行中 · {duration(first(service, "uptime_seconds", "uptime", default=None))}')
     pid = first(service, 'pid')
@@ -278,88 +242,10 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
     window.version_align_tag.setObjectName('statusTagMuted' if stopped else 'statusTagWarn' if mismatch else 'statusTagOk')
     polish_widget(window.version_align_tag)
     window.backend_warning.setVisible(mismatch)
-    if mismatch:
+    if mismatch and window.state.get('backend_legacy'):
+        window.backend_warning.setText('当前后台未提供官方 CLI 直连。请在本机服务中点击「切换到当前版本并重启」。')
+    elif mismatch:
         window.backend_warning.setText(f'后台版本 v{version} 与工作台 v{DESKTOP_VERSION} 不匹配。请点击右上角「切换到当前版本并重启」。')
-
-    updates = window.state.get('updates') or {}
-    published = updates.get('published') or {}
-    if updates.get('error'):
-        window.update_details.setText(str(updates['error']))
-    elif published.get('version'):
-        pub_ver = str(published['version'])
-        note = ' · 已同步' if online and all(
-            str(first(s, 'runtime_version', 'version', default='')) == pub_ver
-            and s.get('shell_version') == pub_ver and s.get('update_status') == 'current'
-            and not s.get('update_error') for s in online) else ''
-        window.update_details.setText(f'已发布插件 v{pub_ver}{note}')
-    else:
-        window.update_details.setText('暂无插件更新信息')
-    window.open_distribution.setEnabled(bool((window.state.get('paths') or {}).get('dist_directory')))
-
-
-def render_pairing(window, pairing: dict, *, monotonic=None) -> None:
-    now_mono = monotonic or time.monotonic
-    enabled = bool(pairing.get('enabled', False))
-    code = str(pairing.get('code') or '') if enabled else ''
-    try:
-        remaining = float(pairing.get('expires_in', 0))
-    except (ValueError, TypeError):
-        remaining = 0
-    window._pairing_code = code
-    window._pairing_expired = False
-    window._pairing_deadline = now_mono() + remaining if remaining else 0
-    window.pair_code.setText(code or '······')
-    window.pair_close_button.setEnabled(enabled and window.loaded and not window._busy & (PAIRING_ACTIONS | BACKEND_ACTIONS))
-    update_pairing_clock(window, monotonic=now_mono)
-
-
-def update_pairing_clock(window, *, monotonic=None) -> None:
-    now_mono = monotonic or time.monotonic
-    if not window._pairing_code:
-        window.pair_countdown.setText('00:00' if window._pairing_expired else '--:--')
-        window.pair_countdown.setProperty('expired', window._pairing_expired)
-        polish_widget(window.pair_countdown)
-        window.pair_countdown.setVisible(window._pairing_expired)
-        window.pair_copy_button.setVisible(False)
-        window.pair_copy_button.setEnabled(False)
-        window.pair_close_button.setVisible(False)
-        window.pair_code_box.setProperty('active', False)
-        polish_widget(window.pair_code_box)
-        window.pair_status_tag.setText('已过期' if window._pairing_expired else '待生成')
-        window.pair_status_tag.setObjectName('statusTagWarn' if window._pairing_expired else 'statusTagMuted')
-        polish_widget(window.pair_status_tag)
-        window.pair_description.setText(
-            '配对码已过期，请重新生成。' if window._pairing_expired else '开启后自动复制短码，请在本机 EDA 插件中使用。'
-        )
-        return
-    remaining = max(0, math.ceil(window._pairing_deadline - now_mono())) if window._pairing_deadline else 0
-    window.pair_countdown.setText(f'{remaining // 60:02d}:{remaining % 60:02d}')
-    if remaining == 0:
-        window._pairing_code = ''
-        window._pairing_expired = True
-        window.pair_code.setText('······')
-        window.pair_close_button.setEnabled(False)
-        update_pairing_clock(window, monotonic=now_mono)
-    else:
-        window.pair_countdown.setProperty('expired', False)
-        polish_widget(window.pair_countdown)
-        window.pair_countdown.setVisible(True)
-        window.pair_copy_button.setVisible(True)
-        window.pair_copy_button.setEnabled(True)
-        window.pair_close_button.setVisible(True)
-        window.pair_code_box.setProperty('active', True)
-        polish_widget(window.pair_code_box)
-        window.pair_status_tag.setText('有效中')
-        window.pair_status_tag.setObjectName('statusTagOk')
-        polish_widget(window.pair_status_tag)
-        window.pair_description.setText('请在 EDA 插件的连接设置中粘贴短码并连接。')
-
-
-def copy_pairing(window) -> None:
-    if window._pairing_code:
-        value = window._pairing_code if window.settings.port == 18767 else f'{window.settings.port}:{window._pairing_code}'
-        QApplication.clipboard().setText(value)
-        window._show_banner('配对短码已复制。请在 EDA 插件的连接设置中粘贴。')
 
 
 def copy_endpoint(window) -> None:
@@ -367,9 +253,3 @@ def copy_endpoint(window) -> None:
     endpoint = f'127.0.0.1:{port}'
     QApplication.clipboard().setText(endpoint)
     window._show_banner(f'本机服务地址 {endpoint} 已复制到剪贴板。')
-
-
-def open_distribution(window) -> None:
-    path = (window.state.get('paths') or {}).get('dist_directory')
-    if path and not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-        window._show_banner('无法打开插件安装包目录，请检查安装是否完整。', error=True)

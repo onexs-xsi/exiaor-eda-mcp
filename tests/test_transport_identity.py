@@ -19,12 +19,31 @@ class Socket:
 
     async def recv(self):
         if len(self.sent) == 1:
-            return json.dumps({'type': 'welcome'})
+            return json.dumps({'type': 'welcome', 'features': {'editor_transport': 'official-cli'}})
         return json.dumps({'id': self.sent[-1]['id'], 'ok': not self.error,
                            'result': {'ok': True}, 'error': self.error})
 
     async def close(self):
         self.closed = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('op', ['documents.list', 'api.call', 'job.submit', 'status'])
+async def test_same_version_plugin_backend_cannot_receive_cli_requests(tmp_path, monkeypatch, op):
+    from exiaor_eda_mcp import __version__
+    socket = Socket()
+
+    async def old_hello():
+        return json.dumps({'type': 'welcome', 'version': __version__, 'features': {'bounded_responses': True}})
+
+    async def connect(*args, **kwargs):
+        return socket
+
+    socket.recv = old_hello
+    monkeypatch.setattr(transport, 'connect', connect)
+    with pytest.raises(RuntimeError, match='官方 CLI'):
+        await transport.request(Settings(tmp_path, 1234, 'test-token'), op, {'refresh_cli': True})
+    assert socket.closed and len(socket.sent) == 1 and socket.sent[0]['type'] == 'hello'
 
 
 @pytest.mark.asyncio

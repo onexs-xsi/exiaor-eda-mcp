@@ -12,14 +12,23 @@ from exiaor_eda_mcp import jlc_cli as cli
 
 
 def test_session_list_projects_only_public_fields(monkeypatch):
-    def command(args):
+    monkeypatch.setattr(cli, "_discover", lambda: (Path("client"), "4.1.128"))
+
+    def command(args, *, installation):
+        assert installation == (Path("client"), "4.1.128")
+        if args == ["doctor"]:
+            return "4.1.128", {"connected": True, "versionMatch": True, "endpoint": "private"}
         assert args == ["session", "list"]
-        return "4.1.126", [{"sessionId": 42, "title": "示例", "path": "private", "renderId": 9,
+        return "4.1.128", [{"sessionId": 42, "title": "示例", "path": "private", "renderId": 9,
                             "origin": "user", "headless": False, "status": "alive"}]
 
     monkeypatch.setattr(cli, "_command", command)
-    assert cli.list_sessions() == {
-        "version": "4.1.126",
+    result = cli.list_sessions()
+    assert result["state"] == "ready" and result["alive"] == 1
+    assert "private" not in json.dumps(result)
+    assert result == {
+        "version": "4.1.128", "alive": 1, "bridge_connected": True, "data_source": "editor",
+        "state": "ready", "message": result["message"],
         "sessions": [{"session_id": "42", "title": "示例", "status": "alive",
                       "headless": False, "origin": "user"}],
     }

@@ -218,7 +218,7 @@ def build_overview_page(window):
     sessions, box = card()
     box.setContentsMargins(16, 11, 16, 12)
     _heading(box, '连接的 EDA 实例', '管理连接', lambda: window.navigate(3))
-    window.sessions_empty = label('暂无 EDA 实例，请在连接设置中配对插件。', 'muted', True)
+    window.sessions_empty = label('暂无可见窗口，请打开嘉立创 EDA 专业版和工程。', 'muted', True)
     window.sessions_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
     window.sessions_empty.setMinimumHeight(62)
     box.addWidget(window.sessions_empty, 1)
@@ -332,7 +332,7 @@ def render_overview(window, *, stopped: bool, sessions: list[dict], online: list
         kicker = '当前工程' if len(online) == 1 else f'多实例工作区   /   {len(online)} 个在线'
         text = current.get('document_name') or '选择工程与图纸，查看文档详情。'
     else:
-        kicker, title, text = '本机服务已就绪', '连接嘉立创 EDA', '打开连接设置获取配对码，然后在 EDA 插件中完成配对。'
+        kicker, title, text = '本机服务已就绪', '连接嘉立创 EDA', '打开工程和图页，在连接设置中检查官方 CLI 状态。'
     window.hero_kicker.setText(kicker)
     window.hero_title.assign(title)
     window.hero_text.assign(text)
@@ -349,9 +349,8 @@ def render_overview(window, *, stopped: bool, sessions: list[dict], online: list
     populate_table(window.sessions_table, [[
         first(item, 'name', 'label', 'id', 'session'),
         ' / '.join(str(value) for value in [item.get('project_name'), item.get('document_name')] if value) or '尚未读取图纸',
-        first(item, 'runtime_version', 'version'),
-        '更新失败' if item.get('update_error') else '需更新插件' if item.get('update_status') == 'shell_upgrade_required'
-        else '已连接' if item.get('connected', True) else '已断开',
+        first(item, 'eda_version', default='—'),
+        '已连接' if item.get('connected', True) else '已断开',
     ] for item in sessions])
     for i in range(len(sessions)):
         state = window.sessions_table.item(i, 3)

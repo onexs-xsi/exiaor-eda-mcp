@@ -135,7 +135,7 @@ def build_chrome(self, layout):
     self.update_button = button('检查工作台更新', self._update_workbench, name='sidebarAction')
     self.update_button.setProperty('updateAvailable', False)
     self.update_button.setProperty('collapsed', False)
-    self.update_button.setToolTip('检查 GitHub 和本机版本，管理后台及插件更新。')
+    self.update_button.setToolTip('检查 GitHub 和本机版本，管理工作台与后台更新。')
     self._sidebar_layout.addWidget(self.update_button)
     self.experimental_button = button('实验性功能', self._open_experimental_features, name='sidebarAction')
     self.experimental_button.setProperty('experimentalActive', False)

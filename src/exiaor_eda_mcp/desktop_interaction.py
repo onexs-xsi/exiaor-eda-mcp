@@ -4,8 +4,7 @@ from .modules import module_read_operations
 from .rpc_routes import core_read_operations
 
 STATE_READS = frozenset({'dashboard.state', 'backend.status'})
-BACKEND_ACTIONS = frozenset({'backend.connect', 'backend.start', 'backend.stop', 'backend.restart', 'backend.switch', 'desktop.update', 'github.download', 'update.sync', 'update.shell.apply', 'desktop.update_all'})
-PAIRING_ACTIONS = frozenset({'pairing.open', 'pairing.close'})
+BACKEND_ACTIONS = frozenset({'backend.connect', 'backend.start', 'backend.stop', 'backend.restart', 'backend.switch', 'desktop.update', 'github.download', 'desktop.update_all'})
 DOCUMENT_ACTIONS = frozenset({'documents.activate', 'documents.close', 'document.claim', 'document.renew', 'document.release'})
 RECOVERY_ACTIONS = frozenset({'coordination.resolve', 'coordination.reconcile_check', 'coordination.reconcile_navigation'})
 READS = (STATE_READS
@@ -28,7 +27,7 @@ def conflicts(operation: str, busy: set[str]) -> bool:
     if operation in BACKEND_ACTIONS:
         return any(not is_read(item) for item in busy)
     return any(operation in group and busy & group
-               for group in (PAIRING_ACTIONS, DOCUMENT_ACTIONS, RECOVERY_ACTIONS))
+               for group in (DOCUMENT_ACTIONS, RECOVERY_ACTIONS))
 
 
 def action_state(widget, *, available: bool, busy: bool = False, reason: str = ''):

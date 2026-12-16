@@ -26,8 +26,22 @@ async def request(*args, **kwargs):
         raise ToolError(str(error) or type(error).__name__) from error
 
 
-INSTRUCTIONS = '''EXIAOR controls JLCEDA Pro from Codex. For plugin operations read eda_sessions and select an explicit session/document.
-For the official CLI use jlceda_cli_sessions then jlceda_cli_inspect. Use eprj3_check for an explicit local folder project.
+CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
+1. Saved local .eprj3 inventory or rules: eprj3_check. Set validate=true for official format checks.
+   Check state and coverage. An incomplete check cannot pass. Disk data excludes unsaved changes.
+2. Native comparison or exports of a trusted saved schematic: eprj3_review on a temporary copy.
+   Only request formats for explicit exports with a new report_dir outside the project.
+   Graphics are per page. BOM and netlist are per schematic. The netlist identifies the copy.
+3. Live schematic tree or active page evidence: jlceda_cli_sessions then jlceda_cli_inspect.
+   Use an explicit alive CLI session_id. For page evidence also pass project_id and document_id.
+4. For live actions and selection use eda_sessions then eda_documents. Choose an explicit visible
+   session, project and document. Never choose a target by title.
+   If a target is missing or ambiguous, stop. Never silently substitute disk for live state, switch
+   windows or retry an uncertain operation through another channel."""
+
+INSTRUCTIONS = '''EXIAOR controls JLCEDA Pro from Codex. Read otool_guidance(topic="cli") for source selection.
+Use eprj3_check or eprj3_review for a saved local folder project. For the active schematic, use jlceda_cli_sessions then jlceda_cli_inspect.
+Use eda_sessions to select a visible CLI window and an explicit project and document.
 Read an engineering snapshot and rules before planning changes. Snapshots and artifacts persist outside the conversation.
 Schematic readability is required in addition to electrical correctness. Use schematic_visual_review to measure
 symbol/text/wire/pin conflicts, and schematic_view_image to inspect the actual viewport with vision.
@@ -100,7 +114,7 @@ INSTRUCTIONS += '''\nLayout comparison captures can explicitly select capture_me
 
 
 DETAILED_INSTRUCTIONS = INSTRUCTIONS
-INSTRUCTIONS = '''Start with eda_sessions and explicit session/project/document. Navigate with otool_tool_catalog and eda_documents. Before writes read otool_guidance, including units and selection. Plan from fresh fingerprints, preserve identity/backups, verify native results/images. Never replay uncertain writes or auto-resume interrupted jobs. Claim documents for multi-call work; use jobs for long work. finished means execution only: inspect result_state, warnings and steps. Read large results with artifact_slice; timings with performance_read; growth with storage_usage. Backend upgrades do not refresh cached MCP schemas: compare otool_guidance.mcp_version with eda_sessions.version; reconnect to the configured executable when stale. Keep diagnostics off MCP stdout.'''
+INSTRUCTIONS = '''Saved .eprj3: eprj3_check or eprj3_review for native copy checks/exports. Live schematic reads: jlceda_cli_sessions then jlceda_cli_inspect. See otool_guidance(topic='cli'). Live CLI actions: eda_sessions then eda_documents. Use explicit targets and otool_tool_catalog. Before writes read otool_guidance (units, selection), claim documents for multi-call work, refresh fingerprints, preserve identity/backups and verify native results/images. Never replay uncertain writes or auto-resume interrupted jobs. Use jobs for long work. Inspect result_state, warnings and steps even if finished. Use artifact_slice, performance_read, storage_usage. If otool_guidance.mcp_version differs from eda_sessions.version, reconnect stale MCP. Keep stdout for MCP only.'''
 
 
 class FeatureGatedMCPServer(MCPServer):
@@ -191,9 +205,10 @@ def create_server(configuration=None, *, request_handler=None):
                     tool_domains=getattr(server, '_tool_domains', None))
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
-    def otool_guidance(topic: Literal['all', 'schematic', 'pcb', 'review', 'coordination', 'library', 'workflow', 'units', 'selection'] = 'all') -> dict[str, Any]:
-        """Read domain contracts before first engineering write; workflow includes the bounded sequence schema."""
+    def otool_guidance(topic: Literal['all', 'cli', 'schematic', 'pcb', 'review', 'coordination', 'library', 'workflow', 'units', 'selection'] = 'all') -> dict[str, Any]:
+        """Use cli for saved versus live sources and visible window selection. Read domain contracts before writes. Workflow includes the bounded sequence schema."""
         extra = {
+            'cli': CLI_GUIDANCE,
             'units': 'PCB board, placement, routing and footprint design inputs use mm. PCB viewport regions use native mil; schematic coordinates and symbol design use 10mil (0.01 inch) units. Schematic fontSize defaults/minimum is 10 in circuit inputs and TEXT patches (0.1 inch); current EDA 4.1.99 Attribute.modify and its getters both use 10 drawing units for that size. Larger fonts remain larger; PCB silk and symbol pins are outside this policy. For viewport regions top=maxY and bottom=minY. Model transform has 9 values: size XYZ in mil, rotation Z/X/Y in degrees, offset XYZ in mil. Native normalization centers source X/Y and moves minimum Z to zero before scaling/rotation/offset. Preserve supplied zero Z sentinels; newly fitted values use explicit source height. library_uuid is a tool parameter; libraryUuid is the native asset reference field. Preserve exact UUID/libraryUuid pairs: project-local and original-library IDs are not interchangeable. Numeric filters use explicit units, distinguish m/M, and never infer scalar ratings from ranges/lists.',
             'selection': 'Use component_search for devices or library_model_search for 3D metadata. Default and maximum batch is 10 compact candidates; full native data stays in local artifacts. Use the respective search_more only when all current candidates are unsuitable, with next_cursor and a concrete reason. Never prefetch or bypass this via raw API searches. Cursors belong to the current EDA session. component_compare selects fields from saved candidates; component_inspect/library_model_inspect checks finalists. Missing/ambiguous hard-filter values do not match. lcsc_product_info/details provide channel-specific anonymous public snapshots with stock conflicts and quantity-price evidence; they are not authenticated live quotes. lcsc_datasheet_read/view_image inspect bounded pages; lcsc_bom_audit/lines/product keep the full BOM local and check one selected C number at a time. Authorized API, account, cart and order capabilities are deferred. No mesh-fit certification or electrical interchangeability guarantee.',
         }

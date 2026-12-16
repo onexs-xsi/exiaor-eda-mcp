@@ -89,7 +89,7 @@ async def test_sdk_and_backend_rejection_have_one_owner(tmp_path, reports):
         assert len(reports) == 3 and 'private-value' not in json.dumps(reports)
 
 
-async def test_plugin_failure_replayed_ack_timeout_and_disconnect(tmp_path, reports):
+async def test_backend_failure_replayed_ack_timeout_and_disconnect(tmp_path, reports):
     async with backend(tmp_path) as service, extension(service, shell_version='0.2.53') as (ws, session):
         async def dispatch(*_):
             return await service.call(session, 'documents.list', {}, timeout=1)
@@ -102,7 +102,7 @@ async def test_plugin_failure_replayed_ack_timeout_and_disconnect(tmp_path, repo
             assert json.loads(await ws.recv())['type'] == 'result_ack'
         with pytest.raises(RequestError, match='private-value'):
             await pending
-        assert len(reports) == 1 and reports[0]['component'] == 'plugin'
+        assert len(reports) == 1 and reports[0]['component'] == 'backend'
         assert reports[0]['runtime'] == '0.2.1' and reports[0]['shell'] == '0.2.53'
         assert reports[0]['duration'] == 'lt1s' and reports[0]['connected'] is True
         with pytest.raises(TimeoutError):

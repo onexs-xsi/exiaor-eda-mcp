@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from exiaor_eda_mcp.config import Settings
-from exiaor_eda_mcp.service import Service
+from legacy_editor import Service
 
 CLOSE_OWNER = {'id': 'close-owner', 'name': 'Close owner'}
 

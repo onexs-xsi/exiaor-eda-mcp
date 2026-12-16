@@ -77,7 +77,6 @@ async def test_live_service_recovers_rotated_token_and_wrong_profile(profile):
             result = await desktop_connection.desktop_request(wrong, 'status')
             assert result['pid'] == os.getpid()
             assert service.settings.token == 'b' * 43
-            assert service.pairing_window.settings.token == 'b' * 43
 
 
 @pytest.mark.asyncio
@@ -105,7 +104,7 @@ async def test_lost_operation_reply_is_never_retried(profile):
     operations = []
     async def peer(socket):
         await socket.recv()
-        await socket.send(json.dumps({'type': 'welcome'}))
+        await socket.send(json.dumps({'type': 'welcome', 'features': {'editor_transport': 'official-cli'}}))
         operations.append(json.loads(await socket.recv()))
         await socket.close(1008, 'Failure after operation')
     async with serve(peer, '127.0.0.1', 0) as server:

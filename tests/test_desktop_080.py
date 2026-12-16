@@ -17,7 +17,7 @@ def test_connection_controls_fit_without_page_scrolling(ui,width,height):
     scroll=window.pages.widget(3)
     assert scroll.verticalScrollBar().maximum()==0
     assert window.service_details.height()>=window.service_details.heightForWidth(window.service_details.width())
-    assert scroll.viewport().rect().contains(window.open_distribution.mapTo(scroll.viewport(),QPoint(0,window.open_distribution.height())))
+    assert scroll.viewport().rect().contains(window.cli_version.mapTo(scroll.viewport(),QPoint(0,window.cli_version.height())))
     service.state['sessions']=[]
     window.refresh();settle(window)
     assert window.steps_container.isVisible()
@@ -40,14 +40,10 @@ def test_connection_page_dynamic_controls_and_dismissible_banner(ui, app):
     assert not window.switch_backend_button.isVisible()
     assert window.restart_backend_button.isVisible()
     assert window.stop_backend_button.isVisible()
-    assert not window.pair_countdown.isVisible()
-    assert not window.pair_copy_button.isVisible()
-    assert not window.pair_close_button.isVisible()
-    window.pair_open_button.click()
+    assert window.cli_refresh.isVisible()
+    window.cli_refresh.click()
     settle(window)
-    assert window.pair_countdown.isVisible()
-    assert window.pair_copy_button.isVisible()
-    assert window.pair_close_button.isVisible()
+    assert window.cli_state.text() == '官方 CLI 已就绪'
     assert window.banner.isVisible() and window._banner_timer.isActive()
     window.banner_close.click()
     assert not window.banner.isVisible()

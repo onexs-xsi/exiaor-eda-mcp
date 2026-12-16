@@ -44,6 +44,16 @@ class HostReceipts:
                               (key, 'sent', json.dumps(request, ensure_ascii=False)))
         self.store.db.commit()
 
+    def not_sent(self, key):
+        """Only the dispatch owner can prove cancellation before native invocation."""
+        request = self.get(key)
+        if request is None:
+            return
+        request.update(write_uncertain=False, dispatched=False)
+        self.store.db.execute("UPDATE host_requests SET state='not_sent',value=? WHERE id=? AND state='sent'",
+                              (json.dumps(request, ensure_ascii=False), key))
+        self.store.db.commit()
+
     def accept(self, session, peer, message):
         """Return a durable acknowledgement, or None for an unproven envelope."""
         key, receipt = message.get('id'), message.get('receipt_id')
@@ -53,7 +63,7 @@ class HostReceipts:
                 or message.get('instance_id') != peer.get('instance_id')):
             return None
         request = self.get(key)
-        if not request or request.get('instance_id') != peer.get('instance_id'):
+        if not request or request.get('dispatched') is False or request.get('instance_id') != peer.get('instance_id'):
             return None
         envelope = {k: message.get(k) for k in ('id', 'receipt_id', 'instance_id', 'ok', 'result', 'error')}
         digest = fingerprint(envelope)

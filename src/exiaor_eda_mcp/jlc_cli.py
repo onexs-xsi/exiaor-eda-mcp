@@ -1,7 +1,7 @@
 """Read-only access to the official JLCEDA Pro CLI on Windows.
 
-The CLI can run arbitrary code. Only this module owns its executable, arguments
-and fixed query. Target identities travel as JSON data, never as source text.
+The CLI can run arbitrary code. Keep the executable and subprocess policy here.
+All queries are fixed. Target identities travel as JSON data, never as source text.
 """
 
 import ctypes
@@ -22,6 +22,10 @@ from .library_export import _json
 class JlcCliError(ValueError):
     """A missing CLI, failed command or unverifiable result."""
 
+    def __init__(self, message, code="invalid_reply"):
+        super().__init__(message)
+        self.code = code
+
 
 _MAX_OUTPUT = 10 * 1024 * 1024
 _MAX_PROBLEMS = 20
@@ -41,10 +45,12 @@ $paths = foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node', 'HKLM:\SOFTWARE') {
   if ($app.InstallLocation) { $app.InstallLocation }
 }
 $default = [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'lceda-pro')
+$reason = 'not_installed'
 foreach ($root in (@($paths) + $default)) {
   if ($root -notmatch '^[a-zA-Z]:[\\/]') { continue }
   $file = [IO.Path]::Combine($root, 'lceda-pro.exe')
   if (![IO.File]::Exists($file)) { continue }
+  $reason = 'signature_invalid'
   $sig = Get-AuthenticodeSignature -LiteralPath $file
   if ($sig.Status -ne 'Valid') { continue }
   $name = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
@@ -54,7 +60,7 @@ foreach ($root in (@($paths) + $default)) {
     exit 0
   }
 }
-exit 1
+@{ reason=$reason } | ConvertTo-Json -Compress
 """
 
 # No openDocument, activation or netlist export. V4 export can annotate and
@@ -79,7 +85,7 @@ for (const item of project.data) {
   schematics.push({id:sch.uuid, name:sch.name, pages});
 }
 const active = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-const isPage = doc => doc?.documentType === 1 && doc.parentProjectUuid === project.uuid;
+const isPage = doc => doc?.documentType === 1 && doc.parentProjectUuid === project.uuid && !!doc.tabId;
 const result = {project:{id:project.uuid,name:project.friendlyName || project.name},
                 schematics,active_document_id:isPage(active) ? active.uuid : null};
 if (document_id) {
@@ -88,7 +94,7 @@ if (document_id) {
   const source = await eda.sys_FileManager.getDocumentSource();
   const after = await eda.dmt_SelectControl.getCurrentDocumentInfo();
   if (!isPage(after) || after.uuid !== document_id || after.tabId !== active.tabId)
-    throw Error('FOCUS_CHANGED');
+    return {...result, read_error:'focus_changed'};
   if (typeof source !== 'string' || !source || source.length > 4194304) throw Error('SOURCE_UNAVAILABLE');
   result.source = source;
 }
@@ -96,18 +102,21 @@ return result;
 """
 
 
-def _run(program: Path, args: list[str], timeout: float, limit: int = _MAX_OUTPUT):
+def _environment():
+    return {k: v for k, v in os.environ.items()
+            if not k.upper().startswith(("NODE_", "ELECTRON_", "PSMODULEPATH"))}
+
+
+def _run(program: Path, args: list[str], timeout: float, limit: int = _MAX_OUTPUT, *, cancel=None):
     """Read one bounded JSON reply. Never relay raw CLI diagnostics or logs."""
-    env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith(("NODE_", "ELECTRON_", "PSMODULEPATH"))}
     try:
         proc = subprocess.Popen(
-            [str(program), *args], cwd=program.parent, env=env, stdin=subprocess.DEVNULL,
+            [str(program), *args], cwd=program.parent, env=_environment(), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except OSError:
-        raise JlcCliError("无法启动嘉立创 EDA CLI。") from None
+        raise JlcCliError("无法启动嘉立创 EDA CLI。", "launch_failed") from None
     output = []
 
     def read():
@@ -121,14 +130,17 @@ def _run(program: Path, args: list[str], timeout: float, limit: int = _MAX_OUTPU
     deadline = time.monotonic() + timeout
     try:
         reader.start()
-        reader.join(timeout)
+        while reader.is_alive() and time.monotonic() < deadline:
+            if cancel is not None and cancel.is_set():
+                raise JlcCliError("已取消校验。", "cancelled")
+            reader.join(min(.1, max(0, deadline - time.monotonic())))
         if reader.is_alive():
             raise subprocess.TimeoutExpired(program.name, timeout)
         if not output or len(output[0]) > limit:
             raise JlcCliError("嘉立创 EDA CLI 输出超出限制或无法读取。")
         status = proc.wait(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
-        raise JlcCliError("嘉立创 EDA CLI 超时，宿主可能仍在处理，未自动重试。") from None
+        raise JlcCliError("嘉立创 EDA CLI 超时，宿主可能仍在处理，未自动重试。", "timeout") from None
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -143,21 +155,28 @@ def _run(program: Path, args: list[str], timeout: float, limit: int = _MAX_OUTPU
         error = reply.get("error")
         code = error.get("code") if isinstance(error, dict) else None
         reason = code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code) else "CLI_ERROR"
-        raise JlcCliError(f"嘉立创 EDA CLI 调用失败（{reason}），未自动重试。")
+        raise JlcCliError(f"嘉立创 EDA CLI 调用失败（{reason}），未自动重试。", "command_failed")
     return reply
 
 
-def _discover() -> tuple[Path, str]:
+def _discover(*, cancel=None) -> tuple[Path, str]:
     if os.name != "nt":
-        raise JlcCliError("嘉立创 EDA CLI 接入目前支持 Windows 正式版。")
+        raise JlcCliError("嘉立创 EDA CLI 接入目前支持 Windows 正式版。", "unsupported_platform")
     directory = ctypes.create_unicode_buffer(32768)
     if not 0 < ctypes.windll.kernel32.GetSystemDirectoryW(directory, len(directory)) < len(directory):
         raise JlcCliError(_NO_CLI)
     powershell = Path(directory.value) / "WindowsPowerShell/v1.0/powershell.exe"
     try:
-        result = _run(powershell, ["-NoProfile", "-NonInteractive", "-Command", _DISCOVER], 12, 8192)
-    except JlcCliError:
-        raise JlcCliError(_NO_CLI) from None
+        options = {"cancel": cancel} if cancel is not None else {}
+        result = _run(powershell, ["-NoProfile", "-NonInteractive", "-Command", _DISCOVER], 12, 8192, **options)
+    except JlcCliError as exc:
+        if exc.code in ("timeout", "cancelled"):
+            raise
+        raise JlcCliError("无法核验嘉立创 EDA 的安装和签名。", "discovery_failed") from None
+    if result.get("reason") == "not_installed":
+        raise JlcCliError("未找到嘉立创 EDA 专业版，请检查 Windows 正式版安装。", "not_installed")
+    if result.get("reason") == "signature_invalid":
+        raise JlcCliError("客户端签名、发布者或产品名校验失败，已停止调用。", "signature_invalid")
     path, version = result.get("path"), result.get("version")
     if (not isinstance(path, str) or not Path(path).is_absolute() or Path(path).name != "lceda-pro.exe"
             or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", version)):
@@ -165,9 +184,9 @@ def _discover() -> tuple[Path, str]:
     return Path(path), version
 
 
-def _command(args: list[str]) -> tuple[str, object]:
-    executable, version = _discover()
-    reply = _run(executable, args, 20)
+def _command(args: list[str], *, installation=None, cancel=None) -> tuple[str, object]:
+    executable, version = installation or _discover(cancel=cancel)
+    reply = _run(executable, args, 20, cancel=cancel)
     if reply.get("ok") is not True or "value" not in reply:
         raise JlcCliError(_BAD_REPLY)
     return version, reply["value"]
@@ -190,22 +209,54 @@ def _text(value, length=256) -> str:
 
 def list_sessions() -> dict:
     """Return official session IDs, without paths or raw host details."""
-    version, rows = _command(["session", "list"])
+    installation = _discover()
+    version, probe = _command(["doctor"], installation=installation)
+    if not isinstance(probe, dict) or type(probe.get("connected")) is not bool:
+        raise JlcCliError(_BAD_REPLY)
+    result = {"version": version, "data_source": "editor", "sessions": [], "alive": 0,
+              "bridge_connected": probe["connected"]}
+    if not probe["connected"]:
+        return dict(result, state="bridge_disconnected", message="官方桥接未连接，请启动嘉立创 EDA 专业版。")
+    if probe.get("versionMatch") is not True:
+        return dict(result, state="bridge_mismatch", message="桥接版本与客户端不一致或无法确认，请检查运行版本。")
+    _, rows = _command(["session", "list"], installation=installation)
     if not isinstance(rows, list):
         raise JlcCliError(_BAD_REPLY)
-    sessions = []
+    sessions = result["sessions"]
+    seen = set()
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("headless"), bool):
             raise JlcCliError(_BAD_REPLY)
         session = row.get("sessionId")
         if type(session) is int and session > 0:
             session = str(session)
+        session = _id(session)
+        if session in seen:
+            raise JlcCliError("官方会话标识重复，请刷新后重新选择。", "ambiguous_session")
+        seen.add(session)
+        title = _text(row.get("title"))
+        if "/" in title or "\\" in title:
+            title = ""
         sessions.append({
-            "session_id": _id(session), "title": _text(row.get("title")),
+            "session_id": session, "title": title,
             "status": _text(row.get("status")), "headless": row["headless"],
             "origin": _text(row.get("origin")),
         })
-    return {"version": version, "sessions": sessions}
+    count = sum(row["status"] == "alive" for row in sessions)
+    if not count:
+        return dict(result, state="no_windows", message="桥接已连接，尚无可用窗口。请打开工程后刷新。")
+    return dict(result, alive=count, state="ready", message=f"桥接已连接，{count} 个可用窗口。请按会话 ID 选择。")
+
+
+def session_report(settings=None):
+    """Standalone diagnosis uses only the official client."""
+    try:
+        result = list_sessions()
+    except JlcCliError as exc:
+        result = {"data_source": "editor", "version": None, "sessions": [], "alive": 0,
+                  "state": "error", "reason": exc.code, "message": str(exc)}
+    result["transport"] = "official-cli"
+    return result
 
 
 def _item(data) -> dict:
@@ -246,7 +297,7 @@ def _evidence(source: str, project_id: str, document_id: str) -> dict:
         digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         body_digest = hashlib.sha256(source.partition("\n")[2].encode("utf-8")).hexdigest()
     except (KeyError, TypeError, ValueError, RecursionError):
-        raise JlcCliError("原理图源码身份或记录流无法核实。") from None
+        raise JlcCliError("原理图源码身份或记录流无法核实。", "source_unverified") from None
     return {"project_id": project_id, "document_id": document_id, "sha256": digest,
             "body_sha256": body_digest, "records": records, "record_types": counts}
 
@@ -276,12 +327,29 @@ def inspect_session(session_id: str, project_id: str | None = None, document_id:
                 raise JlcCliError(_BAD_REPLY)
             page_ids.add(page["id"])
         schematics.append({**item, "pages": pages})
+    if data.get("read_error") == "focus_changed":
+        raise JlcCliError("读取期间活动标签页发生变化，结果已丢弃。请重新查询。", "focus_changed")
+    if "read_error" in data:
+        raise JlcCliError(_BAD_REPLY)
+    if active and active not in page_ids:
+        raise JlcCliError("活动图页与工程目录不一致，请等待加载完成后重新查询。", "page_mismatch")
+    state, message = ("ready", "活动原理图页已确认。")
+    if not project:
+        state, message = "no_project", "窗口尚无活动工程，请等待工程加载或打开工程。"
+    elif not active:
+        state, message = "no_active_page", "请先在该窗口激活目标原理图页，再读取源码摘要。"
     result = {"version": version, "session_id": session_id, "project": project,
+              "data_source": "editor", "state": state, "message": message,
               "schematics": schematics, "active_document_id": active}
     if document_id is not None:
-        if (not project or project["id"] != project_id or document_id != active or document_id not in page_ids
-                or not isinstance(data.get("source"), str)):
-            raise JlcCliError("请先在指定 EDA 会话中激活目标工程和原理图页，未自动切换。")
+        if not project:
+            raise JlcCliError(message, state)
+        if project["id"] != project_id:
+            raise JlcCliError("当前工程与指定工程不一致，请重新选择窗口。", "project_mismatch")
+        if not active:
+            raise JlcCliError(message, state)
+        if document_id != active or not isinstance(data.get("source"), str):
+            raise JlcCliError("活动图页或标签与指定目标不一致，未自动切换。", "page_mismatch")
         result["evidence"] = _evidence(data["source"], project_id, document_id)
     return result
 
@@ -299,15 +367,21 @@ def _count(number) -> int:
     return number
 
 
-def validate_schematic(path: str | Path) -> dict:
+def validate_schematic(path: str | Path, *, batch=None, cancel=None) -> dict:
     """Validate an immutable copy. Process success alone does not imply a valid file."""
     raw = _snapshot(path)
     try:
         with tempfile.TemporaryDirectory(prefix="exiaor-validate-") as directory:
             copy = Path(directory) / "page.esch2"
             copy.write_bytes(raw)
-            version, result = _command(["format", "validate", "--file", str(copy),
-                                        "--max-problems", str(_MAX_PROBLEMS)])
+            if batch is None:
+                options = {"cancel": cancel} if cancel is not None else {}
+                version, result = _command(["format", "validate", "--file", str(copy),
+                                            "--max-problems", str(_MAX_PROBLEMS)], **options)
+            else:
+                version, result = batch.validate_copy(copy)
+            if copy.read_bytes() != raw:
+                raise JlcCliError("校验副本内容发生变化。", "copy_changed")
     except OSError:
         raise JlcCliError("无法准备或清理原理图校验副本。") from None
     if (not isinstance(result, dict) or not isinstance(result.get("ok"), bool)
@@ -315,7 +389,8 @@ def validate_schematic(path: str | Path) -> dict:
             or not isinstance(result.get("problems"), list)):
         raise JlcCliError(_BAD_REPLY)
     summary = {k: _count(result["summary"].get(k)) for k in ("error", "warning", "info")}
-    if _count(result["input"].get("bytes")) != len(raw) or result["ok"] != (summary["error"] == 0):
+    if (_count(result["input"].get("bytes")) != len(raw) or result["ok"] != (summary["error"] == 0)
+            or len(result["problems"]) != min(_MAX_PROBLEMS, sum(summary.values()))):
         raise JlcCliError(_BAD_REPLY)
     problems = []
     for problem in result["problems"][:_MAX_PROBLEMS]:

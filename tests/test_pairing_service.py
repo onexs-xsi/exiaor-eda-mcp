@@ -1,7 +1,7 @@
 import pytest
 
 from exiaor_eda_mcp.config import Settings
-from exiaor_eda_mcp.pairing_service import PairingWindow, allowed_pairing_origin
+from legacy_pairing import PairingWindow, allowed_pairing_origin
 
 
 def test_pairing_requires_window_and_one_time_code(tmp_path):

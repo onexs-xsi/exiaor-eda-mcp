@@ -7,7 +7,7 @@ from exiaor_eda_mcp import BRAND, LINK_TITLE, MCP_TITLE, WORKBENCH_TITLE
 from exiaor_eda_mcp.codex_config import SERVER
 from exiaor_eda_mcp.config import Settings
 from exiaor_eda_mcp.mcp_server import create_server
-from exiaor_eda_mcp.shell_updates import UUID
+from legacy_shell_updates import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 

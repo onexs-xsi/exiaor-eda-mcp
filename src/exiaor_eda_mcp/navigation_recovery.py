@@ -59,7 +59,7 @@ async def reconcile(service, p):
                 raise ValueError('同一工程或窗口还有其他未决操作，请先核对。')
 
     check_other_blocks(blocks)
-    if service.pending or service.active_operations or service.shell_updater.busy:
+    if service.pending or service.active_operations:
         raise ValueError('后台正在执行 EDA 操作，完成后再核对。')
     async with service.coordinator.operation(session, project, document, p.get('_client'),
             'coordination.reconcile_navigation', wait_timeout=0, host_id=peer['instance_id']):

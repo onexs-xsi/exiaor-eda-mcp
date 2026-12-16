@@ -10,7 +10,7 @@ import pytest
 from websockets.asyncio.client import connect
 
 from exiaor_eda_mcp.config import Settings
-from exiaor_eda_mcp.service import NATIVE_HEARTBEAT_MAX_AGE, Service
+from legacy_editor import NATIVE_HEARTBEAT_MAX_AGE, Service
 from exiaor_eda_mcp.transport import RequestError, request
 
 

@@ -6,7 +6,7 @@ import json
 import pytest
 
 from exiaor_eda_mcp.config import Settings
-from exiaor_eda_mcp.service import Service
+from legacy_editor import Service
 
 P = {'session': 'host', 'project_id': 'project', 'document_id': 'pcb', 'save_before_close': True,
      'exclusive_editor_control': True, '_client': {'id': 'test-owner', 'name': 'Test owner'}}

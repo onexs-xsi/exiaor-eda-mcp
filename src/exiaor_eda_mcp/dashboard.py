@@ -55,10 +55,10 @@ def state(service):
         current = peer.get('document') or {}
         document = next((d for d in documents if d['session_id'] == key and d['active']), {})
         sessions.append({'id': key, 'name': peer.get('name') or f'EDA · {key[:6]}', 'connected': True,
+                         'transport': peer.get('transport'),
                          'document': current, 'project_name': document.get('project_name', ''),
                          'document_name': document.get('name', ''), 'version': peer.get('version'),
-                         'eda_version': peer.get('eda_version'), 'shell_version': peer.get('shell_version'), 'last_seen': peer.get('last_seen'),
-                         'update_status': peer.get('update_status'), 'update_error': peer.get('update_error'),
+                         'eda_version': peer.get('eda_version'), 'last_seen': peer.get('last_seen'),
                          'unsettled_write': service.unsettled_writes.get(key),
                          'project_page': service.workspaces.get(key, {}).get('project_page'),
                          'inventory_loaded': key in service.workspaces})
@@ -99,6 +99,7 @@ def state(service):
              + (f" · {row['error']}" if row.get('error') else '')} for row in list(service.store.logs)[-80:]]
     return {'service': {'version': __version__, 'pid': __import__('os').getpid(),
                         'uptime_seconds': round(time.time()-service.started), 'port': service.settings.port},
+            **({'editor': dict(service.cli_host.health)} if getattr(service, 'cli_host', None) else {}),
             'sessions': sessions, 'documents': documents,
             'projects': [{'id': project['id'], 'name': project.get('name', project['id']), 'session_id': session,
                           'current': project['id'] == (service.extensions.get(session, {}).get('document') or {}).get('project_id'),
@@ -115,7 +116,7 @@ def state(service):
                         'automatic_check_recovery': b.get('path') == 'sch_Drc.check',
                         'recovery_running': b['request_id'] in service.recovery_tasks}
                        for b in service.store.host_blocks()],
-            'updates': service.runtime_feed.summary(), 'pairing': service.pairing_window.status(), 'logs': logs,
+            'logs': logs,
             'workbenches': service.workbench_registry.list_instances()['items'],
             'proposals': [
                 item for item in service.store.workbench_proposals(state='pending', limit=10)

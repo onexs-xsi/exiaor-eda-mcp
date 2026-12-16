@@ -42,7 +42,7 @@ def test_retry_only_the_failed_read_after_other_checks_finish(center, op):
     center.result('update.status', {'sessions':[{'version':'0.2.1'}]})
     if op == 'update.status':
         center.failed(op, '连接未响应')
-        assert not center.sync.isEnabled()
+        assert not center.inspect_cli.isEnabled()
     else:
         center.result(op, {'state':'unavailable', 'message':'检查失败'})
     other = 'github.check' if op != 'github.check' else 'desktop.check_update'
@@ -98,7 +98,7 @@ def test_stale_download_cannot_turn_into_an_upgrade(center, change):
     assert w.calls == [('github.download', {'version':'9.0.1'})]
 
 
-@pytest.mark.parametrize('op', ['desktop.update','backend.switch','update.sync','update.shell.apply'])
+@pytest.mark.parametrize('op', ['desktop.update','backend.switch','desktop.update_all'])
 def test_mutations_never_replayed_by_retry_or_status_refresh(center, op):
     center.failed(op, '结果待核对')
     center.retry(op)
@@ -106,9 +106,8 @@ def test_mutations_never_replayed_by_retry_or_status_refresh(center, op):
     assert not any(button.isVisible() for button in center.retry_buttons.values())
     center.refresh()
     assert [name for name, _ in center.owner.calls] == ['desktop.check_update', 'github.check', 'update.status']
-    if op != 'update.shell.apply':
-        center.result('github.check', {'state':'unavailable','message':'网络错误'})
-        assert '结果待核对' in center.hint.text()
+    center.result('github.check', {'state':'unavailable','message':'网络错误'})
+    assert '结果待核对' in center.hint.text()
 
 
 def test_independent_failures_stay_accessible_in_compact_dialog(center, app):
@@ -154,7 +153,7 @@ def test_qt_workers_report_independent_failures_then_restore_buttons(ui, monkeyp
         if operation == 'github.check':
             return {'state':'available', 'available':True, 'version':'9.0.1'}
         if operation == 'update.status':
-            return {'sessions':[{'version':'9.0.0', 'shell_version':'0.2.53', 'update_status':'current'}]}
+            return {'editor':{'version':'4.1.128', 'state':'ready'}}
         if operation == 'github.download':
             downloaded = True
             return {'version':'9.0.1', 'message':'校验完成'}
@@ -177,8 +176,8 @@ def test_qt_workers_report_independent_failures_then_restore_buttons(ui, monkeyp
         assert button.isHidden()
     assert dialog.badges['GitHub 正式版'].text() == '有新版本'
     assert dialog.badges['本机工作台'].text() == '运行中'
-    assert dialog.badges['EDA 插件'].text() == '已同步'
-    assert dialog.check.isEnabled() and dialog.sync.isEnabled() and dialog.upgrade.isEnabled()
+    assert dialog.badges['官方 CLI'].text() == '已就绪'
+    assert dialog.check.isEnabled() and dialog.inspect_cli.isEnabled() and dialog.upgrade.isEnabled()
     dialog.upgrade.click()
     settle(window)
     retry = dialog.retry_buttons['github.download']
@@ -192,24 +191,11 @@ def test_qt_workers_report_independent_failures_then_restore_buttons(ui, monkeyp
     assert not any(op in ('backend.switch', 'update.sync', 'desktop.update') for op, *_ in fake.calls)
 
 
-def test_manual_shell_is_bound_to_package_and_session(center, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-    peer = dict(id='editor', instance_id='native', version='1.1.1', shell_version='1.1.0', update_status='current')
-    publication = dict(version='1.1.1', sha256='a'*64)
-    value = dict(sessions=[peer], shell=dict(published=publication, hosts=[dict(instance_id='native',installer_protocol=1)]))
-    center.result('update.status', value)
-    assert center.sync_shell.isEnabled() and center.badges['插件外壳'].text() == '待同步'
-    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
-    center.sync_shell.click()
-    assert center.owner.calls == [('update.shell.apply', {'session':'editor', 'expected_sha256':'a'*64})]
-    center.owner._busy.clear()
-    center.result('update.shell.apply', {'state':'preflight'})
-    assert not center.sync_shell.isEnabled() and not center.update_all.isEnabled()
-    peer['shell_version'] = '1.1.1'
-    center.result('update.status', value)
-    assert not center.sync_shell.isEnabled()
-    center.update_all.click()
-    assert center.owner.calls[-1] == ('desktop.update_all', {})
+def test_editor_refresh_is_always_read_only(center):
+    center.result('update.status', {'editor': {'version': '4.1.128', 'state': 'ready'}})
+    assert '插件外壳' not in center.rows and not hasattr(center, 'sync_shell')
+    center.inspect_cli.click()
+    assert center.owner.calls == [('update.status', {'refresh_cli': True})]
 
 
 @pytest.mark.asyncio

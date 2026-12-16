@@ -31,21 +31,19 @@ def test_component_status_and_copy_feedback(qapp, owner, monkeypatch):
     clipboard = SimpleNamespace(setText=copied.append)
     monkeypatch.setattr(update_center, 'QApplication', SimpleNamespace(clipboard=lambda: clipboard))
     dialog = update_center.UpdateCenter(owner)
-    dialog.result('update.status', {'sessions': [
-        dict(version='1.2.3', shell_version='1.0.0', update_status='waiting_for_idle'),
-    ]})
+    dialog.result('update.status', {'editor': {'state': 'no_windows'}})
     dialog.show()
     qapp.processEvents()
     assert dialog.rows['GitHub 正式版'].text() == 'v9.1.0'
     assert dialog.badges['本机工作台'].text() == '可升级'
     assert dialog.badges['运行中后台'].text() == '待切换'
-    assert dialog.badges['EDA 插件'].text() == '等待空闲'
-    assert len({button.x() for button in (dialog.check, dialog.upgrade, dialog.switch, dialog.sync)}) == 1
+    assert dialog.badges['官方 CLI'].text() == '等待窗口'
+    assert len({button.x() for button in (dialog.check, dialog.upgrade, dialog.switch, dialog.inspect_cli)}) == 1
     dialog.copy.click()
     assert copied == ['0123456789ABCDEF']
     assert dialog.copy.text() == '已复制'
-    dialog.result('update.status', {'sessions': [dict(update_status='current')]})
-    assert dialog.badges['EDA 插件'].text() == '已同步'
+    dialog.result('update.status', {'editor': {'state': 'ready'}})
+    assert dialog.badges['官方 CLI'].text() == '已就绪'
     dialog.close()
 
 
@@ -54,11 +52,8 @@ def test_short_dialog_scrolls_without_clipping_long_status(qapp, owner, kind):
     error = '校验失败。' + 'W' * 120
     if kind == 'update':
         dialog = update_center.UpdateCenter(owner)
-        dialog.result('update.status', {'sessions': [
-            dict(version='1.2.3', shell_version='1.0.0', update_status='current'),
-            dict(version='1.2.2', shell_version='1.0.0', update_status='failed', update_error=error),
-        ]})
-        assert dialog.badges['EDA 插件'].objectName() == 'statusTagError'
+        dialog.result('update.status', {'editor': {'state': 'unavailable', 'reason': error}})
+        assert dialog.badges['官方 CLI'].objectName() == 'statusTagError'
         bottom = dialog.metrics
     elif kind == 'usage':
         dialog = UsageChoice()

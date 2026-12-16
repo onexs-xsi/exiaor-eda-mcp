@@ -94,8 +94,8 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
     async def eda_sessions() -> dict[str, Any]:
-        """List connected EDA document sessions, versions and service health. Start here."""
-        return await request(settings, 'status')
+        """Refresh visible JLCEDA Pro CLI windows, active documents and service health. No extension pairing needed."""
+        return await request(settings, 'status', {'refresh_cli': True})
 
     @registrar.tool(domain='connection', annotations=create, structured_output=True)
     async def eda_schematic_page_create(session: str, project_id: str, schematic_id: str, document_id: str, name: str) -> dict[str, Any]:
@@ -151,17 +151,6 @@ def register(registrar, settings, request):
     async def eda_document_release(lease_id: str) -> dict[str, Any]:
         """Release this process's document reservation. A workflow already executing still retains its scheduling locks until completion."""
         return await request(settings, 'document.release', dict(lease_id=lease_id))
-
-    @registrar.tool(domain='connection', annotations=read, structured_output=True)
-    async def extension_update_status() -> dict[str, Any]:
-        """Read published runtime, installed shell and actual running versions. Updates are delivered automatically when idle; reconnect changes the session ID."""
-        return await request(settings, 'update.status')
-
-    @registrar.tool(domain='connection', annotations=control, structured_output=True)
-    async def extension_shell_update(session: str, action: Literal['apply', 'reload', 'self_test', 'rollback_test'] = 'apply') -> dict[str, Any]:
-        """Start guarded native EEXT maintenance in EDA 4.1.126. Installs the verified local publication, or reloads its matching installed package. self_test creates/removes an isolated test extension, including unhealthy activation and rollback. rollback_test reloads the unchanged installed EXIAOR EDA Link package, injects a verification failure and restores its exact backup/configuration, then requires real runtime health. Read extension_update_status for the durable receipt; never replay an uncertain import. Engineering calls wait until maintenance finishes; refresh sessions afterward."""
-        operation = 'selftest' if action == 'self_test' else action
-        return await request(settings, f'update.shell.{operation}', {'session': session})
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
     async def diagnostics() -> dict[str, Any]:

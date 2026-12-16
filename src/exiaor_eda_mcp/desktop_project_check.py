@@ -2,7 +2,7 @@
 from datetime import datetime
 from pathlib import Path
 import re
-from threading import Thread
+from threading import Event, Thread
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
@@ -12,12 +12,17 @@ from PySide6.QtWidgets import (
 from . import jlc_cli
 from .desktop_dialog_widgets import label, page, panel, role
 from .desktop_widgets import button
-from .project_check import analyze_project, export_report, STATES
+from .project_check import analyze_project, coverage_text, export_report, STATES
+from .jlc_review import FORMATS, review_project
 from .usage_reporting import identity
 
 
 def _summary(data):
-    rows = []
+    rows = [coverage_text(data)]
+    if data.get('review'):
+        rows.append(f"已核对位号、引脚和导线，已关闭隐藏窗口。共导出 {len(data['exports'])} 个原生文件。")
+        rows.append('网表只含转入 PCB 的器件，工程标识属于副本。')
+        rows.extend(f"{x['file']}　{x['bytes']} 字节" for x in data['exports'])
     for item in data['checks']:
         detail = str(item['expected'])
         if item['rule'] == '最少原理图页数':
@@ -39,18 +44,23 @@ def _summary(data):
 
 class ProjectCheckDialog(QDialog):
     completed = Signal(str, object, str)
+    progress = Signal(int, int)
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle('EXIAOR EDA MCP · 工程检查')
         self.profile = parent.settings.directory
+        self.settings = parent.settings
         self.grant = identity(self.profile)
         self.report = None
         self.completed.connect(self._finish)
+        self.cancel = Event()
+        self.finished.connect(lambda _, event=self.cancel: event.set())
+        self.progress.connect(self._progress)
         body = page(self, 780, 770)
         body.addWidget(label('工程检查', 'dialogTitle'))
-        body.addWidget(label('只读检查，无需配对插件。网络标签不能证明引脚连通，请另行执行电气检查。'))
+        body.addWidget(label('只读检查已保存的工程。网络标签不能证明引脚连通，请另行执行电气检查。'))
         local = panel(body)
         local.addWidget(label('本地工程  /  .eprj3', 'dialogHeading'))
         files = QHBoxLayout()
@@ -75,14 +85,31 @@ class ProjectCheckDialog(QDialog):
         actions = QHBoxLayout()
         self.validate = QCheckBox('同时用官方 CLI 校验文件格式')
         actions.addWidget(self.validate, 1)
+        self.cancel_check = button('取消校验', self._cancel)
+        self.cancel_check.hide()
+        actions.addWidget(self.cancel_check)
         self.check = button('开始检查', self._check, primary=True)
         actions.addWidget(self.check)
         local.addLayout(actions)
+        review = QHBoxLayout()
+        self.hidden_review = QCheckBox('隔离复核')
+        self.hidden_review.setToolTip('在官方隐藏窗口中逐页检查临时副本，最多 16 页。勾选导出项后选择输出位置。')
+        review.addWidget(self.hidden_review)
+        self.formats = {}
+        for key, title in zip(FORMATS, ('PDF', 'SVG', 'PNG', 'BOM', '网表')):
+            option = QCheckBox(title)
+            option.setEnabled(False)
+            option.toggled.connect(self._reset)
+            self.formats[key] = option
+            review.addWidget(option)
+        review.addStretch()
+        self.hidden_review.toggled.connect(self._review_options)
+        local.addLayout(review)
 
         live = panel(body)
         live.addWidget(label('已打开的工程  /  官方 CLI', 'dialogHeading'))
         controls = QHBoxLayout()
-        self.refresh = button('查询会话', lambda: self._run('list', jlc_cli.list_sessions))
+        self.refresh = button('诊断并查询会话', lambda: self._run('list', jlc_cli.session_report))
         self.sessions = QComboBox()
         self.sessions.setStyleSheet('QComboBox::drop-down { border: none; width: 24px; }')
         self.sessions.setMinimumContentsLength(8)
@@ -96,6 +123,8 @@ class ProjectCheckDialog(QDialog):
         controls.addWidget(self.sessions, 1)
         controls.addWidget(self.inspect)
         live.addLayout(controls)
+        self.health = label('按窗口 ID 选择需要检查的工程。', 'dialogTip')
+        live.addWidget(self.health)
         self.status = label('选择本地工程开始检查，或查询官方 CLI 会话。')
         body.addWidget(self.status)
         self.preview = QPlainTextEdit()
@@ -111,7 +140,7 @@ class ProjectCheckDialog(QDialog):
         footer.addWidget(button('关闭', self.reject))
         body.addLayout(footer)
         self.inputs = (self.source, self.browse, self.validate, self.check, self.refs, self.nets,
-                       self.sessions, self.refresh, self.inspect)
+                       self.sessions, self.refresh, self.inspect, self.hidden_review, *self.formats.values())
         for field in (self.source, self.refs, self.nets):
             field.textChanged.connect(self._reset)
         self.validate.toggled.connect(self._reset)
@@ -121,6 +150,11 @@ class ProjectCheckDialog(QDialog):
 
     def _select(self):
         self.inspect.setEnabled(bool(self.sessions.currentData()))
+        self._reset()
+
+    def _review_options(self, enabled):
+        for option in self.formats.values():
+            option.setEnabled(enabled)
         self._reset()
 
     def _reset(self):
@@ -144,11 +178,34 @@ class ProjectCheckDialog(QDialog):
         if not self.source.text().strip():
             self._message('请先选择 .eprj3 文件或填写工程目录。', 'dialogError')
             return
-        self._run('local', analyze_project, self.source.text().strip(), validate=self.validate.isChecked(),
-                  required_refs=terms(self.refs), required_nets=terms(self.nets))
+        options = dict(validate=self.validate.isChecked(), required_refs=terms(self.refs), required_nets=terms(self.nets))
+        source = self.source.text().strip()
+        if self.hidden_review.isChecked():
+            formats = [key for key, option in self.formats.items() if option.isChecked()]
+            self.review_dir = None
+            if formats:
+                folder = QFileDialog.getExistingDirectory(self, '选择工程外的目录，自动新建报告和导出文件夹')
+                if not folder:
+                    return
+                self.review_dir = Path(folder) / datetime.now().strftime('EXIAOR-%Y%m%d-%H%M%S-%f')
+            self._run('review', review_project, source, formats=formats, report_dir=self.review_dir, **options)
+        else:
+            self._run('local', analyze_project, source, **options)
 
     def _inspect(self):
         self._run('live', jlc_cli.inspect_session, self.sessions.currentData())
+
+    def _cancel(self):
+        self.cancel.set()
+        self.cancel_check.setEnabled(False)
+        self._message('正在结束操作，等待宿主返回并清理本次窗口…' if self.hidden_review.isChecked()
+                      else '正在结束校验并核对已读取的文件…')
+
+    @Slot(int, int)
+    def _progress(self, checked, total):
+        if not self.cancel.is_set():
+            self._message(f'隐藏窗口 · 已核对 {checked}/{total} 页，正在完成复核…' if self.hidden_review.isChecked()
+                          else f'磁盘清单 · 官方格式校验 {checked}/{total} 份')
 
     def _run(self, mode, function, *args, **kwargs):
         if not self.grant or identity(self.profile) != self.grant:
@@ -156,10 +213,16 @@ class ProjectCheckDialog(QDialog):
             return
         if mode == 'list':
             self.sessions.clear()
+            self.health.setText('正在核验客户端签名和桥接状态…')
+        self.cancel.clear()
+        if mode == 'review' or (mode == 'local' and kwargs.get('validate')):
+            self.cancel_check.setEnabled(True)
+            self.cancel_check.show()
+            kwargs.update(cancel=self.cancel, progress=self.progress.emit)
         self._reset()
         for control in self.inputs:
             control.setEnabled(False)
-        self._message('正在读取，请稍候…')
+        self._message('正在准备隔离复核，请稍候…' if mode == 'review' else '正在读取，请稍候…')
 
         def worker():
             try:
@@ -172,33 +235,41 @@ class ProjectCheckDialog(QDialog):
             except RuntimeError:
                 pass  # The dialog was closed during a read.
 
-        Thread(target=worker, daemon=True).start()
+        Thread(target=worker, daemon=mode != 'review').start()
 
     @Slot(str, object, str)
     def _finish(self, mode, data, error):
+        self.cancel_check.hide()
         if not self.grant or identity(self.profile) != self.grant:
             self.reject()
             return
         for control in self.inputs:
             control.setEnabled(True)
+        for option in self.formats.values():
+            option.setEnabled(self.hidden_review.isChecked())
         self.inspect.setEnabled(bool(self.sessions.currentData()))
         if error:
             self._message(f'{error}　请确认输入后重试。', 'dialogError')
             return
         if mode == 'list':
+            visible = sum(x['status'] == 'alive' and not x['headless'] for x in data['sessions'])
+            self.health.setText(f"官方 CLI {data['version'] or '未核实'}　·　{visible} 个可见窗口")
             for item in data['sessions']:
                 if item['status'] == 'alive':
-                    self.sessions.addItem(f"{item['title'] or '未命名'} · {item['session_id']}", item['session_id'])
+                    origin = '隐藏' if item['headless'] else '可见'
+                    self.sessions.addItem(f"{item['session_id']} · {origin} · {item['title'] or '未命名'}", item['session_id'])
             self.sessions.setCurrentIndex(-1)
-            self._message(f"官方 CLI {data['version']}　·　{self.sessions.count()} 个会话　·　" +
-                          ('选择会话后查看图页。' if self.sessions.count() else '请在 EDA 中打开工程后重新查询。'))
+            self._message(data['message'], 'dialogActive' if data['state'] == 'ready' else 'dialogError')
         elif mode == 'live':
             name = (data['project'] or {}).get('name') or '无活动工程'
-            self._message(f"{name}　·　{len(data['schematics'])} 张原理图", 'dialogActive')
+            self._message(f"编辑器 · {name}　·　{len(data['schematics'])} 张原理图　·　{data['message']}",
+                          'dialogActive' if data['state'] == 'ready' else 'dialogNote')
             lines = [f"会话　{data['session_id']}"]
             for sch in data['schematics']:
                 lines.append(f"\n{sch['name']}　·　{sch['id']}")
-                lines.extend(f"　{p['name']}　·　{p['id']}" for p in sch['pages'])
+                for p in sch['pages']:
+                    marker = '【活动页】' if p['id'] == data['active_document_id'] else ''
+                    lines.append(f"　{marker}{p['name']}　·　{p['id']}")
             self.preview.setPlainText('\n'.join(lines))
         else:
             self.report = data
@@ -206,8 +277,9 @@ class ProjectCheckDialog(QDialog):
             self._message(f"{STATES[data['state']]}　·　{data['project']}　·　{counts['pages']} 页　"
                           f"{counts['components']} 个器件　{counts['wires']} 条导线",
                           'dialogActive' if data['state'] == 'passed' else 'dialogError')
-            self.preview.setPlainText(_summary(data))
-            self.export.setEnabled(True)
+            saved = mode == 'review' and self.review_dir
+            self.preview.setPlainText((f'报告和原生文件已保存至 {saved}\n' if saved else '') + _summary(data))
+            self.export.setEnabled(not saved)
 
     def _save(self):
         root = QFileDialog.getExistingDirectory(self, '选择存放报告的上级目录')

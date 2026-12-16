@@ -1,6 +1,5 @@
 """Build a single version under dist/<version>, or list releases in numeric order."""
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -33,16 +32,12 @@ def main():
     if (output / 'OToolEDA').exists():
         parser.error('This desktop version already exists. Build in a clean checkout or increment the version.')
     ext = ROOT / 'extension'
-    if json.loads((ext / 'extension.json').read_text('utf-8'))['version'] != version:
-        parser.error('Synchronize the plugin and Python versions first')
     npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
     if not npm:
         parser.error('npm is required')
     run(npm, 'ci', '--no-audit', '--no-fund', cwd=ext)
     run(npm, 'run', 'typecheck', cwd=ext)
-    run(sys.executable, '-m', 'exiaor_eda_mcp', 'build-extension')
-    for test in sorted(ext.glob('test-*.mjs')):
-        run('node', test.name, cwd=ext)
+    run('node', 'test-cli-host.mjs', cwd=ext)
     run(sys.executable, 'scripts/build_desktop.py')
     print(output)
 
