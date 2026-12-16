@@ -179,16 +179,32 @@ def register(registrar, settings, request):
             **({'text_patch_job_id': text_patch_job_id} if text_patch_job_id is not None else {}))})
 
     @registrar.tool(domain='schematic', annotations=create, structured_output=True)
-    async def netlabel_place(session: str, project_id: str, document_id: str, placements: list[dict[str, Any]]) -> dict[str, Any]:
-        """Place real network ports through a persistent job, at x/y or component_id+pin_number. Each item needs net; direction IN/OUT/BI defaults to power IN, signal/ground BI. Only explicit style='flag' creates a flag. Signal ports require scope='boundary'; physical wires remain. Inspect job steps and native source/type/angle proof. Fonts default/minimum to 0.1 inch; saving is not close/reopen proof."""
+    async def netlabel_place(session: str, project_id: str, document_id: str, placements: list[dict[str, Any]],
+                             network_expression: Literal['strict', 'preserve'] = 'strict', arrange: StrictBool = True,
+                             expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None) -> dict[str, Any]:
+        """Place real network ports through a persistent job, at x/y or component_id+pin_number. Each item needs net; direction IN/OUT/BI defaults to power IN, signal/ground BI. Only explicit style='flag' creates a flag. Signal ports require scope='boundary'. Strict mode rejects conflicting existing flags or visible NET labels before creation. To keep those exact displays and prior components, pass network_expression='preserve' and a reviewed geometry-only snapshot expected_fingerprint. Use arrange=false for review without automatic layout and save. Inspect job steps and native source/type/angle proof. Fonts default/minimum to 0.1 inch; saving is not close/reopen proof."""
+        params = {'placements': placements}
+        if not arrange:
+            params['arrange'] = False
+        if network_expression != 'strict':
+            params['network_expression'] = network_expression
+        if expected_fingerprint is not None:
+            params['expected_fingerprint'] = expected_fingerprint
         return await request(settings, 'job.submit', {'operation': 'workflow.run', 'parameters': dict(
             session=session, project_id=project_id, document_id=document_id,
-            steps=[{'id': 'network_markers', 'operation': 'netlabel.place', 'parameters': {'placements': placements}}])})
+            steps=[{'id': 'network_markers', 'operation': 'netlabel.place', 'parameters': params}])})
 
     @registrar.tool(domain='schematic', annotations=write, structured_output=True)
-    async def netlabel_modify(session: str, project_id: str, document_id: str, primitive_id: str, new_net: str) -> dict[str, Any]:
-        """Rename a network flag/port through its name attribute and verify the resulting net. Backs up the document first."""
-        return await request(settings, 'netlabel.modify', dict(session=session, project_id=project_id, document_id=document_id, primitive_id=primitive_id, new_net=new_net))
+    async def netlabel_modify(session: str, project_id: str, document_id: str, primitive_id: str, new_net: str,
+                              expected_net: str | None = None,
+                              expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None) -> dict[str, Any]:
+        """Rename one isolated flag or port. Supply expected_net and a geometry-only snapshot fingerprint to pin the review. Verify Name, flag Global Net Name, pins, wires and source. Inspect layout before separate save. For connected markers use schematic_wire_plan with action=rename."""
+        params = dict(session=session, project_id=project_id, document_id=document_id, primitive_id=primitive_id, new_net=new_net)
+        if expected_net is not None:
+            params['expected_net'] = expected_net
+        if expected_fingerprint is not None:
+            params['expected_fingerprint'] = expected_fingerprint
+        return await request(settings, 'netlabel.modify', params)
 
     # --- review ---
 

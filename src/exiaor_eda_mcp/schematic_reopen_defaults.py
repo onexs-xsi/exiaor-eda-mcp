@@ -9,8 +9,12 @@ from .store import fingerprint
 from .text_patch import source_records
 
 
+MARKER_TEMPLATE = {'Add into BOM', 'Convert to PCB', 'Designator', 'Unique ID', 'Manufacturer',
+                   'Manufacturer Part', 'Supplier', 'Supplier Part', 'Description'}
+
+
 def attribute_owners(components):
-    marker = {'Symbol', 'Name', 'Device', 'Global Net Name', 'Relevance'}
+    marker = {'Symbol', 'Name', 'Device', 'Global Net Name', 'Relevance'} | MARKER_TEMPLATE
     formal = {'Symbol', 'Name', 'Device', 'Designator', 'Footprint', 'Unique ID', 'Add into BOM',
               'Convert to PCB', 'Group ID', 'Channel ID', 'Reuse Block'}
     return {c['PrimitiveId']: marker if c['ComponentType'] in embedded_devices.MARKERS else formal
@@ -65,6 +69,13 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
         raise ValueError('Reopened source has different record identities')
     clean = parse_source(current['source'], saved['document'], 'sch')
     changes, order = [], defaultdict(list)
+    # A native marker lead has one empty NET field. Its display layer can be
+    # null in storage and becomes 1 on first reload. Verify every other field.
+    wire_fields = defaultdict(list)
+    for (kind, aid), props in old.items():
+        parent = props.get('parentId')
+        if kind == 'ATTR' and props.get('key') == 'NET' and ('WIRE', parent) in old:
+            wire_fields[parent].append(aid)
     materialized, companions, device_ids = set(), set(), set()
     references = references or {}
     replacement_defaults = set()
@@ -74,12 +85,26 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
         aid = r['id']
         a, b = old['ATTR', aid], r['properties']
         owner, key = a.get('parentId'), a.get('key')
+        if key == 'NET' and a.get('value') == '' and wire_fields.get(owner) == [aid] and a != b:
+            saved_field = disk.get('ATTR', {}).get(aid, {})
+            if (owner not in disk.get('WIRE', {}) or type(a.get('zIndex')) is not int or a['zIndex'] < 1
+                    or type(b.get('zIndex')) is not int or b['zIndex'] != 1
+                    or a.get('keyVisible') is not False or a.get('valueVisible') is not True
+                    or not _disk_match({**a, 'zIndex': None}, saved_field)
+                    or fingerprint({**a, 'zIndex': 1}) != fingerprint(b)):
+                raise ValueError('Unexpected empty wire attribute on reload')
+            changes.append(dict(primitive_id=aid, parent_id=owner, key=key, old_z=a['zIndex'], new_z=1))
+            b['zIndex'] = a['zIndex']
+            continue
         if owner not in owners or key not in owners[owner]:
             continue
         if fingerprint(a) != fingerprint(b):
             # The host emits these hidden grouping fields with no text style.
             companion = (key in {'Group ID', 'Channel ID', 'Reuse Block'} and 'strikeout' not in b
                          and all(a.get(f) is None for f in ('x', 'y', 'value', 'keyVisible', 'valueVisible')))
+            if ('Relevance' in owners[owner] and key in MARKER_TEMPLATE and 'strikeout' not in b
+                    and not any(a.get(k) for k in ('keyVisible','valueVisible'))):
+                companion = True
             default = 'strikeout' not in a and b.get('strikeout') is False
             intended = a
             if key == 'Device' and a.get('value') == '' and b.get('value'):
@@ -100,8 +125,15 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
                 # field. Its order relative to all positioned text is checked below.
                 if key == 'Name' and a.get('strikeout') is b.get('strikeout'):
                     companion = True
-            if key == 'Relevance' and (a.get('value') != '[]' or a.get('x') is not None or a.get('y') is not None):
-                raise ValueError('Unexpected marker linkage attribute')
+            if key == 'Relevance':
+                unlinked = a.get('value') == '[]' and a.get('x') is None and a.get('y') is None
+                template = (a.get('value') == '' and a.get('zIndex') == 10 and a.get('align') == 'RIGHT_MIDDLE'
+                            and type(a.get('rotation')) in (int,float) and a['rotation'] % 90 == 0
+                            and all(type(a.get(k)) in (int,float) for k in ('x','y'))
+                            and all(k in a and a[k] is None for k in ('keyVisible','valueVisible'))
+                            and MARKER_TEMPLATE <= owners[owner] and ('COMPONENT',owner) in old)
+                if not (unlinked or template):
+                    raise ValueError('Unexpected marker linkage attribute')
             if (not (default or companion) or type(a.get('zIndex')) is not int or type(b.get('zIndex')) is not int
                     or not 0 <= b['zIndex'] <= 100000 or not normal):
                 raise ValueError('Unexpected attribute change on first reload')
@@ -113,7 +145,7 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
             else:
                 companions.add(owner)
             b['zIndex'] = a['zIndex']
-        if key != 'Relevance' and (a.get('x') is not None or a.get('y') is not None):
+        if a.get('x') is not None or a.get('y') is not None:
             order[owner].append((a.get('zIndex'), new['ATTR', aid].get('zIndex'), aid))
     if not replacement_defaults <= device_ids:
         raise ValueError('Replacement defaults require the corresponding authenticated device')

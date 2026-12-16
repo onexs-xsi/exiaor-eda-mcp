@@ -131,6 +131,11 @@ class Workflows(
             return await current_page_components(invoke, args[0] if args else None)
         if timeout is None and path in ('sch_Document.autoLayout', 'sch_Document.autoRouting'):
             timeout = 600
+        if timeout is None and p.get('_job_id') and path in (
+                'sch_PrimitiveComponent.createNetPort', 'sch_PrimitiveComponent.createNetFlag'):
+            # Loading the first library symbol can exceed the interactive RPC
+            # budget. A persistent job can wait for the original reply once.
+            timeout = 120
         component_readback = path in PCB_COMPONENT_APIS and result_projection is None
         if component_readback:
             active = self.service.extensions.get(p['session'], {}).get('document') or {}

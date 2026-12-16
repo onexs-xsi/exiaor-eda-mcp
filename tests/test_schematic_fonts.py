@@ -287,7 +287,12 @@ async def test_network_markers_apply_instance_font_policy(kind):
     workflow.schematic_component_fonts=AsyncMock()
     workflow.finish_network_write=AsyncMock(return_value={'state':'clear'})
     raw='{"type":"DOCHEAD"}||{"uuid":"doc","docType":"SCH_PAGE"}|\n' + '{"type":"COMPONENT","id":"marker"}||{"x":0,"y":0}|\n'
-    workflow.capture=AsyncMock(return_value={'fingerprint':'after','source':raw})
+    before=dict(fingerprint='before', source=raw.splitlines(keepends=True)[0])
+    workflow.store=SimpleNamespace(get=lambda key:before)
+    workflow.backup.return_value['fingerprint']='before'
+    after=dict(fingerprint='after',source=raw)
+    workflow.capture=AsyncMock(side_effect=[before,after,after])
+    workflow.api_reads=AsyncMock(return_value=[[dict(PrimitiveId='marker-1',PinNumber='1',NoConnected=False,X=0,Y=0)]])
     result=await workflow.netlabel_place({'document_id':'doc','placements':[{'net':'VCC','x':0,'y':0,'kind':kind,'scope':'boundary' if kind=='signal' else 'local'}]})
     assert result['state']=='completed'
     assert workflow.schematic_component_fonts.call_args.args[-1]=='marker'

@@ -166,3 +166,53 @@ def test_empty_flag_relevance_layer_requires_explicit_saved_null(fault):
             serialized_defaults(*args)
     else:
         assert serialized_defaults(*args)['attributes'][0]['new_z'] == 12
+
+
+@pytest.mark.parametrize('fault', [None,'extra','key','value','missing','stored','new','wire','label','position'])
+def test_new_wire_allows_only_one_empty_net_display_renumbered_on_reload(fault):
+    old = dict(parentId='w', key='NET', value='', zIndex=3, x=300, y=-100, keyVisible=False, valueVisible=True)
+    if fault == 'key': old['keyVisible'] = True
+    if fault == 'label': old['value'] = 'DEMO'
+    current = dict(old,zIndex=1)
+    stored = dict(old,y=100,yAxisDirection='up',zIndex=None)
+    if fault == 'value': current['value'] = 'unexpected'
+    if fault == 'missing': stored.pop('zIndex')
+    if fault == 'stored': stored['zIndex'] = 1
+    if fault == 'new': current['zIndex'] = 2
+    if fault == 'position': current['x'] = 305
+    disk = {'ATTR':{'name':stored},'WIRE':{} if fault == 'wire' else {'w':{}}}
+    def page(row):
+        fields = dict(name=row)
+        if fault == 'extra':
+            fields['other'] = dict(old,value='name')
+        return snapshot('{"type":"WIRE","id":"w"}||{}|\n' + source(fields)['source'])
+    args = (page(old),page(current),disk,{'m':{'Relevance'}})
+    if fault:
+        with pytest.raises(ValueError):
+            serialized_defaults(*args)
+    else:
+        assert serialized_defaults(*args)['attributes'][0]['key'] == 'NET'
+
+
+@pytest.mark.parametrize('fault',[None,'saved','align','linked','rotation','visible','moved','identity'])
+def test_empty_port_template_linkage_has_a_fixed_position_and_independent_disk_match(fault):
+    owner = dict(PrimitiveId='m', ComponentType='netport', Component=dict(libraryUuid='public'))
+    old = dict(parentId='m',key='Relevance',value='',zIndex=10,align='RIGHT_MIDDLE',x=200,y=-70,
+               rotation=90,keyVisible=None,valueVisible=None)
+    if fault == 'align': old['align'] = 'LEFT'
+    if fault == 'linked': old['value'] = '[]'
+    if fault == 'rotation': old['rotation'] = 20
+    if fault == 'visible': old['valueVisible'] = True
+    stored = dict(old,y=70,yAxisDirection='up')
+    observed = dict(old,strikeout=False,zIndex=4)
+    if fault == 'saved': stored['x'] = 201
+    if fault == 'moved': observed['x'] = 201
+    if fault == 'identity': owner['ComponentType'] = 'part'
+    def sample(row):
+        return snapshot('{"type":"COMPONENT","id":"m"}||{}|\n'+source({'r':row})['source'])
+    args = (sample(old),sample(observed),{'ATTR':{'r':stored}},attribute_owners([owner]))
+    if fault:
+        with pytest.raises(ValueError):
+            serialized_defaults(*args)
+    else:
+        assert serialized_defaults(*args)['attributes'][0]['new_z'] == 4

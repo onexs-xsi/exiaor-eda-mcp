@@ -3,18 +3,20 @@ from __future__ import annotations
 
 import math
 
+from . import marker_contacts, marker_preflight
 from .workflow_helpers import finite, plain
 
 
 class NetlabelWorkflows:
     async def netlabel_place(self, p):
+        marker_preflight.policy(p)
         placements = p.get('placements', [])
         if not placements or len(placements) > 100:
             raise ValueError('Provide 1–100 net label placements')
         prepared = []
         for item in placements:
-            name = str(item.get('net', '')).strip()
-            if not name:
+            name = item.get('net')
+            if not isinstance(name, str) or not name.strip() or name != name.strip() or any(ord(c) < 32 for c in name):
                 raise ValueError('Every marker requires a net name')
             kind = item.get('kind', 'ground' if name.upper() in ['GND', 'AGND', 'DGND'] else 'power' if name.upper().startswith(('VCC', 'VDD', 'AVDD', 'DVDD')) else 'signal')
             if kind not in ['signal', 'power', 'ground']:
@@ -54,12 +56,16 @@ class NetlabelWorkflows:
                 x, y = finite(item.get('x'), 'x'), finite(item.get('y'), 'y')
                 lead = None
             default_rotation = pin['Rotation'] if item.get('component_id') and kind == 'signal' else 0
-            prepared.append((name, kind, scope, x, y, finite(item.get('rotation', default_rotation), 'rotation'), lead, style, direction))
+            rotation = finite(item.get('rotation', default_rotation), 'rotation')
+            if rotation % 90:
+                raise ValueError('Markers require quarter-turn rotation')
+            prepared.append((name, kind, scope, x, y, rotation % 360, lead, style, direction))
         backup = await self.backup(p)
         created = []
         wires = []
         expected_markers = {}
         allow_flags = any(row[-2] == 'flag' for row in prepared)
+        prior = await marker_preflight.review(self, p, backup, allow_flags, prepared)
         expression_audit = {
             'policy': 'explicit_flags' if allow_flags else 'ports_only',
             'passed': False, 'state': 'pending', 'violations': [],
@@ -97,7 +103,10 @@ class NetlabelWorkflows:
                     obj = await set_created_marker_rotation(self, p, obj, rotation)
                     created[-1] = obj
                 await self.schematic_component_fonts(p, obj['PrimitiveId'])
-            layout = await self.finish_network_write(p, [obj['PrimitiveId'] for obj in created])
+            layout_target = {k: v for k, v in p.items() if k not in ('expected_fingerprint', 'network_expression', 'arrange')}
+            layout = None
+            if p.get('arrange', True):
+                layout = await self.finish_network_write(layout_target, [obj['PrimitiveId'] for obj in created])
             await self.check_target(p)
             components = plain(await self.api(p, 'sch_PrimitiveComponent.getAll'))
             if not isinstance(components, list):
@@ -140,15 +149,29 @@ class NetlabelWorkflows:
             expression_audit['native_coverage_verified'] = True
             expression_audit['violations'] = wire_net_display_violations(raw)
             expression_audit['source_verified'] = True
-            if expression_audit['violations']:
-                raise RuntimeError('Network expression audit found visible wire NET attributes')
-            if expression_audit['native_flag_ids'] and not allow_flags:
-                raise RuntimeError('Ports-only network expression audit found native netflags on the page')
-            expression = 'explicit_flags' if expression_audit['native_flag_ids'] else 'ports_only'
+            expression_audit.update(marker_preflight.audit(
+                prior, native, expected_markers, records, expression_audit['violations']))
+            model = await marker_contacts.read(self, p, raw, records, components)
+            expression_audit['contacts'] = marker_contacts.verify(
+                prior['model'], model, prior['targets'], created, wires)
+            if layout is None:
+                try:
+                    layout = await self.visual_review({**layout_target, 'primitive_ids': [], 'max_objects': 1000})
+                except Exception as error:
+                    layout = dict(state='incomplete', error=str(error))
+            if (await self.capture(p))['fingerprint'] != after['fingerprint']:
+                raise ValueError('Schematic changed during marker contact verification')
+            if prior['preserve']:
+                expression = 'preserve'
+                expression_audit['violations'] = []
+            else:
+                if expression_audit['native_flag_ids'] and not allow_flags:
+                    raise RuntimeError('Ports-only network expression audit found native netflags on the page')
+                expression = 'explicit_flags' if expression_audit['native_flag_ids'] else 'ports_only'
             expression_audit.update(policy=expression, passed=True, state='clear')
             return {
                 'state': 'completed' if layout['state'] == 'clear' else 'needs_layout', **backup,
-                'created': created, 'wires': wires, 'after_fingerprint': after['fingerprint'], 'visual_review': layout,
+                'automatic_layout': p.get('arrange', True), 'created': created, 'wires': wires, 'after_fingerprint': after['fingerprint'], 'visual_review': layout,
                 'signal_style': 'network port with explicit direction', 'scope_policy': 'signal markers require explicit boundary scope',
                 'network_expression': expression, 'network_expression_audit': expression_audit, 'persistence_verified': False,
                 'electrical_verification': 'Run DRC and manufacturing netlist review; geometry alone is not proof of connectivity',
@@ -163,20 +186,5 @@ class NetlabelWorkflows:
             }
 
     async def netlabel_modify(self, p):
-        name = str(p.get('new_net', '')).strip()
-        if not name:
-            raise ValueError('new_net must not be empty')
-        target = await self.api(p, 'sch_PrimitiveComponent.get', [p['primitive_id']])
-        if not target or target.get('ComponentType') not in ['netflag', 'netport']:
-            raise ValueError('Target must be a network flag or port')
-        attrs = await self.api(p, 'sch_PrimitiveAttribute.getAll', [p['primitive_id']])
-        candidates = [item for item in attrs if item.get('Key') == 'Name' and item.get('Value') == target.get('Net')]
-        if len(candidates) != 1:
-            raise ValueError('Cannot uniquely identify the marker net-name attribute')
-        backup = await self.backup(p)
-        await self.api(p, 'sch_PrimitiveAttribute.modify', [candidates[0]['PrimitiveId'], {'value': name}])
-        updated = plain(await self.api(p, 'sch_PrimitiveComponent.get', [p['primitive_id']]))
-        if not updated or updated.get('Net') != name:
-            return {'state': 'verification_failed', **backup, 'marker': updated}
-        layout = await self.finish_network_write(p, [p['primitive_id']])
-        return {'state': 'completed' if layout['state'] == 'clear' else 'needs_layout', **backup, 'marker': updated, 'visual_review': layout}
+        from .marker_rename import modify
+        return await modify(self, p)

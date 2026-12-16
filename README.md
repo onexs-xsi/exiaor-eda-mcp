@@ -212,6 +212,11 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 **移除独立器件**　从 `schematic_wire_inventory` 的 `terminals` 读取 `component_id`。用原生器件编号数组 `primitive_ids` 和本次指纹预览 `schematic_component_remove_plan`，每次支持 1 至 32 个普通器件或网络标记。逐项核对位号、唯一标识、引脚、网络、物料和跨页影响。连线、重合引脚、NC 标记、锁定和多单元歧义会阻止移除。使用同一调用方和租约，向 `schematic_component_remove_apply` 传入 `plan_id`、`allow_remove=true`、`exclusive_editor_control=true`。仅移除图页实例和直接属性，保留器件库。核对 `removal_on_disk_verified`、`surviving_pins_and_wires_unchanged` 和 `persistence_verified`。
 
+**网络端口和电源标记**　`netlabel_place` 用 `placements` 列出位置 `x/y` 或 `component_id/pin_number`。默认放置端口。信号需明确 `scope="boundary"`，只有 `style="flag"` 使用电源、地符号。放在已有导线上时，要求单条导线、网名完全一致且没有重合引脚。通过引脚引出新线时，起点必须是唯一空闲引脚。
+
+- 默认在写入前拒绝原有的可见 NET 属性和与端口策略冲突的标记。若需要保留已有表达，先用 `schematic_snapshot` 的 `include_semantics=false` 审阅原图，再传入 `network_expression="preserve"` 和 `expected_fingerprint`。用结果的 `network_expression_audit.contacts` 核对引脚和导线。
+- 默认排版可能触发原理图保存。若要保留手动布局，传 `arrange=false`。仍执行图面审查，未解决的重叠会返回复核结果。对独立且无重名的标记可用 `netlabel_modify`，建议同时给出 `expected_net` 和页面指纹。带线的标记使用上表的整网改名。完成后另行执行 `schematic_save_reopen_verify`。
+
 **带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。单引脚网络端口和电源、地标记可随接点移动、旋转，并校验方向和网络。无法判定连接或包含总线时停止。
 
 ## 系统架构

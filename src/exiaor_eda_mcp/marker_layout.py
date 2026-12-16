@@ -9,7 +9,7 @@ import json
 import math
 import re
 
-from . import visual
+from . import visual, embedded_devices, source_handoff
 from .port_layout import SIDES, axis, rotate
 from .text_patch import source_records, _object, _constant
 from .schematic_reflow import _native_equal
@@ -269,8 +269,8 @@ async def plan(w,p):
     moved_scene,moved_components,moves=move_leaf_anchors(scene,components,p['primitive_ids'],p.get('anchor_moves',[]))
     geometry=marker_geometry(moved_scene,moved_components,p['primitive_ids'],p.get('body_sides'),p.get('gap',5),p.get('font_size',10));geometry['anchor_moves']=moves
     source,changes=prepare_source(before,geometry)
-    from .source_handoff import hydrate_device_caches
-    source,hydrations=hydrate_device_caches(source,components)
+    embedded=await embedded_devices.capture(w,p,before['source'],components)
+    source,hydrations=source_handoff._hydrate(source,components,(embedded or {}).get('embedded_ids',()))
     from .local_cleanup_workflows import _anchors
     anchors=await _anchors(w,p)
     # Fixed-anchor layout has no electrical delta: the complete source writer
@@ -288,7 +288,7 @@ async def plan(w,p):
     if (await w.capture(p))['fingerprint']!=before['fingerprint']:raise ValueError('Page changed during marker planning')
     saved={'workflow':'marker-cleanup','document':before['document'],'fingerprint':before['fingerprint'],'source':source,'before':before,
            'geometry':geometry,'changes':changes,'components':components,'anchors':anchors,'connectivity':connectivity,'connectivity_mode':connectivity_mode,'primitive_ids':p['primitive_ids'],
-           'network_expression':policy,'device_cache_hydrations':hydrations}
+           'network_expression':policy,'device_cache_hydrations':hydrations,'embedded':embedded}
     key=w.store.save('marker-cleanup-plan',saved)
     return {'state':'blocked' if geometry['unresolved'] else 'planned','plan_id':key,'fingerprint':before['fingerprint'],'mode':'markers','changes':changes,'network_expression':policy,
             'marker_changes':geometry['changes'],'anchor_moves':moves,'unresolved':geometry['unresolved'],'preview':w.save_visual({**scene,'objects':geometry['objects'],'conflicts':geometry['remaining_conflicts']}),
@@ -306,11 +306,13 @@ async def apply(w,p,saved):
     if (await w.capture(p))['fingerprint']!=saved['fingerprint']:raise ValueError('Marker plan is stale')
     connectivity_mode=saved.get('connectivity_mode','native_netlist')
     if connectivity_mode not in ('native_netlist','fixed_anchor_source'):raise ValueError('Unknown marker connectivity proof')
+    embedded=saved.get('embedded')
+    if embedded:
+        await embedded_devices.recheck(w,p,saved['before']['source'],embedded)
     if connectivity_mode=='fixed_anchor_source':
         if saved['geometry'].get('anchor_moves'):raise ValueError('Fixed-anchor proof cannot accept tail moves')
         expected,_=prepare_source(saved['before'],saved['geometry'])
-        from .source_handoff import hydrate_device_caches
-        expected,_=hydrate_device_caches(expected,saved['components'])
+        expected,_=source_handoff._hydrate(expected,saved['components'],(embedded or {}).get('embedded_ids',()))
         verify_source(expected,saved['source'])
         for change in saved['geometry']['changes']:
             pins=saved['anchors'].get(change['primitive_id'],[])
@@ -328,11 +330,18 @@ async def apply(w,p,saved):
         async def verify():
             after=await w.capture(p)
             components=await w.api(p,'sch_PrimitiveComponent.getAll')
-            from .source_handoff import finish
+            observed_proof=None
+            if embedded:
+                observed_proof=await embedded_devices.capture(w,p,after['source'],components)
+                allowed={'component_digest','pin_digest'}
+                if connectivity_mode=='native_netlist':allowed.add('wire_digest')
+                if (not observed_proof or observed_proof.keys()!=embedded.keys() or
+                        any(observed_proof[key]!=value for key,value in embedded.items() if key not in allowed)):
+                    raise ValueError('Marker cleanup changed a device binding, wire or project')
             selected=saved['primitive_ids'] or [c['primitive_id'] for c in saved['geometry']['changes']]
-            after,handoff,effective=await finish(w,p,saved['source'],after,
+            after,handoff,effective=await source_handoff.finish(w,p,saved['source'],after,
                 lambda expected,actual:_verify_marker_source(expected,actual,saved['components'],components,selected),
-                references=saved.get('device_cache_hydrations',[]))
+                references=saved.get('device_cache_hydrations',[]),embedded=observed_proof)
             result.setdefault('source_handoff_checks',[]).append(handoff)
             if policy=='ports_only':
                 result['network_expression_review']=network_expression_review(after['source'],components)

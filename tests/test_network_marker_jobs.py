@@ -14,3 +14,9 @@ async def test_network_marker_tool_returns_persisted_job_before_native_work(monk
     assert calls==[('job.submit',{'operation':'workflow.run','parameters':{
         'session':'s','project_id':'p','document_id':'d','steps':[{
             'id':'network_markers','operation':'netlabel.place','parameters':{'placements':[placement]}}]}})]
+
+    calls.clear()
+    await server.call_tool('netlabel_place',dict(session='s',project_id='p',document_id='d',placements=[placement],
+                                                 network_expression='preserve',expected_fingerprint='a'*64))
+    assert calls[0][1]['parameters']['steps'][0]['parameters']==dict(
+        placements=[placement],network_expression='preserve',expected_fingerprint='a'*64)
