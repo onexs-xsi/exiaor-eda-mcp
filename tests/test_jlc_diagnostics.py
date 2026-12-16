@@ -39,7 +39,10 @@ def test_separate_health_and_explicit_window(monkeypatch, connected, match, aliv
     assert data["transport"] == "official-cli" and "plugin" not in data
     assert "private" not in json.dumps(data)
     if match:
-        assert [x["session_id"] for x in data["sessions"]] == ["1", "2", "3"]
+        assert [x["session_id"] for x in data["sessions"]] == (["1", "2"] if alive else [])
+        assert data["excluded"] == (1 if alive else 3)
+        full = cli.session_report(include_inactive=True)
+        assert [x["session_id"] for x in full["sessions"]] == ["1", "2", "3"]
     else:
         assert called == [["doctor"]]
 

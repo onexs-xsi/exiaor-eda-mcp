@@ -248,7 +248,7 @@ def list_sessions() -> dict:
     return dict(result, alive=count, state="ready", message=f"桥接已连接，{count} 个可用窗口。请按会话 ID 选择。")
 
 
-def session_report(settings=None):
+def session_report(settings=None, *, include_inactive=False):
     """Standalone diagnosis uses only the official client."""
     try:
         result = list_sessions()
@@ -256,6 +256,16 @@ def session_report(settings=None):
         result = {"data_source": "editor", "version": None, "sessions": [], "alive": 0,
                   "state": "error", "reason": exc.code, "message": str(exc)}
     result["transport"] = "official-cli"
+    sessions = result["sessions"]
+    visible = [row for row in sessions if row["status"] == "alive" and row["headless"] is False]
+    result["visible"] = len(visible)
+    result["excluded"] = 0 if include_inactive else len(sessions) - len(visible)
+    if not include_inactive:
+        result["sessions"] = visible
+    if result.get("state") in ("ready", "no_windows"):
+        result["state"] = "ready" if visible else "no_windows"
+        result["message"] = (f"官方 CLI 已连接，{len(visible)} 个可见窗口。请按会话 ID 选择。"
+                             if visible else "官方 CLI 已连接，没有可见的在线窗口。请打开工程后刷新。")
     return result
 
 

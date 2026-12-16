@@ -140,6 +140,7 @@ args = ["serve"]
 
 ```powershell
 $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
+& $eda doctor --no-start --editor
 & $eda tools --domain layout
 & $eda schema schematic_component_transform_plan
 & $eda sessions
@@ -153,6 +154,7 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 把 `$session`、`$project`、`$page`、`$job` 和 `$artifact` 换成实际返回的标识。会话列表中的 `id` 用于编辑工具，`jlc-sessions` 返回的官方窗口编号用于 `jlc-inspect`。去掉 `--current` 可以查询完整工程目录。
 
+- `doctor --no-start --editor` 只诊断，不启动或切换后台。检查 `diagnostics.issues`、后台构建、适配器摘要和在线窗口。版本号相同也可能来自不同构建。确认没有运行任务或待核对的写入后，才使用 `restart` 切换到当前构建。`stop` 暂停自动启动，`start` 恢复。`jlc-sessions --all` 可额外查看隐藏和已关闭窗口。
 - 参数可用 `--json`、`--input 文件` 或 `--input -` 传入一个 UTF-8 JSON 对象，最多 8 MiB。例子中的 snapshot.json 可写成 `{"session":"窗口标识","project_id":"工程标识","document_id":"图页标识","include_semantics":false}`。同一标识只传一次。
 - 默认按父进程识别调用方。跨进程的脚本应始终使用同一 `--client 名称` 或设置固定的 `OTOOL_CLIENT_ID`。并发工作流使用不同名称。取得租约、预览、写入、取消和释放时保持同一身份。
 - `--output` 仅创建新文件。大结果含 `artifact_id` 时，`artifact` 可导出完整 JSON，返回的本地路径、字节数和 SHA-256 可用于核对。文件可能包含工程内容。

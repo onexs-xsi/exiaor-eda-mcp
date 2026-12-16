@@ -17,6 +17,9 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')
+    if sys.argv[1:2] and sys.argv[1] in ('doctor', 'start', 'stop', 'restart'):
+        from .cli_diagnostics import maintenance_command
+        raise SystemExit(maintenance_command(sys.argv[1:], settings()))
     from .project_commands import COMMANDS, project_command
     from .tool_commands import TOOL_COMMANDS, tool_command
     if sys.argv[1:2] and sys.argv[1] in TOOL_COMMANDS:
@@ -26,7 +29,7 @@ def main():
     parser = argparse.ArgumentParser(prog='exiaor-eda-mcp',
                                      epilog='Use tools to discover commands, schema TOOL for inputs, '
                                             'call TOOL --input FILE to run one, and job ID --wait 60 for progress.')
-    parser.add_argument('command', nargs='?', default='ui', choices=['ui', 'serve', 'service', 'doctor', 'check-update', 'telemetry', 'index-api', 'stop', 'restart', 'migrate-profile', 'configure-mcp', 'render-svg', *COMMANDS, *TOOL_COMMANDS])
+    parser.add_argument('command', nargs='?', default='ui', choices=['ui', 'serve', 'service', 'doctor', 'check-update', 'telemetry', 'index-api', 'start', 'stop', 'restart', 'migrate-profile', 'configure-mcp', 'render-svg', *COMMANDS, *TOOL_COMMANDS])
     parser.add_argument('--source', type=Path)
     parser.add_argument('--target', type=Path)
     parser.add_argument('--backup-profile', type=Path, action='append', default=[])
@@ -35,7 +38,7 @@ def main():
     parser.add_argument('--upgrade-receipt', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--consent', choices=('on', 'off'), help='Explicitly enable or disable usage reporting')
     args = parser.parse_args()
-    if args.command in ('serve', 'service', 'doctor', 'restart'):
+    if args.command in ('serve', 'service'):
         from .usage_reporting import identity
         if not identity(settings().directory):
             parser.error('未授权，服务未启动。请先在工作台查看使用统计说明并确认授权。')
@@ -99,18 +102,3 @@ def main():
         except OSError as error:
             if getattr(error, 'winerror', None) != 10048 and error.errno != 98:
                 raise
-    elif args.command in ['stop', 'restart']:
-        from .transport import request
-        async def manage():
-            s = settings()
-            try:
-                await request(s, 'stop', autostart=False)
-                await asyncio.sleep(.5)
-            except OSError:
-                pass
-            return await request(s, 'status') if args.command == 'restart' else {'stopped': True}
-        print(json.dumps(asyncio.run(manage()), ensure_ascii=False, indent=2))
-    else:
-        from .transport import request
-        result = asyncio.run(request(settings(), 'status'))
-        print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -98,6 +98,7 @@ def state(service):
              'message': row.get('event', '') + (f" · {row['operation']}" if row.get('operation') else '')
              + (f" · {row['error']}" if row.get('error') else '')} for row in list(service.store.logs)[-80:]]
     return {'service': {'version': __version__, 'pid': __import__('os').getpid(),
+                        'build_id': (getattr(service, 'build_info', None) or {}).get('build_id'),
                         'uptime_seconds': round(time.time()-service.started), 'port': service.settings.port},
             **({'editor': dict(service.cli_host.health)} if getattr(service, 'cli_host', None) else {}),
             'sessions': sessions, 'documents': documents,

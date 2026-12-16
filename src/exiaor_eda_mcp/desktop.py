@@ -71,6 +71,8 @@ class DesktopWindow(QMainWindow):
     def __init__(self, settings: Settings | None = None, *, request_fn: Callable = desktop_request,
                  autorefresh: bool = True, upgrade_receipt=None, workbench_bridge: bool | None = None):
         super().__init__()
+        from .build_info import runtime_build_info
+        self._build_id = runtime_build_info()['build_id']
         self.settings = settings or load_settings()
         self.request_fn = request_fn
         self.client = {'id': 'desktop-' + uuid4().hex, 'name': '桌面用户', 'pid': os.getpid()}
@@ -975,7 +977,9 @@ class DesktopWindow(QMainWindow):
 
     def _backend_mismatch(self):
         try:
-            return parse_version(self.state.get('service', {}).get('version')) != parse_version(DESKTOP_VERSION)
+            service = self.state.get('service', {})
+            return (parse_version(service.get('version')) != parse_version(DESKTOP_VERSION)
+                    or bool(service.get('build_id') and service['build_id'] != self._build_id))
         except (ValueError, TypeError):
             return True
 

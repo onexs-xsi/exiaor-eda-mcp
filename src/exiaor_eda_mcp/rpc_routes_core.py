@@ -24,6 +24,7 @@ def _status(service: Any, _p: dict[str, Any]):
     return {
         'version': __version__, 'protocol': 1, 'pid': os.getpid(), 'service_id': service.instance_id,
         **({'editor': dict(service.cli_host.health)} if getattr(service, 'cli_host', None) else {}),
+        'cli_host_sha256': getattr(getattr(service, 'cli_host', None), 'adapter_sha256', None),
         'uptime_seconds': round(time.time() - service.started),
         'build': service.build_info, 'profile': profile_diagnostics(service.settings),
         'experimental_features': load_flags(service.settings.directory),

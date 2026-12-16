@@ -145,6 +145,7 @@ class CliHost:
         self._refresh_lock = asyncio.Lock()
         self._stop = threading.Event()
         self._client = None
+        self.adapter_sha256 = None
         self._last = 0
         self._offline = os.environ.get('EXIAOR_CLI_OFFLINE') == '1'
         self.health = {'state': 'idle', 'transport': 'official-cli'}
@@ -171,7 +172,8 @@ class CliHost:
                 raise
 
     def _scan(self, client):
-        adapter_source()  # Readiness includes the ability to dispatch the fixed adapter.
+        if self.adapter_sha256 is None:
+            self.adapter_sha256 = hashlib.sha256(adapter_source().encode('utf-8')).hexdigest()
         found = {}
         for sid, render in client.windows().items():
             try:

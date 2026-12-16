@@ -12,6 +12,8 @@ COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review')
 
 def project_command(argv, profile):
     parser = argparse.ArgumentParser(prog=f'exiaor-eda-mcp {argv[0]}')
+    if argv[0] == 'jlc-sessions':
+        parser.add_argument('--all', action='store_true', help='Include hidden and inactive diagnostic rows')
     if argv[0] == 'jlc-inspect':
         parser.add_argument('--session', required=True, help='Official CLI session ID from jlc-sessions')
         parser.add_argument('--project-id', help='For page evidence, specify together with --document-id')
@@ -32,7 +34,7 @@ def project_command(argv, profile):
         parser.error('请先在工作台阅读使用统计说明并确认授权。')
     try:
         if argv[0] == 'jlc-sessions':
-            result = jlc_cli.session_report()
+            result = jlc_cli.session_report(include_inactive=args.all)
         elif argv[0] == 'jlc-inspect':
             result = jlc_cli.inspect_session(args.session, args.project_id, args.document_id)
         elif argv[0] == 'eprj3-review':

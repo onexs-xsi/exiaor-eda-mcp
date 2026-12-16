@@ -226,6 +226,7 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
         'ready': ('官方 CLI 已就绪', '可以读取图纸、检查选择集和执行已确认的编辑。隐藏窗口不会列为编辑目标。'),
         'no_windows': ('等待工程窗口', '官方 CLI 已连接。请在可见窗口中打开工程。'),
         'unavailable': ('官方 CLI 不可用', '请检查客户端安装和本机服务。诊断代码 ' + str(editor.get('reason') or 'unknown')),
+        'offline': ('已停用编辑器访问', '当前后台以离线模式启动。请检查 EXIAOR_CLI_OFFLINE 设置。'),
         'stopped': ('检测已暂停', '启动后台后可重新检测窗口。'),
     }.get(status, ('等待官方 CLI 状态', '请刷新检测结果，并确认工作台和后台来自同一构建。'))
     window.cli_state.setText(title)
@@ -244,6 +245,8 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
     window.backend_warning.setVisible(mismatch)
     if mismatch and window.state.get('backend_legacy'):
         window.backend_warning.setText('当前后台未提供官方 CLI 直连。请在本机服务中点击「切换到当前版本并重启」。')
+    elif mismatch and version == DESKTOP_VERSION:
+        window.backend_warning.setText('版本号相同，但后台和工作台来自不同构建。请在本机服务中点击「切换到当前版本并重启」。')
     elif mismatch:
         window.backend_warning.setText(f'后台版本 v{version} 与工作台 v{DESKTOP_VERSION} 不匹配。请点击右上角「切换到当前版本并重启」。')
 

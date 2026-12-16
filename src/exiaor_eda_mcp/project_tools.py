@@ -4,7 +4,7 @@ from threading import Event
 from typing import Annotated, Any, Literal
 from mcp.types import ToolAnnotations
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from . import jlc_cli, responses
 from .project_check import analyze_project
@@ -22,7 +22,7 @@ def _bounded(directory, function, *args, **kwargs):
     store = Store(directory)
     try:
         packed = responses.pack(store, result)
-        for key in ('data_source', 'coverage', 'message', 'transport', 'alive', 'active_document_id', 'review'):
+        for key in ('data_source', 'coverage', 'message', 'transport', 'alive', 'visible', 'excluded', 'active_document_id', 'review'):
             if key in result:
                 packed[key] = result[key]
         return packed
@@ -34,9 +34,10 @@ def register(registrar, settings, request):
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
-    async def jlceda_cli_sessions() -> dict[str, Any]:
-        """Diagnose JLCEDA Pro installation, bridge and live windows. Check state and message. Use only alive CLI session IDs."""
-        return await asyncio.to_thread(_bounded, settings.directory, jlc_cli.session_report)
+    async def jlceda_cli_sessions(include_inactive: StrictBool = False) -> dict[str, Any]:
+        """Diagnose JLCEDA Pro installation, bridge and live windows. Check state and message. By default only live visible windows are shown. Include inactive and hidden windows only for diagnosis."""
+        return await asyncio.to_thread(_bounded, settings.directory, jlc_cli.session_report,
+                                       include_inactive=include_inactive)
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
     async def jlceda_cli_inspect(session_id: str, project_id: str | None = None,
