@@ -1,5 +1,6 @@
 """Authenticate V4 attribute defaults seen on first reload of native parts."""
 import asyncio
+import re
 from collections import defaultdict
 
 from . import embedded_devices
@@ -23,6 +24,13 @@ def _disk_match(old, stored):
         return False
     if data.get('y') is not None:
         data['y'] = -data['y']
+    # A newly generated Unique ID has no label. Depending on when V4
+    # serializes it, the original -5 placeholder is stored as explicit null.
+    if (old.get('key') == 'Unique ID' and old.get('zIndex') == -5
+            and 'zIndex' in data and data['zIndex'] is None
+            and isinstance(old.get('value'), str) and re.fullmatch(r'otool_[a-f0-9]{32}', old['value'])
+            and all(old.get(f) is None for f in ('x', 'y', 'keyVisible', 'valueVisible'))):
+        data['zIndex'] = -5
     return fingerprint(data) == fingerprint(old)
 
 

@@ -60,3 +60,15 @@ def test_refuse_unproven_changes(stored, case):
     if case == 'non_numeric': observed['a']['zIndex'] = True
     with pytest.raises(ValueError):
         serialized_defaults(source(original), source(observed), disk, owners)
+
+
+@pytest.mark.parametrize('field', [None, 'value', 'x', 'keyVisible', 'key', 'zIndex'])
+def test_only_unpositioned_generated_identity_may_serialize_its_placeholder_as_null(field):
+    from exiaor_eda_mcp.schematic_reopen_defaults import _disk_match
+    old = dict(key='Unique ID', value='otool_'+'d'*32, zIndex=-5, x=None, y=None, keyVisible=None)
+    if field:
+        old[field] = dict(value='foreign', x=0, keyVisible=True, key='Name', zIndex=5)[field]
+    stored = dict(old, zIndex=None, yAxisDirection='up')
+    assert _disk_match(old, stored) is (field is None)
+    stored.pop('zIndex')
+    assert not _disk_match(old, stored)

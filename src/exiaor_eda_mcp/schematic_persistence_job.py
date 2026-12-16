@@ -122,8 +122,12 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
     checkpoint('preflight')
     from .schematic_persistence_review import window_key
     service.jobs.update(job, save_window_digest=window_key(service, p))
-    if (annotate or transform or graphics or wires) and 'text_patch_job_id' in p:
-        raise ValueError('Cannot combine an annotation edit and a TEXT patch receipt')
+    receipts = {'text_patch_job_id', 'placement_job_id'} & p.keys()
+    if receipts and (annotate or transform or graphics or wires or len(receipts) != 1):
+        raise ValueError('Cannot combine a persistence receipt with another edit')
+    if scope and 'placement_job_id' in p:
+        raise ValueError('Placement verification requires the only editable page')
+    placement = None
     edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None
     group, opened = await exact_scope()
     state = await w.api(p, 'sch_SourceDocument.getPersistState', [{'projectId': project}])
@@ -164,8 +168,16 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
         embedded = await embedded_devices.capture(w, p, edited['source'], native, renames=renames, track_all=True)
         if any(embedded[k] != v for k, v in prior.items() if k not in ('binding_digest', 'component_digest')):
             raise ValueError('Annotation update changed pins, wires or active project')
+    elif 'placement_job_id' in p:
+        from . import schematic_placement_receipt
+        placement = schematic_placement_receipt.validate(service, p, edited, native)
+        progress.update(placement)
+        checkpoint('checking_placement')
+        embedded = await embedded_devices.capture(w, p, edited['source'], native,
+                                                  track_all=True, placed=placement['placement_ids'])
     else:
-        embedded = await embedded_devices.capture(w, p, edited['source'], native)
+        full = bool(schematic_reopen_defaults.attribute_owners(native)) and not edit
+        embedded = await embedded_devices.capture(w, p, edited['source'], native, track_all=full)
     if edit and edit.get('embedded_devices') != embedded:
         raise ValueError('Embedded device, pin or wire evidence changed since the TEXT edit')
     backup = await w.backup(p)
@@ -239,6 +251,8 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
             result.update(edit_backup_id=progress['edit_backup_id'], original_fingerprint=p['expected_fingerprint'],
                           updated_ids=[step['id'] for step in steps], annotations_verified=len(steps),
                           pins_and_wires_unchanged=True)
+        if placement:
+            result.update(placement)
         if edit:
             result.update(text_patch_job_id=p['text_patch_job_id'], edit_backup_id=edit['backup_id'],
                           edit_receipt_verified=True)

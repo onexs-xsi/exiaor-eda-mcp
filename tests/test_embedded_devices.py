@@ -248,3 +248,36 @@ def test_mixed_library_parts_cannot_bypass_instance_checks(sheet, fault):
         return
     with pytest.raises(ValueError):
         evidence()
+
+
+def test_pending_library_part_requires_an_exact_receipt_and_saves_to_disk(sheet):
+    placed = sheet.parts[0]
+    key = placed['PrimitiveId']
+    for f in ('Component', 'Symbol'):
+        placed[f]['libraryUuid'] = 'official'
+    stored = sheet.docs['SCH_PAGE'][sheet.page['id']]
+    expected = verify(sheet)
+    part = stored['COMPONENT'].pop(key)
+    attrs = {k: v for k, v in stored['ATTR'].items() if v.get('parentId') == key}
+    for aid in attrs:
+        stored['ATTR'].pop(aid)
+
+    def check(**kwargs):
+        return devices.verify_bindings(sheet.docs, sheet.page['id'], _text(sheet.rows), sheet.parts,
+                                       sheet.pins, sheet.wires, track_all=True, **kwargs)
+
+    with pytest.raises(ValueError):
+        check()
+    with pytest.raises(ValueError):
+        check(placed=[sheet.parts[1]['PrimitiveId']])
+    with pytest.raises(ValueError):
+        check(placed=['absent'])
+    assert check(placed=[key]) == expected
+    stored['ATTR'].update(attrs)
+    with pytest.raises(ValueError, match='pending'):
+        check(placed=[key])
+    stored['COMPONENT'][key] = part
+    assert check() == expected
+    placed['UniqueId'] = 'unexpected'
+    with pytest.raises(ValueError):
+        check(placed=[key])

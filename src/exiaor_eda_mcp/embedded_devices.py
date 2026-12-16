@@ -106,7 +106,7 @@ def marker_pins(records, native, pin_rows):
     return set(markers)
 
 
-def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=None, track_all=False):
+def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=None, track_all=False, placed=()):
     """Use IDs as keys. A name match or a missing library ID alone proves nothing."""
     records = source_records(source)
     heads = [r['properties'] for r in records if r['key'][0] == 'DOCHEAD']
@@ -119,6 +119,8 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
     _require((ids or track_all) and live.keys() == native.keys(), 'component coverage')
     disk = docs['SCH_PAGE'][doc]
     tracked = {k for k, c in native.items() if c.get('ComponentType') == 'part'}
+    pending = set(placed)
+    _require(pending <= tracked - ids and (not pending or track_all), 'unverified new library part')
     saved = _attributes(disk['ATTR'].values(), tracked)
     attrs = _attributes((r['properties'] for r in records if r['key'][0] == 'ATTR'), tracked)
     templates = eprj3._pin_templates(docs['SYMBOL'])
@@ -147,9 +149,15 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
             old, new = renames[pid]
             _require(ref == new, 'unexpected live designator')
             original = {**identity, 'Designator': old}
-        _require(saved[pid] == original and attrs[pid] == identity, 'disk, source and native attributes disagree')
-        _require(disk['COMPONENT'].get(pid, {}).get('partId') == live[pid].get('partId') == part,
-                 'component subpart mismatch')
+        _require(attrs[pid] == identity, 'disk, source and native attributes disagree')
+        _require(live[pid].get('partId') == part, 'component subpart mismatch')
+        if pid in pending and pid not in disk['COMPONENT']:
+            # Only a backend-verified placement can bridge the interval before its
+            # first save. recheck never receives this exception after saving.
+            _require(not saved[pid] and not renames, 'unexpected pending instance attributes')
+        else:
+            _require(saved[pid] == original, 'disk, source and native attributes disagree')
+            _require(disk['COMPONENT'].get(pid, {}).get('partId') == part, 'component subpart mismatch')
         if pid not in ids:
             if (live[pid].get('attrs') or {}).get('DeviceName') is not None:
                 _require(_device_cache(live[pid], device), 'conflicting library device cache')
@@ -198,15 +206,15 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
                                         for k, v in pin_rows.items()}))
 
 
-async def capture(w, p, source, components, *, renames=None, track_all=False):
+async def capture(w, p, source, components, *, renames=None, track_all=False, placed=()):
     """Cross-check saved DEVICE/SYMBOL and actual native pin and wire objects."""
     if not track_all and not candidates(components):
         return None
-    proof, _, _ = await measure(w, p, source, components, renames=renames, track_all=track_all)
+    proof, _, _ = await measure(w, p, source, components, renames=renames, track_all=track_all, placed=placed)
     return proof
 
 
-async def measure(w, p, source, components, *, renames=None, track_all=True):
+async def measure(w, p, source, components, *, renames=None, track_all=True, placed=()):
     """Return the very same native pin and wire samples used for verification."""
     service = w.service
     index = await service.cli_host.active_index(p)
@@ -221,7 +229,7 @@ async def measure(w, p, source, components, *, renames=None, track_all=True):
     wires = await w.api(p, 'sch_PrimitiveWire.getAll')
     pin_rows = dict(zip(parts, pins, strict=True))
     proof = verify_bindings(docs, doc, source, components, pin_rows, wires,
-                            renames=renames, track_all=track_all)
+                            renames=renames, track_all=track_all, placed=placed)
     _require(index == await service.cli_host.active_index(p), 'local project changed')
     if track_all:
         proof['all_parts_verified'] = True

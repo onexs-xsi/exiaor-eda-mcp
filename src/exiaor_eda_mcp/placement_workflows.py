@@ -78,7 +78,9 @@ class PlacementWorkflows:
             raise ValueError('Requested designator is invalid, duplicated or already used in the project')
         backup = await self.backup(p)
         if p.get('_job_id'):
-            self.service.jobs.update(p['_job_id'], backup=backup)
+            from .schematic_persistence_review import window_key
+            self.service.jobs.update(p['_job_id'], backup=backup,
+                                     placement_window_digest=window_key(self.service, p))
         created = []
         try:
             for item, x, y, rotation in prepared:
