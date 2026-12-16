@@ -84,12 +84,17 @@ async def write(w, p, before, group, checkpoint, exact_scope, progress, source, 
         source = normalize(source, after['source'])
     effective, defaults = source_handoff._wire_defaults(source, after['source'])
     references = [dict(primitive_id=c['PrimitiveId'], reference=c['Component']) for c in components
-                  if c.get('ComponentType') in embedded_devices.MARKERS]
+                  if c.get('ComponentType') in embedded_devices.MARKERS | {'sheet'}]
     if references:
         native = await w.api(p, 'sch_PrimitiveComponent.getAll')
         effective, caches = source_handoff.effective_device_source(effective, after['source'], references, native)
         if caches:
-            progress['verified_marker_caches'] = [item['primitive_id'] for item in caches]
+            frames = {c['PrimitiveId'] for c in components if c.get('ComponentType') == 'sheet'}
+            owners = {item['primitive_id'] for item in caches}
+            if owners - frames:
+                progress['verified_marker_caches'] = sorted(owners - frames)
+            if owners & frames:
+                progress['verified_frame_caches'] = sorted(owners & frames)
             checkpoint('checked_marker_caches')
     if (source_handoff.display_repairs(effective, after['source'])
             or content_fingerprint(parse_source(effective, after['document'], 'sch')) != after['fingerprint']):

@@ -273,10 +273,11 @@ def build(snapshot, components, pins, wires, proof, changes, routing):
     if len(ids) != len(set(ids)):
         raise ValueError('Source identity is reused across record types')
     parts = {c['PrimitiveId']: c for c in components}
-    if (len(parts) > 500 or sum(map(len, pins.values())) > 5000
-            or any(c['ComponentType'] not in ('part', 'netport', 'netflag') or c['PrimitiveId'] not in pins
-                   for c in components)):
-        raise ValueError('Require measured parts, ports and flags on this page')
+    frames = {key for key, c in parts.items() if c['ComponentType'] == 'sheet'}
+    if (len(parts) > 500 or sum(map(len, pins.values())) > 5000 or set(parts) != set(pins)
+            or frames != set(proof.get('frame_ids', [])) or any(pins[pid] != [] for pid in frames)
+            or any(c['ComponentType'] not in ('part', 'netport', 'netflag', 'sheet') for c in components)):
+        raise ValueError('Require measured parts, ports, flags and verified zero-pin frames on this page')
     original = evidence(snapshot, parts, pins, wires)
     moves, terminals, future_parts, future_pins = _targets(snapshot, parts, pins, changes)
     geometry = route_pin_moves(snapshot, pins, moves, terminals, routing=routing, require_wires=False,

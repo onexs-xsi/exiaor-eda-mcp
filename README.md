@@ -186,7 +186,7 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 修改或删除时提供原 `kind` 及 `primitive_id`，分别使用 `update` 或 `delete`。检查预览中的 `before` 和 `after`。在有效租约下确认独占编辑，使用同一调用方和 `plan_id` 调用 `schematic_graphics_apply`。核对 `graphics_verified`、`pins_and_wires_unchanged`、`persistence_verified` 和图面。任务保留编辑前与保存前的两份备份。
 
-**导线编辑**　用 `schematic_wire_inventory` 读取当前原理图的端点、原生引脚编号、网络和指纹。向 `schematic_wire_plan` 提交同一指纹及 `changes`，坐标为 10 mil，路径必须正交。每次最多 32 条。
+**导线编辑**　用 `schematic_wire_inventory` 读取当前原理图的端点、原生引脚编号、网络和指纹。零引脚图框会单独列在 `frame_ids` 中。同组导线如有空白附加标签，只有非空标签与原生网络一致才会接受。非本地目录工程返回 `disk_identity_verified=false`，结果仅反映当前编辑器状态。需要保存重开验证的编辑要求可独立读取的本地目录工程。向 `schematic_wire_plan` 提交同一指纹及 `changes`，坐标为 10 mil，路径必须正交。每次最多 32 条。
 
 | action | 参数和检查 |
 | --- | --- |

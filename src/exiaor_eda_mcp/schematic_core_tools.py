@@ -39,7 +39,7 @@ def register(registrar, settings, request):
     @registrar.tool(domain='schematic', annotations=read, structured_output=True)
     async def schematic_wire_inventory(session: str, project_id: str, document_id: str,
                                         as_job: StrictBool = False) -> dict[str, Any]:
-        """Measure ordinary parts, network markers, pins, named wires and crossings on the current local schematic. Returns 10mil API coordinates, primitive IDs, terminal IDs and a source fingerprint. Requires complete orthogonal wire geometry. Use the same page and fingerprint for schematic_wire_plan."""
+        """Measure ordinary parts, network markers, pins, named wires and crossings on the current schematic. Check disk_identity_verified. Non-folder projects have read-only live evidence here, without on-disk proof or edit eligibility. Returns 10mil API coordinates, primitive IDs, terminal IDs and a source fingerprint. Requires complete orthogonal wire geometry. Use the same page and fingerprint for schematic_wire_plan."""
         return await request(settings, 'schematic.wire_inventory', dict(session=session, project_id=project_id,
                             document_id=document_id, as_job=as_job))
 

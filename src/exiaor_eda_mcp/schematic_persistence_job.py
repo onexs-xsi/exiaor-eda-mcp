@@ -263,8 +263,9 @@ async def verify(service, p, *, mutation=None):
                       expected_fingerprint=saved_fingerprint, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
-        if progress.get('verified_marker_caches'):
-            result['verified_marker_caches'] = progress['verified_marker_caches']
+        for key in ('verified_marker_caches', 'verified_frame_caches'):
+            if progress.get(key):
+                result[key] = progress[key]
         result.update(edit_details)
         if scope:
             result.update(scope_id=p['scope_id'], siblings=siblings, siblings_verified=True)

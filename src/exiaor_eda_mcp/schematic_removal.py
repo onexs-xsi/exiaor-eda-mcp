@@ -63,6 +63,8 @@ def build(page, parts, pins, wires, proof, requested):
         if key not in remove:
             continue
         ref, kind = part.get('Designator'), part['ComponentType']
+        if kind == 'sheet':
+            raise ValueError('A sheet frame is never a removal target')
         if part.get('Locked') or part.get('IsLocked') or not pins[key]:
             raise ValueError('A locked instance or one without verified pins cannot be removed')
         if kind == 'part' and (not ref or refs[ref] != 1):

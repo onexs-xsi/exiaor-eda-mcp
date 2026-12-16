@@ -1,7 +1,7 @@
 """Scoped wire inventory, intent preview, exact write and post-edit electrical evidence."""
 import asyncio
 
-from . import embedded_devices, schematic_source_job as common, schematic_wires as wires
+from . import embedded_devices, schematic_live_inventory, schematic_source_job as common, schematic_wires as wires
 from .schematic_pose import _wire_model
 from .store import fingerprint
 
@@ -16,7 +16,7 @@ async def inventory(service, p):
         raise ValueError('Select the active schematic first')
     page = await w.capture(p)
     components = await w.api(p, 'sch_PrimitiveComponent.getAll')
-    proof, pins, native = await embedded_devices.measure(w, p, page['source'], components)
+    proof, pins, native = await schematic_live_inventory.measure(w, p, page['source'], components)
     terms = wires.terminals(components, pins)
     geometry = await asyncio.to_thread(wires.contacts, page, terms)
     _wire_model(page, native)
@@ -25,6 +25,10 @@ async def inventory(service, p):
     nets = {row['PrimitiveId']: row['Net'] for row in native}
     return dict(fingerprint=page['fingerprint'], wire_count=proof['wire_count'], pin_count=proof['pin_count'],
                 units='10mil', terminals=terms, crossings=geometry['crossings'],
+                disk_identity_verified=proof['disk_identity_verified'], frame_ids=proof.get('frame_ids', []),
+                empty_secondary_labels=proof.get('empty_secondary_labels', 0),
+                scope='Active editor and project file' if proof['disk_identity_verified'] else
+                      'Live page and native pins only. This project is not a local folder. No disk or save proof.',
                 wires=[dict(primitive_id=key, net=nets[key], lines=geometry['lines'][key], terminal_ids=ids)
                        for key, ids in sorted(geometry['pins'].items())])
 

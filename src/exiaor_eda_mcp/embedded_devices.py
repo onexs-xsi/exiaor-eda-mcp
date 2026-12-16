@@ -210,16 +210,21 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
             _require(actual and pin['number'] and (actual.get('PinNumber'), actual.get('PinName'))
                      == (pin['number'], pin['name']), 'independent pin identity')
         bindings[pid] = dict(identity=identity, part=part, pins=sorted(pins))
+    from .schematic_live_inventory import frames, wire_names
+    frame_ids = frames(records, native, pin_rows, doc)
+    for key in frame_ids:
+        fields = _attributes(disk['ATTR'].values(), [key])[key]
+        _require(disk['COMPONENT'].get(key, {}).get('partId') == native[key]['SubPartName']
+                 and fields.get('Symbol') == native[key]['Symbol']['uuid']
+                 and fields.get('Device') == native[key]['Component']['uuid'], 'sheet frame differs from disk')
     marker_ids = marker_pins(records, native, pin_rows)
-    _require(set(pin_rows) == tracked | marker_ids,
+    _require(set(pin_rows) == tracked | marker_ids | set(frame_ids),
              'incomplete native pin reads')
     native_wires = _unique(wires, 'PrimitiveId', 'wire identities')
-    _require(native_wires.keys() == {r['key'][1] for r in records if r['key'][0] == 'WIRE'}, 'wire coverage')
-    for r in records:
-        attr = r['properties']
-        if r['key'][0] == 'ATTR' and attr.get('key') == 'NET' and attr.get('parentId') in native_wires:
-            _require(native_wires[attr['parentId']].get('Net') == attr.get('value'), 'wire network name')
+    empty = wire_names(records, native_wires)
     return dict(embedded_ids=sorted(ids), binding_digest=fingerprint(bindings),
+                **({'frame_ids': frame_ids} if frame_ids else {}),
+                **({'empty_secondary_labels': empty} if empty else {}),
                 component_digest=component_digest(components), wire_count=len(wires),
                 wire_digest=fingerprint(_plain(native_wires)),
                 pin_count=sum(len(row) for row in pin_rows.values()),
@@ -245,7 +250,7 @@ async def measure(w, p, source, components, *, renames=None, track_all=True, pla
              and group.get('uuid') and isinstance(group.get('page'), list)
              and sum(row.get('uuid') == doc for row in group['page']) == 1, 'active schematic ownership')
     docs = await asyncio.to_thread(_saved, index, group['uuid'], doc, p.get('_page_cache'))
-    parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') in MARKERS | {'part'}]
+    parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') in MARKERS | {'part', 'sheet'}]
     pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in parts])
     wires = await w.api(p, 'sch_PrimitiveWire.getAll')
     pin_rows = dict(zip(parts, pins, strict=True))

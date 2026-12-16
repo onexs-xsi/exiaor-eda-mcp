@@ -20,10 +20,12 @@ from .text_patch import source_records
 def terminals(components, pins):
     by_id = {c['PrimitiveId']: c for c in components}
     if (len(by_id) != len(components) or by_id.keys() != pins.keys()
-            or any(c.get('ComponentType') not in ('part', 'netport', 'netflag') for c in components)):
+            or any(c.get('ComponentType') not in ('part', 'netport', 'netflag', 'sheet') for c in components)):
         raise ValueError('Require complete native part and marker pins')
     items = {}
     for pid, rows in pins.items():
+        if by_id[pid]['ComponentType'] == 'sheet' and rows != []:
+            raise ValueError('A sheet frame cannot expose electrical pins')
         for pin in rows:
             key = pin['PrimitiveId']
             if key in items:

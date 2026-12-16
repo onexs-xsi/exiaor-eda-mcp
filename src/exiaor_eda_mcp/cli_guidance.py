@@ -26,7 +26,9 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
    saved local definitions. An ambiguous write must be investigated before another attempt.
 6. For edits that save and reopen automatically, preview with the current fingerprint first.
    Use schematic_wire_inventory and schematic_wire_plan for named wires, pin connections
-   and complete page net renames, schematic_component_transform_plan for connected poses,
+   and complete page net renames. Non-folder projects can be inspected with the wire
+   inventory. disk_identity_verified=false identifies live-only measurements.
+   Use schematic_component_transform_plan for connected poses,
    schematic_component_remove_plan for isolated instances and schematic_graphics_plan
    for independent artwork. Review every affected ID before the corresponding apply call.
    Use the same client, exact lease and exclusive editor control. Do not run a second save.
