@@ -161,3 +161,24 @@ async def test_visual_review_default_budget_is_400_and_summary_preserves_budget(
     limited = await wf.visual_scene({'document_id': 'd', 'max_objects': 100})
     assert limited['budget'] == {'limit': 100, 'total_candidates': 250, 'measured_candidates': 100, 'truncated': True}
     assert any('Object budget exceeded: measuring 100/250' in w for w in limited['warnings'])
+
+
+@pytest.mark.parametrize('vertical', [False, True])
+def test_net_name_tangent_to_its_own_wire_is_not_moved(vertical):
+    from exiaor_eda_mcp.visual import conflicts, text_plan
+    name = dict(id='name', kind='text', attribute_key='NET', net_label=True, parent_id='wire',
+                movable=True, x=5, y=5, attachment_axis='y' if vertical else 'x',
+                bbox=dict(minX=5, maxX=25, minY=5, maxY=15))
+    points = [[5,0], [5,30]] if vertical else [[0,5], [30,5]]
+    wire = dict(id='wire:seg', kind='wire', width=1, points=points)
+    for objects in ([name,wire], [wire,name]):
+        assert not conflicts(objects)
+        plan = text_plan(dict(objects=objects))
+        assert not plan['changes'] and not plan['remaining_conflicts']
+    assert conflicts([name, dict(wire, id='foreign:seg')])
+    assert conflicts([name, dict(wire, width=3)])
+    assert conflicts([dict(name, x=4, y=4), wire])
+    assert conflicts([dict(name, attribute_key='Designator'), wire])
+    assert conflicts([dict(name, bbox=dict(minX=1, maxX=25, minY=1, maxY=15)), wire])
+    assert conflicts([dict(name, parent_id='wire2'), wire])
+    assert conflicts([name, dict(wire, points=[[5, 6], [5, 30]] if vertical else [[6,5], [30,5]])])

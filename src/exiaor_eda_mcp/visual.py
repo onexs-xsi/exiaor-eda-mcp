@@ -37,6 +37,33 @@ def rectangle_graphic(properties, bbox):
             'width':properties.get('strokeWidth') or 1}
 
 
+def _label_on_edge(label, wire):
+    """V4 places the NET text box exactly against its own wire's centerline."""
+    if (label.get('kind') != 'text' or not label.get('net_label') or label.get('attribute_key') != 'NET'
+            or wire.get('kind') != 'wire' or not label.get('parent_id')
+            or wire['id'].partition(':')[0] != label['parent_id'] or ':' not in wire['id']
+            or not 0 < wire.get('width', 1) <= 1 or len(wire.get('points', [])) != 2
+            or not valid_box(label.get('bbox'))):
+        return False
+    box = label['bbox']
+    x, y = label.get('x'), label.get('y')
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (x, y)):
+        return False
+    (a, b), (c, d) = wire['points']
+    eps = 1e-6
+    # Check the native anchor, actual segment extent and measured box edge.
+    # A centerline crossing the interior, or a different owner's wire, counts.
+    if b == d and a != c and label.get('attachment_axis') == 'x':
+        return (abs(y-b) <= eps and min(a,c)-eps <= x <= max(a,c)+eps
+                and box['minX']-eps <= x <= box['maxX']+eps
+                and min(abs(b-box[k]) for k in ('minY', 'maxY')) <= eps)
+    if a == c and b != d and label.get('attachment_axis') == 'y':
+        return (abs(x-a) <= eps and min(b,d)-eps <= y <= max(b,d)+eps
+                and box['minY']-eps <= y <= box['maxY']+eps
+                and min(abs(a-box[k]) for k in ('minX', 'maxX')) <= eps)
+    return False
+
+
 def conflicts(objects, clearance=2):
     """Measured visual defects; never infer electrical connectivity."""
     geometries = [shape(o) for o in objects]
@@ -47,6 +74,8 @@ def conflicts(objects, clearance=2):
     for i, a in enumerate(objects):
         for j in range(i + 1, len(objects)):
             b = objects[j]
+            if (a.get('net_label') and _label_on_edge(a, b)) or (b.get('net_label') and _label_on_edge(b, a)):
+                continue
             port, wire = (a, b) if a.get('component_type') == 'netport' else (b, a)
             if port.get('component_type') == 'netport' and wire['kind'] == 'wire':
                 # Exclude the stroke envelope: a legitimate wire ends at the pin
@@ -179,10 +208,17 @@ def text_plan(scene, selected=None, clearance=2, grid=5, max_shift=100):
             continue
         if selected is not None and obj['id'] not in selected and obj.get('parent_id') not in selected:
             continue
-        obstacles = STRtree([g for j,g in enumerate(net_buffered if obj.get('net_label') else buffered) if j!=index])
+        others = [j for j in range(len(objects)) if j != index]
+        areas = net_buffered if obj.get('net_label') else buffered
+        obstacles = STRtree([areas[j] for j in others])
+
+        def clear(item):
+            return all(_label_on_edge(item, objects[others[i]])
+                       for i in obstacles.query(shape(item), predicate='intersects'))
+
         parent = next((o for o in objects if o['id'] == obj.get('parent_id')), None)
         attached = lambda item: not item.get('port_name') or parent is not None and shape(item).distance(shape(parent)) <= item['attachment_limit']
-        if not len(obstacles.query(shape(obj),predicate='intersects')) and attached(obj):
+        if clear(obj) and attached(obj):
             continue
         for dx, dy in offsets:
             candidate = shift(obj, dx, dy)
@@ -192,7 +228,7 @@ def text_plan(scene, selected=None, clearance=2, grid=5, max_shift=100):
                 # with its measured branch, even with a large max_shift.
                 b = obj['bbox']; limit = max(10, min(b['maxX']-b['minX'], b['maxY']-b['minY']) * 2)
                 if shape(candidate).distance(segment) > limit: continue
-            if attached(candidate) and not len(obstacles.query(shape(candidate),predicate='intersects')):
+            if attached(candidate) and clear(candidate):
                 objects[index] = candidate
                 buffered[index]=shape(candidate).buffer(max(0,clearance-1e-6))
                 net_buffered[index]=buffered[index]
