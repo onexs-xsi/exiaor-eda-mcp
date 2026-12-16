@@ -77,7 +77,9 @@ export async function schematicNative(ctx: RuntimeContext, p: Data): Promise<Dat
       [{ projectId, docIds: docs, timeoutMs: 12000 }]) as { ok?: boolean; value?: Data; error?: Data } | undefined;
     await verifyTarget();
     result.persistence = reply?.ok === true && typeof reply.value?.waitedMs === 'number'
-      ? { state: reply.value.notApplicable === true ? 'cloud' : 'persisted', waited_ms: reply.value.waitedMs }
+      && Number.isFinite(reply.value.waitedMs) && reply.value.waitedMs >= 0
+      && (reply.value.notApplicable === undefined || typeof reply.value.notApplicable === 'boolean')
+      ? { state: reply.value.notApplicable === true ? 'not_applicable' : 'persisted', waited_ms: reply.value.waitedMs }
       : { state: 'unconfirmed', error_code: reply?.error?.code ?? null };
     return result;
   }
@@ -94,7 +96,7 @@ export async function schematicNative(ctx: RuntimeContext, p: Data): Promise<Dat
   const persistence = await ctx.invoke('sch_SourceDocument.getPersistState', [{ projectId }]) as { ok?: boolean; value?: Data } | undefined;
   await verifyTarget();
   const state = persistence?.value;
-  result.persistence = persistence?.ok === true && state?.isFolder === false ? { state: 'cloud' }
+  result.persistence = persistence?.ok === true && state?.isFolder === false ? { state: 'non_folder' }
     : persistence?.ok === true && state?.isFolder === true && Array.isArray(state.pendingDocs)
       && typeof state.pendingManifest === 'boolean'
       ? {

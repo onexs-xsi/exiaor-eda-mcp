@@ -89,7 +89,7 @@ async def prepare_schematic_save(w,p):
 async def wait_saved_scope(w, p, doc_ids):
     native = await w.schematic_native(p, 'persist', doc_ids=doc_ids)
     persistence = native['persistence']
-    if persistence['state'] not in {'persisted', 'cloud'}:
+    if persistence['state'] not in {'persisted', 'not_applicable'}:
         raise ValueError('已请求保存，宿主未确认磁盘落盘；没有重复保存或关闭图页。')
     return persistence
 

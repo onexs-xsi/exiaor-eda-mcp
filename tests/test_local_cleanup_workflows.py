@@ -39,7 +39,7 @@ class CleanupHost(Host):
         if method=='schematic.native':
             assert payload=={'project_id':'project','document_id':'doc','mode':'review'}
             return {'document':{'id':'doc','project_id':'project','type':1},'canvas':{'state':'ready'},
-                    'persistence':{'state':'cloud'},'overlaps':{'state':'clear','checked':len(self.parts),'count':0,'unchecked':0}}
+                    'persistence':{'state':'non_folder'},'overlaps':{'state':'clear','checked':len(self.parts),'count':0,'unchecked':0}}
         if method=='documents.list':return await super().call(session,method,payload)
         if method=='api.read_batch':
             return await super().call(session,method,payload)

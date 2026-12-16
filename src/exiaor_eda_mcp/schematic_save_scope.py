@@ -44,6 +44,8 @@ async def preview(service, p):
         raise ValueError('Active window or document changed during preview')
     result = dict(schematic_id=group, project_storage=project_storage,
                   local_save_candidate=project_storage == 'folder' and not conflicts,
+                  verification='folder' if project_storage == 'folder' else 'project_export',
+                  requires_project_export=project_storage == 'non_folder',
                   opened=[dict(document_id=d, tab_id=t) for d, t in opened],
                   sibling_ids=[d for d, _ in opened if d != p['document_id']], conflicts=conflicts,
                   state='blocked' if conflicts else 'review_required' if len(opened) > 1 else 'single_page')

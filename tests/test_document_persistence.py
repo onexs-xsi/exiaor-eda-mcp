@@ -19,7 +19,7 @@ class Host:
         self.tree=dict(id='main',tabs=[tab('a'),tab('b')]);self.active='a'
         self.sources={'a':'fp-a','b':'fp-b'};self.calls=[];self.save_ok=True;self.change_during_save=False;self.close_ok=True
         self.reject_deep_tree=False;self.compact_override=None;self.raw_override=None;self.inventory_reads=0
-        self.persistence_state='cloud'
+        self.persistence_state='not_applicable'
         self.workflows=SimpleNamespace(api=self.api,check_target=self.check,backup=self.backup,capture=self.capture,
                                        schematic_native=self.schematic_native,
                                        service=self,store=SimpleNamespace(save=lambda *_:'audit'))
@@ -77,7 +77,7 @@ async def test_omitted_v4_dirty_flags_require_bounded_save_and_fingerprint_proof
     host=Host();result=await close_schematic(host,P)
     assert result['closed'] and result['saved'] and result['save_scope_document_ids']==['a','b']
     assert result['backup_ids']=={'a':'backup-a','b':'backup-b'}
-    assert result['native_persistence']=={'state':'cloud'}
+    assert result['native_persistence']=={'state':'not_applicable'}
     assert host.calls.index('sch_Document.save')<host.calls.index(('persist',('a','b')))<host.calls.index('dmt_EditorControl.closeDocument')
     assert host.calls.count('sch_Document.save')==host.calls.count('dmt_EditorControl.closeDocument')==1
 

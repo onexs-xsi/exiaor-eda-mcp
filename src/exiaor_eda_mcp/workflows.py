@@ -83,8 +83,8 @@ class Workflows(
         canvas_states = ('ready', 'timeout', 'unavailable')
         sections = {
             'canvas': {'canvas': canvas_states},
-            'persist': {'persistence': ('persisted', 'cloud', 'unconfirmed')},
-            'review': {'canvas': canvas_states, 'persistence': ('cloud', 'idle', 'pending', 'unconfirmed'),
+            'persist': {'persistence': ('persisted', 'not_applicable', 'unconfirmed')},
+            'review': {'canvas': canvas_states, 'persistence': ('non_folder', 'idle', 'pending', 'unconfirmed'),
                        'overlaps': ('not_checked', 'incomplete', 'findings', 'clear')},
         }
         if not isinstance(mode, str) or mode not in sections:

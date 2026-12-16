@@ -101,9 +101,9 @@ async def preview(service, p):
     _, changes, wanted, target = await asyncio.to_thread(build, before, parts, pins, wires, proof, p.get('primitive_ids'))
     await common.check_preview(w, p, identity, group, opened, before)
     sibling_ids = [doc for doc, _ in opened if doc != p['document_id']]
-    plan = dict(sibling_ids=sibling_ids, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
+    plan = dict(verification=p['verification'], sibling_ids=sibling_ids, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
                 remove=changes, target_fingerprint=target, wanted=wanted)
-    return dict(state='planned', sibling_ids=sibling_ids, plan_id=w.store.save(WORKFLOW, plan), fingerprint=before['fingerprint'],
+    return dict(state='planned', verification=p['verification'], sibling_ids=sibling_ids, plan_id=w.store.save(WORKFLOW, plan), fingerprint=before['fingerprint'],
                 schematic_id=group, remove=changes, remaining_components=len(parts) - len(changes),
                 wire_count=len(wires), scope='Only the listed page instances. Review BOM and cross-sheet nets separately.')
 
@@ -140,13 +140,10 @@ async def apply(w, p, before, components, group, checkpoint, exact_scope, progre
 
 async def check_disk(w, p, group, parts, details):
     """Independently require tombstoned instances and their attributes to be gone."""
-    index = await w.service.cli_host.active_index(p)
-    doc = p['document_id']
-    docs = await asyncio.to_thread(embedded_devices._saved, index, group, doc, p.get('_page_cache'))
-    page = docs['SCH_PAGE'][doc]
+    from . import schematic_project_evidence as evidence
+    page = await evidence.page(w, p, group)
     gone = {item['primitive_id'] for item in details['removed']}
     if (set(page.get('COMPONENT', {})) != {part['PrimitiveId'] for part in parts}
-            or any(r.get('parentId') in gone for r in page.get('ATTR', {}).values())
-            or index != await w.service.cli_host.active_index(p)):
+            or any(r.get('parentId') in gone for r in page.get('ATTR', {}).values())):
         raise ValueError('Saved component inventory or removed attribute ownership differs from the edit')
-    details['removal_on_disk_verified'] = True
+    details['removal_in_export_verified' if evidence.from_export(p) else 'removal_on_disk_verified'] = True

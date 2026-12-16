@@ -1,5 +1,4 @@
 """Bind unsaved official library replacements to one completed native job."""
-import asyncio
 import re
 
 from . import embedded_devices
@@ -84,12 +83,9 @@ def validate(service, p, edited, native):
 
 
 async def check_disk(w, p, group, parts, pairs):
-    index = await w.service.cli_host.active_index(p)
-    doc = p['document_id']
-    docs = await asyncio.to_thread(embedded_devices._saved, index, group, doc, p.get('_page_cache'))
-    page = docs['SCH_PAGE'][doc]
+    from . import schematic_project_evidence as evidence
+    page = await evidence.page(w, p, group)
     gone = {row['original_id'] for row in pairs.values()} - pairs.keys()
     if (set(page.get('COMPONENT', {})) != {part['PrimitiveId'] for part in parts}
-            or any(a.get('parentId') in gone for a in page.get('ATTR', {}).values())
-            or index != await w.service.cli_host.active_index(p)):
+            or any(a.get('parentId') in gone for a in page.get('ATTR', {}).values())):
         raise ValueError('Replaced component set or obsolete references differ from the saved page')

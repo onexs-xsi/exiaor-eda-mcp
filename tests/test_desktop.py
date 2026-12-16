@@ -65,7 +65,7 @@ class FakeService:
         if operation == 'dashboard.state':
             return deepcopy(self.state)
         if operation == 'schematic.native_check':
-            return {'canvas': {'state': 'ready'}, 'persistence': {'state': 'cloud'},
+            return {'canvas': {'state': 'ready'}, 'persistence': {'state': 'non_folder'},
                     'overlaps': {'state': 'incomplete', 'checked': 48, 'count': 0, 'unchecked': 1}}
         return {'ok': True}
 

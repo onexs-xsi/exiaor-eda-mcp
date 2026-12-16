@@ -105,6 +105,10 @@ class Jobs:
         elif (state == 'verified' and result.get('persistence_verified') is True
               and result.get('reopened') is True and result.get('current_state_verified') is True):
             acceptance = 'verified_persistence'
+        elif (state == 'verified' and result.get('persistence_verified') is False
+              and result.get('editor_roundtrip_verified') is True and result.get('project_export_verified') is True
+              and result.get('reopened') is True and result.get('current_state_verified') is True):
+            acceptance = 'verified_editor_roundtrip'
         elif verified_change:
             acceptance = 'verified_change'
         else:

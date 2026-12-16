@@ -112,15 +112,20 @@ args = ["serve"]
 
 读取未保存的修改时，请指定编辑器中的活动页。执行选择集或编辑操作前，用 `eda_sessions` 和 `eda_documents` 明确窗口、工程和图纸。如果后台提示当前构建不支持直连，在「连接设置」切换后台后重载 MCP。
 
-**验证原理图编辑是否保存**　适用于本地目录工程。请让目标原理图保持活动。默认只允许窗口中有一张可编辑图页。可先用 `schematic_save_scope` 只读查看原生保存会涉及的图页与冲突，它不会切换标签。
+**验证本地文件夹工程是否保存**　请让目标原理图保持活动。默认只允许窗口中有一张可编辑图页。可先用 `schematic_save_scope` 只读查看原生保存会涉及的图页与冲突，它不会切换标签。
 
 1. 用 `eda_document_claim` 取得目标页租约，编辑前备份。核对编辑结果后，用 `schematic_snapshot(include_semantics=False)` 取得编辑后的 `fingerprint`。
 2. 确认任务结束前无人手动编辑，向 `schematic_save_reopen_verify` 传入同一 `session`、`project_id`、`document_id`、编辑后的 `expected_fingerprint` 和 `exclusive_editor_control=True`。工具会备份当前内容、保存、等待落盘、确认标签消失，再重开同一页。
-3. 用返回的 `job_id` 查询 `engineering_job_status`，保持租约有效。只有 `result.persistence_verified=True` 才表示重开后的页面指纹和器件读回通过。结束后用 `eda_document_release` 释放租约。
+3. 用返回的 `job_id` 查询 `engineering_job_status`，保持租约有效。确认 `acceptance=verified_persistence` 和 `result.persistence_verified=True`，表示宿主已确认落盘，且重开后的页面指纹和器件读回通过。结束后用 `eda_document_release` 释放租约。
 
 租约无法锁住人工操作。任务中断时，用原会话和调用方执行 `engineering_resume_plan(session=..., job_id=...)`，查看 `schematic_observation`、原任务进度和备份。它仅检查当前活动页，不会自动重放写入。当前内容匹配也不能证明已完成落盘和重开。该检查覆盖当前窗口内的图页重开，电气检查和图面复核需要单独进行。
 
-**同一原理图多页保存**　原生保存可能将其他打开页的未保存内容一起写入。预览有冲突时应停止。如果确实需要保存列出的所有页面，逐页取得租约与非语义快照，确认每页内容，再切回目标页。在上面的保存请求中增加 `allow_schematic_save_all=True`、预览返回的 `scope_id` 及 `sibling_fingerprints`。后者以每个非目标图页的 ID 为键，以该页已核对的指纹为值。任务会切换到已打开的标签，逐页备份，保存后只关闭重开目标页。检查 `siblings_verified` 与 `persistence_verified`，完成后释放全部租约。
+**单文件和其他非文件夹工程**　先核对 `schematic_save_scope`。若 `project_storage=non_folder`，可直接使用 `schematic_wire_inventory` 获取当前画布的只读测量。需要编辑时，请先确认有权下载该工程。显式传入 `verification="project_export"` 即允许使用当前工程的官方导出，在内存中解析器件、符号和图页记录。此方式也适用于本地 `.eprj2`。
+
+- 在器件变换、器件移除、导线或图形的计划请求中选择验证方式，应用时继承已审阅的计划。标注使用 `schematic_annotation_apply`。单独验证已有编辑时使用 `schematic_save_reopen_verify`。文字补丁和对应的保存验证要使用同一验证方式。
+- `verified_editor_roundtrip` 表示官方保存已应答、目标页已关闭并重开、原生读回通过，且保存后和重开后的工程导出具有相同的目标页记录。检查 `result.project_export` 中的对象数、图页摘要和网络名显示差异。此时 `persistence_verified=False`，无法据此确认磁盘提交或远端同步。文件夹工程仍使用默认的 `folder` 验证。权限不足、导出不全或图页不符时，检查任务和备份，勿重试未知结果的操作。
+
+**同一原理图多页保存**　原生保存可能将其他打开页的未保存内容一起写入。预览有冲突时应停止。如果确实需要保存列出的所有页面，逐页取得租约与非语义快照，确认每页内容，再切回目标页。在上面的保存请求中增加 `allow_schematic_save_all=True`、预览返回的 `scope_id` 及 `sibling_fingerprints`。后者以每个非目标图页的 ID 为键，以该页已核对的指纹为值。任务会切换到已打开的标签，逐页备份，保存后只关闭重开目标页。检查 `siblings_verified` 与对应的验证结果，完成后释放全部租约。
 
 同样的三个参数也适用于器件变换、器件移除、导线、图形和标注的 `_apply` 操作。计划中的 `sibling_ids` 应与保存范围一致。任务在首次编辑前备份其他页，在保存前、保存后及重开目标页后复核。只在同一原理图的所有打开页都允许保存时使用。新放置和替换器件的首次保存仍要求仅打开目标编辑页。
 

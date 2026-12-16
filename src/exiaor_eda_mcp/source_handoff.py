@@ -66,17 +66,18 @@ def _hydrate(source, components, embedded_ids):
 
 
 async def prepare(w,p,source):
-    from . import embedded_devices
+    from . import embedded_devices, schematic_project_evidence
+    export = schematic_project_evidence.from_export(p)
     # Early file formats lack a native cache. A real DEVICE UUID still requires
     # verification, including when an embedded cache field has disappeared.
-    if not any((r['key'][0] == 'COMPONENT' and isinstance(r['properties'].get('attrs'), dict)
+    if not export and not any((r['key'][0] == 'COMPONENT' and isinstance(r['properties'].get('attrs'), dict)
                 and 'DeviceName' in r['properties']['attrs']) or
                (r['key'][0] == 'ATTR' and r['properties'].get('key') == 'Device'
                 and re.fullmatch(r'(?:[a-f0-9]{16}|[a-f0-9]{32})', str(r['properties'].get('value'))))
                for r in _rows(source)):
         return source, [], None
     components = await w.api(p, 'sch_PrimitiveComponent.getAll')
-    proof = await embedded_devices.capture(w, p, source, components)
+    proof = await embedded_devices.capture(w, p, source, components, track_all=export)
     prepared, changes = _hydrate(source, components, (proof or {}).get('embedded_ids', ()))
     return prepared, changes, proof
 

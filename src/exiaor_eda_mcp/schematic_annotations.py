@@ -5,7 +5,7 @@ from copy import deepcopy
 import math
 import re
 
-from . import eprj3
+from . import eprj3, schematic_project_evidence as evidence
 from .document_source import content_fingerprint
 from .schematic_reopen import component_digest
 from .schematic_save_scope import approved_tabs
@@ -100,14 +100,49 @@ def _check_refs(index, group, doc, native, renames, cache=None):
         raise ValueError('Cannot establish complete local designator coverage')
     existing = [(page['id'], c['id'], c['ref'].casefold())
                 for page in report['pages'] for c in page['components']]
+    _check_conflicts(existing, doc, native, renames)
+
+
+def _check_conflicts(existing, doc, native, renames, *, updated=False):
     live = [(doc, c['PrimitiveId'], (c.get('Designator') or '').casefold()) for c in native]
     reserved = set()
     for pid, (old, new) in renames.items():
-        if ((doc, pid, old.casefold()) not in existing
+        if (((doc, pid, old.casefold()) not in existing and
+             not (updated and (doc, pid, new.casefold()) in existing))
                 or new.casefold() in reserved or any((page, owner) != (doc, pid)
                     and ref in (old.casefold(), new.casefold()) for page, owner, ref in existing + live)):
             raise ValueError('Conflicting or shared designator in the project')
         reserved.add(new.casefold())
+
+
+async def _coverage(w, p, index, group, native, renames, *, updated=False):
+    doc = p['document_id']
+    if not evidence.from_export(p):
+        return await asyncio.to_thread(_check_refs, index, group, doc, native, renames, p.get('_page_cache'))
+    docs = await evidence.documents(w, p, index, group)
+    tree = await w.api(p, 'dmt_Schematic.getAllSchematicsInfo')
+    if not isinstance(tree, list) or not tree:
+        raise ValueError('Missing project schematic inventory for designator review')
+    opened = {}
+    for item in tree:
+        if (not isinstance(item, dict) or item.get('parentProjectUuid') != p['project_id']
+                or not item.get('uuid') or not isinstance(item.get('page'), list)):
+            raise ValueError('Invalid project schematic inventory')
+        for sheet in item['page']:
+            key = sheet.get('uuid') if isinstance(sheet, dict) else None
+            if not key or key in opened or sheet.get('parentSchematicUuid') != item['uuid']:
+                raise ValueError('Invalid page ownership in schematic inventory')
+            opened[key] = item['uuid']
+    if opened != {key: eprj3._meta(rows).get('schematic') for key, rows in docs['SCH_PAGE'].items()}:
+        raise ValueError('Incomplete designator coverage in project export')
+    existing = []
+    for key, rows in docs['SCH_PAGE'].items():
+        for owner, attrs in eprj3._attrs(rows, {'Designator'}).items():
+            if 'Designator' in attrs:
+                if owner not in rows['COMPONENT']:
+                    raise ValueError('Unresolved designator in project export')
+                existing.append((key, owner, attrs['Designator'].casefold()))
+    _check_conflicts(existing, doc, native, renames, updated=updated)
 
 
 def _match(attr, aid, row):
@@ -124,10 +159,10 @@ def _match(attr, aid, row):
 async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress):
     """Persist the write boundary before every call. Abort on any unplanned change."""
     steps, renames, wanted_parts = plan(snapshot, native, p['changes'])
-    job, doc = p['_job_id'], p['document_id']
-    index = await w.service.cli_host.active_index(p)
+    job = p['_job_id']
+    index = await evidence.location(w, p)
     if renames:
-        await asyncio.to_thread(_check_refs, index, group, doc, native, renames, p.get('_page_cache'))
+        await _coverage(w, p, index, group, native, renames)
     for step in steps:
         _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], step['before'])
     original = await w.backup(p)
@@ -139,7 +174,7 @@ async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress
     for step in steps:
         aid = step['id']
         if (await exact_scope() != (group, approved_tabs(p))
-                or await w.service.cli_host.active_index(p) != index
+                or await evidence.location(w, p) != index
                 or (await w.capture(p))['fingerprint'] != expected):
             raise ValueError('Source, project or tab changed before annotation update')
         _match(await w.api(p, 'sch_PrimitiveAttribute.get', [aid]), aid, step['before'])
@@ -156,10 +191,10 @@ async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress
         progress['annotations_verified'] += 1
         checkpoint('checking_annotation')
     actual = await w.api(p, 'sch_PrimitiveComponent.getAll')
-    if component_digest(actual) != wanted_parts or await w.service.cli_host.active_index(p) != index:
+    if component_digest(actual) != wanted_parts or await evidence.location(w, p) != index:
         raise ValueError('Unexpected component or project change after annotation update')
     if renames:
-        await asyncio.to_thread(_check_refs, index, group, doc, native, renames, p.get('_page_cache'))
+        await _coverage(w, p, index, group, actual, renames, updated=True)
     progress.pop('annotation_id')
     progress.pop('next_fingerprint')
     return observed, actual, renames, steps

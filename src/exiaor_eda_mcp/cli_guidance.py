@@ -25,9 +25,15 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
    schematic_text_patch step pass text_patch_job_id and verify edit_receipt_verified.
    For component_place use placement_job_id and check placement_layout_review_required.
    For a complete schematic_component_replace_apply use replacement_job_id and check
-   replacement_on_disk_verified. A replacement may already have changed the local file.
-   Require engineering_job_status result.persistence_verified. Embedded device checks need
-   saved local definitions. An ambiguous write must be investigated before another attempt.
+   replacement_on_disk_verified (folder) or replacement_in_export_verified (project_export).
+   A replacement may already have changed the local file. Only claim local persistence
+   if engineering_job_status reports result.persistence_verified. For non_folder only,
+   verification=project_export requires permission to download the active project and
+   verifies the reopened editor and exported target page. Apply inherits this choice
+   from the reviewed plan. Use the same mode for TEXT and its save. Check acceptance
+   verified_editor_roundtrip, project_export_verified and net_visibility_differences.
+   Disk writes and remote sync remain unconfirmed in that mode. Investigate any
+   ambiguous write before another attempt.
 6. For edits that save and reopen automatically, preview with the current fingerprint first.
    Use schematic_wire_inventory and schematic_wire_plan for named wires, pin connections
    and complete page net renames. Non-folder projects can be inspected with the wire

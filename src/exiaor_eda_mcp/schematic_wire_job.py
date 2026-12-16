@@ -40,12 +40,12 @@ async def preview(service, p):
         wires.build, before, components, pins, native, proof, p.get('changes'))
     await common.check_preview(w, p, identity, group, opened, before)
     sibling_ids = [doc for doc, _ in opened if doc != p['document_id']]
-    plan = dict(sibling_ids=sibling_ids, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
+    plan = dict(verification=p['verification'], sibling_ids=sibling_ids, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
                 changes=p['changes'], target_fingerprint=target, operations=ops, wanted=wanted)
     key = w.store.save(WORKFLOW, plan)
     terms = wires.terminals(components, pins)
     affected = {k for op in ops for k in op['terminal_ids']}
-    return dict(state='planned', sibling_ids=sibling_ids, plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
+    return dict(state='planned', verification=p['verification'], sibling_ids=sibling_ids, plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
                 component_count=len(components), pin_count=proof['pin_count'], wire_count=proof['wire_count'],
                 changes=ops, terminals={key: terms[key] for key in sorted(affected)}, units='10mil',
                 connectivity_change=wanted['connectivity_changed'],
@@ -90,10 +90,9 @@ async def apply(w, p, before, components, group, checkpoint, exact_scope, progre
 async def check_disk(w, p, group, parts, details):
     if not details['wire_edits'] or details['wire_edits'][0]['action'] != 'rename':
         return
-    index = await w.service.cli_host.active_index(p)
-    doc = p['document_id']
-    docs = await asyncio.to_thread(embedded_devices._saved, index, group, doc, p.get('_page_cache'))
-    page = docs['SCH_PAGE'][doc]
+    from . import schematic_project_evidence as evidence
+    page = await evidence.page(w, p, group)
+    location = 'in project export' if evidence.from_export(p) else 'on disk'
     fields = {(op['primitive_id'], 'NET'): op['new_net'] for op in details['wire_edits']}
     for part in parts:
         key = part['PrimitiveId']
@@ -106,10 +105,10 @@ async def check_disk(w, p, group, parts, details):
         field = (attr.get('parentId'), attr.get('key'))
         if field in fields:
             if field in seen or attr.get('value') != fields[field]:
-                raise ValueError('Conflicting network names on disk')
+                raise ValueError(f'Conflicting network names {location}')
             seen.add(field)
-    if (seen != fields.keys() or index != await w.service.cli_host.active_index(p)
+    if (seen != fields.keys()
             or any(op['primitive_id'] not in page['WIRE'] for op in details['wire_edits'])
             or not set(details['renamed_marker_ids']) <= page['COMPONENT'].keys()):
-        raise ValueError('Missing renamed wire, marker or network attribute on disk')
-    details['network_names_on_disk_verified'] = True
+        raise ValueError(f'Missing renamed wire, marker or network attribute {location}')
+    details['network_names_in_export_verified' if evidence.from_export(p) else 'network_names_on_disk_verified'] = True

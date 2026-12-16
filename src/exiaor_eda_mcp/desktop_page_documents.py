@@ -415,7 +415,7 @@ def document_selected(window) -> None:
     if active_schematic and report and all(report[0].get(key) == value for key, value in target.items()):
         result = report[1]
         canvas = {'ready': '已同步', 'timeout': '等待超时'}.get(result['canvas']['state'], '未确认')
-        persistence = {'cloud': '云工程', 'idle': '队列已清空', 'pending': '仍有待落盘内容'}.get(
+        persistence = {'non_folder': '非文件夹工程', 'idle': '队列已清空', 'pending': '仍有待落盘内容'}.get(
             result['persistence']['state'], '未确认'
         )
         overlap = result['overlaps']

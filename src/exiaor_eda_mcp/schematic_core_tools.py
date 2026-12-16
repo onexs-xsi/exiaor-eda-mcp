@@ -28,9 +28,10 @@ def register(registrar, settings, request):
     async def schematic_component_remove_plan(session: str, project_id: str, document_id: str,
                                               expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
                                               primitive_ids: Annotated[list[Identifier], Field(min_length=1, max_length=32)],
-                                              as_job: StrictBool = False) -> dict[str, Any]:
-        """Preview removal of 1..32 isolated ordinary parts or network markers by component primitive ID. Use a fresh schematic_wire_inventory fingerprint. Refuses attached wires, shared pin positions, NC or ambiguous instances. Check all designators, UIDs, marker nets, pins and BOM implications."""
-        return await request(settings, 'schematic.component_remove_plan', dict(session=session, project_id=project_id,
+                                              as_job: StrictBool = False,
+                                              verification: Literal['folder', 'project_export'] = 'folder') -> dict[str, Any]:
+        """Preview removal of 1..32 isolated ordinary parts or network markers by component primitive ID. Use a fresh schematic_wire_inventory fingerprint. Refuses attached wires, shared pin positions, NC or ambiguous instances. Check all designators, UIDs, marker nets, pins and BOM implications. For non-folder projects only, verification=project_export authorizes native project exports and editor readback, without a disk or remote-sync claim. Apply inherits this choice."""
+        return await request(settings, 'schematic.component_remove_plan', dict(session=session, project_id=project_id, verification=verification,
                             document_id=document_id, expected_fingerprint=expected_fingerprint,
                             primitive_ids=primitive_ids, as_job=as_job))
 
@@ -59,9 +60,10 @@ def register(registrar, settings, request):
     async def schematic_wire_plan(session: str, project_id: str, document_id: str,
                                   expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
                                   changes: Annotated[list[WireEdit], Field(min_length=1, max_length=32)],
-                                  as_job: StrictBool = False) -> dict[str, Any]:
-        """Review wire edits on one local schematic. Reroute by primitive_id and points, preserving original endpoints and contacts. Connect two isolated pins with exact terminal_ids, net and points. Delete with primitive_id, net and all terminal_ids. For rename, specify each wire of one old net once with primitive_id, net, new_net and all terminal_ids including any connected port or flag. No merges or mixed operations. Orthogonal paths only. No new crossings or junctions. New names use uppercase ASCII. Named nets may join other pages. Review changes and terminal IDs."""
-        return await request(settings, 'schematic.wire_plan', dict(session=session, project_id=project_id,
+                                  as_job: StrictBool = False,
+                                  verification: Literal['folder', 'project_export'] = 'folder') -> dict[str, Any]:
+        """Review wire edits on one local schematic. Reroute by primitive_id and points, preserving original endpoints and contacts. Connect two isolated pins with exact terminal_ids, net and points. Delete with primitive_id, net and all terminal_ids. For rename, specify each wire of one old net once with primitive_id, net, new_net and all terminal_ids including any connected port or flag. No merges or mixed operations. Orthogonal paths only. No new crossings or junctions. New names use uppercase ASCII. Named nets may join other pages. Review changes and terminal IDs. For non-folder projects only, verification=project_export authorizes native project exports and editor readback, without a disk or remote-sync claim. Apply inherits this choice."""
+        return await request(settings, 'schematic.wire_plan', dict(session=session, project_id=project_id, verification=verification,
                             document_id=document_id, expected_fingerprint=expected_fingerprint,
                             changes=[payload(item) for item in changes], as_job=as_job))
 
@@ -84,9 +86,10 @@ def register(registrar, settings, request):
     async def schematic_graphics_plan(session: str, project_id: str, document_id: str,
                                       changes: Annotated[list[GraphicEdit], Field(min_length=1, max_length=100)],
                                       expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
-                                      as_job: StrictBool = False) -> dict[str, Any]:
-        """Preview create/update/delete of independent schematic graphics on the active tab. Native API 10mil coordinates. For create supply x,y and width,height for rectangle, x,y,radius for circle, points for arc or polyline, x,y,text for text. Updates/deletes require primitive_id and kind. One edit per graphic. Lines are drawings without electrical connectivity. Review every change before applying. Use as_job for slow pages."""
-        params = dict(session=session, project_id=project_id, document_id=document_id, as_job=as_job,
+                                      as_job: StrictBool = False,
+                                      verification: Literal['folder', 'project_export'] = 'folder') -> dict[str, Any]:
+        """Preview create/update/delete of independent schematic graphics on the active tab. Native API 10mil coordinates. For create supply x,y and width,height for rectangle, x,y,radius for circle, points for arc or polyline, x,y,text for text. Updates/deletes require primitive_id and kind. One edit per graphic. Lines are drawings without electrical connectivity. Review every change before applying. Use as_job for slow pages. For non-folder projects only, verification=project_export authorizes native project exports and editor readback, without a disk or remote-sync claim. Apply inherits this choice."""
+        params = dict(session=session, project_id=project_id, verification=verification, document_id=document_id, as_job=as_job,
                       changes=[payload(item) for item in changes])
         if expected_fingerprint is not None:
             params['expected_fingerprint'] = expected_fingerprint
@@ -141,16 +144,17 @@ def register(registrar, settings, request):
                                           changes: list[dict[str, Any]], exclusive_editor_control: StrictBool = False,
                                          allow_schematic_save_all: StrictBool = False,
                                          scope_id: Annotated[str, Field(pattern='^[0-9a-f]{32}$')] | None = None,
-                                         sibling_fingerprints: dict[str, str] | None = None) -> dict[str, Any]:
-        """Edit, save, close and reopen the active local schematic as a persistent job. Requires a live eda_document_claim lease and the exact schematic_snapshot(include_semantics=False) fingerprint. Pass exclusive_editor_control=True only when nobody else will edit. Supply 1..32 existing ATTR rows {primitive_id,parent_id,key,value?,x?,y?,keyVisible?,valueVisible?} in API coordinates. Designator or Name value changes require ordinary parts. Wire NET and port/flag Name accept x/y only. The host can reveal hidden wire names on reopen. Use explicit unique designators. No automatic PCB synchronization. Changes run sequentially with backup and full readback. Check engineering_job_status for verified_persistence. On failure inspect progress and edit_backup_id before further edits. Never replay uncertain writes. For multiple open pages use schematic_save_scope, allow_schematic_save_all=true, scope_id, sibling_fingerprints and every page lease."""
+                                         sibling_fingerprints: dict[str, str] | None = None,
+                                         verification: Literal['folder', 'project_export'] = 'folder') -> dict[str, Any]:
+        """Edit, save, close and reopen the active local schematic as a persistent job. Requires a live eda_document_claim lease and the exact schematic_snapshot(include_semantics=False) fingerprint. Pass exclusive_editor_control=True only when nobody else will edit. Supply 1..32 existing ATTR rows {primitive_id,parent_id,key,value?,x?,y?,keyVisible?,valueVisible?} in API coordinates. Designator or Name value changes require ordinary parts. Wire NET and port/flag Name accept x/y only. The host can reveal hidden wire names on reopen. Use explicit unique designators. No automatic PCB synchronization. Changes run sequentially with backup and full readback. Check engineering_job_status for verified_persistence. On failure inspect progress and edit_backup_id before further edits. Never replay uncertain writes. For multiple open pages use schematic_save_scope, allow_schematic_save_all=true, scope_id, sibling_fingerprints and every page lease. For non-folder projects only, verification=project_export authorizes native project exports and editor readback, without a disk or remote-sync claim."""
         return await request(settings, 'job.submit', {'operation': 'schematic.annotation_apply', 'parameters': dict(
-            session=session, project_id=project_id, document_id=document_id, expected_fingerprint=expected_fingerprint,
+            session=session, project_id=project_id, verification=verification, document_id=document_id, expected_fingerprint=expected_fingerprint,
             changes=changes, **_review(allow_schematic_save_all, scope_id, sibling_fingerprints),
             exclusive_editor_control=exclusive_editor_control)})
 
     @registrar.tool(domain='schematic', annotations=read, structured_output=True)
     async def schematic_save_scope(session: str, project_id: str, document_id: str) -> dict[str, Any]:
-        """Preview native Save All on the active schematic without switching tabs or saving. Lists opened pages, sibling_ids, conflicts, project_storage (folder or non_folder) and local_save_candidate. Folder mode and the final job checks are required for local persistence. An outside or unverified tab blocks saving. For multiple pages review a geometry snapshot of each page and claim each lease before using scope_id with schematic_save_reopen_verify."""
+        """Preview native Save All on the active schematic without switching tabs or saving. Lists opened pages, sibling_ids, conflicts, project_storage (folder or non_folder) and local_save_candidate. Folder mode is required for local persistence. Non-folder verification needs explicit project_export and project download access. An outside or unverified tab blocks saving. For multiple pages review a geometry snapshot of each page and claim each lease before using scope_id with schematic_save_reopen_verify."""
         return await request(settings, 'schematic.save_scope', dict(session=session, project_id=project_id,
                                                                    document_id=document_id))
 
@@ -163,10 +167,11 @@ def register(registrar, settings, request):
                                            placement_job_id: Annotated[str, Field(pattern='^[0-9a-f]{32}$')] | None = None,
                                            allow_schematic_save_all: StrictBool = False,
                                            scope_id: Annotated[str, Field(pattern='^[0-9a-f]{32}$')] | None = None,
-                                           sibling_fingerprints: dict[str, str] | None = None) -> dict[str, Any]:
-        """Back up, save, close and reopen the active local schematic as a persistent job. Requires this client's eda_document_claim lease and the edited schematic_snapshot(include_semantics=False) fingerprint. Defaults to one editable page. To save every open page of the same schematic, explicitly set allow_schematic_save_all=True with a schematic_save_scope scope_id, leases for all pages, and sibling_fingerprints mapping every other page ID to its reviewed fingerprint. This navigates and backs up siblings, verifies them after saving and reopens only the target. For newly placed library parts pass placement_job_id from component_place on the only editable page. Inspect placement_layout_review_required separately. After a verified schematic_component_replace_apply, pass replacement_job_id and result.after_fingerprint for its first save. Use only one edit receipt per call. For a successful schematic_text_patch pass its job_id as text_patch_job_id to bind the exact patch receipt and embedded part, pin and wire checks. Pass exclusive_editor_control=True only if no manual editing will occur until the job ends. Keep the lease alive. No atomic UI lock. Poll engineering_job_status and require result.persistence_verified=True. Never repeat uncertain writes. This checks the reopened tab and native model, without restarting the application."""
+                                           sibling_fingerprints: dict[str, str] | None = None,
+                                           verification: Literal['folder', 'project_export'] = 'folder') -> dict[str, Any]:
+        """Back up, save, close and reopen the active local schematic as a persistent job. Requires this client's eda_document_claim lease and the edited schematic_snapshot(include_semantics=False) fingerprint. Defaults to one editable page. To save every open page of the same schematic, explicitly set allow_schematic_save_all=True with a schematic_save_scope scope_id, leases for all pages, and sibling_fingerprints mapping every other page ID to its reviewed fingerprint. This navigates and backs up siblings, verifies them after saving and reopens only the target. For newly placed library parts pass placement_job_id from component_place on the only editable page. Inspect placement_layout_review_required separately. After a verified schematic_component_replace_apply, pass replacement_job_id and result.after_fingerprint for its first save. Use only one edit receipt per call. For a successful schematic_text_patch pass its job_id as text_patch_job_id to bind the exact patch receipt and embedded part, pin and wire checks. Pass exclusive_editor_control=True only if no manual editing will occur until the job ends. Keep the lease alive. No atomic UI lock. Poll engineering_job_status and require result.persistence_verified=True. Never repeat uncertain writes. This checks the reopened tab and native model, without restarting the application. For non-folder projects only, verification=project_export authorizes native project exports and editor readback, without a disk or remote-sync claim."""
         return await request(settings, 'job.submit', {'operation': 'schematic.save_reopen_verify', 'parameters': dict(
-            session=session, project_id=project_id, document_id=document_id,
+            session=session, project_id=project_id, verification=verification, document_id=document_id,
             expected_fingerprint=expected_fingerprint, exclusive_editor_control=exclusive_editor_control,
             **_review(allow_schematic_save_all, scope_id, sibling_fingerprints),
             **({'replacement_job_id': replacement_job_id} if replacement_job_id is not None else {}),
@@ -255,12 +260,14 @@ def register(registrar, settings, request):
     @registrar.tool(domain='layout', annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False), structured_output=True)
     async def schematic_text_patch(session: str, project_id: str, document_id: str, expected_fingerprint: str,
                                    updates: list[dict[str, Any]] | None = None, delete_ids: list[str] | None = None,
-                                   reconcile_artifact_id: str = '') -> dict[str, Any]:
-        """Start a persistent job to patch/delete up to 500 exact existing free TEXT records using a current snapshot fingerprint. Returns job_id; inspect engineering_job_status/steps and the saved result before acceptance. reconcile_artifact_id explicitly repairs only an observed partial TEXT source handoff at its exact fingerprint, without repeating TEXT edits; updates/deletions must be empty. Embedded devices with empty library IDs require the active local project and matching saved device, symbol, instance and pin identities. For a patched step pass this job_id as text_patch_job_id when calling schematic_save_reopen_verify. Native device caches are hydrated from independent references and only proven NET display drift is restored. updates=[{primitive_id,content?,x?,y?,fontSize?,bold?,italic?,underline?}], strict booleans for styles, API coordinates; Y is converted to source coordinates. fontSize uses 0.01 inch units, positive sizes below 10 clamp to 10 (0.1 inch), null selects 10, omission preserves existing size. Zero coordinates and empty content are explicit values; unsupported native empty TEXT can be rejected with a partial receipt. Back up current source, preserve all other records, call the native source writer once and verify full readback. No automatic retry/rollback. Save and reopen before claiming persistence; do not use legacy Text.modify/delete on affected V3 hosts."""
+                                   reconcile_artifact_id: str = '',
+                                   verification: Literal['folder', 'project_export'] = 'folder') -> dict[str, Any]:
+        """Start a persistent job to patch/delete up to 500 exact existing free TEXT records using a current snapshot fingerprint. Returns job_id; inspect engineering_job_status/steps and the saved result before acceptance. reconcile_artifact_id explicitly repairs only an observed partial TEXT source handoff at its exact fingerprint, without repeating TEXT edits; updates/deletions must be empty. For non-folder projects set verification=project_export here and on save to authorize project export checks. Embedded devices require matching device, symbol, instance and pin identities. For a patched step pass this job_id as text_patch_job_id when calling schematic_save_reopen_verify. Native device caches are hydrated from independent references and only proven NET display drift is restored. updates=[{primitive_id,content?,x?,y?,fontSize?,bold?,italic?,underline?}], strict booleans for styles, API coordinates; Y is converted to source coordinates. fontSize uses 0.01 inch units, positive sizes below 10 clamp to 10 (0.1 inch), null selects 10, omission preserves existing size. Zero coordinates and empty content are explicit values; unsupported native empty TEXT can be rejected with a partial receipt. Back up current source, preserve all other records, call the native source writer once and verify full readback. No automatic retry/rollback. Save and reopen before claiming persistence; do not use legacy Text.modify/delete on affected V3 hosts."""
         # Full native source verification may exceed the short control socket.
         # Persist the intent first and return a job; never repeat the source write
         # merely because the caller stopped waiting for its acknowledgement.
         patch = dict(expected_fingerprint=expected_fingerprint,
+                     **({'verification': verification} if verification != 'folder' else {}),
                      updates=updates if updates is not None else [],
                      delete_ids=delete_ids if delete_ids is not None else [],
                      **({'reconcile_artifact_id': reconcile_artifact_id} if reconcile_artifact_id else {}))
@@ -284,9 +291,10 @@ def register(registrar, settings, request):
                                                  changes: Annotated[list[ComponentTransform], Field(min_length=1, max_length=100)],
                                                  routing: Literal['chains', 'tails'] = 'chains',
                                                  expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
-                                                 as_job: StrictBool = False) -> dict[str, Any]:
-        """Preview absolute part x/y in 10mil units, rotation in quarter turns (degrees) and mirror on the active local schematic. Routes attached orthogonal wires around fixed electrical nodes. For one-pin netports/netflags use x/y and rotation only. Direction and net must stay fixed. Review pin_moves and wires. Up to 20 parts on wired pages. Rejects buses and ambiguous contacts. Use as_job=True to poll engineering_job_status for the plan_id."""
-        params = dict(session=session, project_id=project_id, document_id=document_id,
+                                                 as_job: StrictBool = False,
+                                                 verification: Literal['folder', 'project_export'] = 'folder') -> dict[str, Any]:
+        """Preview absolute part x/y in 10mil units, rotation in quarter turns (degrees) and mirror on the active local schematic. Routes attached orthogonal wires around fixed electrical nodes. For one-pin netports/netflags use x/y and rotation only. Direction and net must stay fixed. Review pin_moves and wires. Up to 20 parts on wired pages. Rejects buses and ambiguous contacts. Use as_job=True to poll engineering_job_status for the plan_id. For non-folder projects only, verification=project_export authorizes native project exports and editor readback, without a disk or remote-sync claim. Apply inherits this choice."""
+        params = dict(session=session, project_id=project_id, verification=verification, document_id=document_id,
                       changes=[payload(change) for change in changes], routing=routing, as_job=as_job)
         if expected_fingerprint is not None:
             params['expected_fingerprint'] = expected_fingerprint
@@ -298,7 +306,7 @@ def register(registrar, settings, request):
                                                   allow_schematic_save_all: StrictBool = False,
                                                   scope_id: Annotated[str, Field(pattern='^[0-9a-f]{32}$')] | None = None,
                                                   sibling_fingerprints: dict[str, str] | None = None) -> dict[str, Any]:
-        """Apply a reviewed pose and its connected wires together, save and reopen the exact active page. Requires its eda_document_claim lease and exclusive_editor_control=True (no manual editing). Poll engineering_job_status for verified_persistence and terminal_contacts_preserved. Readback checks native geometry, identity and pin contacts. Review the actual drawing separately. Do not replay uncertain writes. For multiple open pages use schematic_save_scope, allow_schematic_save_all=true, scope_id, sibling_fingerprints and every page lease."""
+        """Apply a reviewed pose and its connected wires together, save and reopen the exact active page. Requires its eda_document_claim lease and exclusive_editor_control=True (no manual editing). Check terminal_contacts_preserved and the job acceptance, verified_persistence or verified_editor_roundtrip. Readback checks native geometry, identity and pin contacts. Review the actual drawing separately. Do not replay uncertain writes. For multiple open pages use schematic_save_scope, allow_schematic_save_all=true, scope_id, sibling_fingerprints and every page lease."""
         return await request(settings, 'job.submit', {'operation': 'component.transform_apply', 'parameters': dict(
             session=session, project_id=project_id, document_id=document_id, plan_id=plan_id,
             **_review(allow_schematic_save_all, scope_id, sibling_fingerprints),

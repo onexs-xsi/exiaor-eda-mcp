@@ -156,7 +156,8 @@ async def apply_text_patch(workflows, p):
     before = await workflows.capture(target)
     if before['fingerprint'] != expected:
         raise ValueError('Current document differs from expected_fingerprint; no TEXT write was made')
-    from . import source_handoff
+    from . import schematic_project_evidence, source_handoff
+    verification = schematic_project_evidence.mode(p)
     embedded = None
     recovery=p.get('reconcile_artifact_id')
     if recovery:
@@ -164,6 +165,7 @@ async def apply_text_patch(workflows, p):
         prior=workflows.store.get(recovery)
         if (prior.get('state')!='partial' or prior.get('native_accepted') is not True or prior.get('write_attempted') is not True
                 or prior.get('document')!=before['document'] or prior.get('fingerprint')!=expected
+                or prior.get('verification', 'folder') != verification
                 or not prior.get('requested_source_artifact_id') or not prior.get('readback_artifact_id')):
             raise ValueError('Reconcile requires the exact observed partial TEXT handoff')
         observed=workflows.store.get(prior['readback_artifact_id'])
@@ -193,7 +195,7 @@ async def apply_text_patch(workflows, p):
     wanted = content_fingerprint(planned)
     backup_id = workflows.store.save('document-backup', before)
     result = {'state': 'partial', 'document': before['document'], 'backup_id': backup_id,
-              'expected_fingerprint': expected, 'target_fingerprint': wanted, **details,
+              'expected_fingerprint': expected, 'target_fingerprint': wanted, 'verification': verification, **details,
               'write_attempted': False, 'current_state_verified': False, 'persistence_verified': False,
               'requires_save_reopen': True, 'started_at': now(),
               'verification_scope': 'Current editor source; save/reopen validation is a separate required check',

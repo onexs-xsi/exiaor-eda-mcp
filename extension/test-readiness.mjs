@@ -62,7 +62,7 @@ f=await fixture({action:'schematic.native',extra:{mode:'review'}});
 assert.equal(f.response.ok,true,f.response.error);
 assert.equal(f.response.result.overlaps.checked,49);
 assert.equal(f.response.result.overlaps.state,'clear');
-assert.equal(f.response.result.persistence.state,'cloud');
+assert.equal(f.response.result.persistence.state,'non_folder');
 f=await fixture({action:'schematic.native',extra:{mode:'review'},
   overlap:{pageUuid:'sheet',checkedCount:48,overlaps:[],uncheckedComponents:[{primitiveId:'missed'}]}});
 assert.equal(f.response.result.overlaps.state,'incomplete');
@@ -79,6 +79,13 @@ f=await fixture({action:'schematic.native',extra:{mode:'persist',doc_ids:['sheet
   folder:true,waitResult:{ok:true,value:{waitedMs:10}}});
 assert.deepEqual(f.calls,[['wait_persist','project','sheet','sibling']]);
 assert.equal(f.response.result.persistence.state,'persisted');
+f=await fixture({action:'schematic.native',extra:{mode:'persist',doc_ids:['sheet']},
+  waitResult:{ok:true,value:{waitedMs:0,notApplicable:true}}});
+assert.equal(f.response.result.persistence.state,'not_applicable');
+for(const value of [{waitedMs:-1},{waitedMs:1,notApplicable:'no'},{waitedMs:Infinity}]){
+  f=await fixture({action:'schematic.native',extra:{mode:'persist',doc_ids:['sheet']},waitResult:{ok:true,value}});
+  assert.equal(f.response.result.persistence.state,'unconfirmed');
+}
 f=await fixture({action:'schematic.native',extra:{mode:'persist',doc_ids:['sibling']}});
 assert.equal(f.response.ok,false);
 assert.deepEqual(f.calls,[]);

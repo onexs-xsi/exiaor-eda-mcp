@@ -270,8 +270,8 @@ async def test_reconnect_keeps_predecessor_with_an_unsettled_write_and_its_durab
 @pytest.mark.asyncio
 @pytest.mark.parametrize('reply', [
     {'document': ['unreadable target']},
-    {'document': DOC, 'canvas': {'state': 'ready'}, 'persistence': {'state': 'cloud'}},
-    {'document': DOC, 'canvas': {'state': 'ready'}, 'persistence': {'state': 'cloud'},
+    {'document': DOC, 'canvas': {'state': 'ready'}, 'persistence': {'state': 'non_folder'}},
+    {'document': DOC, 'canvas': {'state': 'ready'}, 'persistence': {'state': 'non_folder'},
      'overlaps': {'state': 'clear', 'checked': 3, 'count': 0, 'unchecked': 1}}
 ])
 async def test_schematic_native_rejects_unreadable_or_inconsistent_host_results(tmp_path, reply):

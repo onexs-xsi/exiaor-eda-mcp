@@ -1,5 +1,4 @@
 """Prove project-local device bindings against the active CLI window and its saved sheet."""
-import asyncio
 import hashlib
 import json
 import re
@@ -106,7 +105,7 @@ def marker_pins(records, native, pin_rows):
     return set(markers)
 
 
-def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=None, track_all=False, placed=(), replaced=None):
+def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=None, track_all=False, placed=(), replaced=None, export=False):
     """Use IDs as keys. A name match or a missing library ID alone proves nothing."""
     records = source_records(source)
     heads = [r['properties'] for r in records if r['key'][0] == 'DOCHEAD']
@@ -155,6 +154,9 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
             old, new = renames[pid]
             _require(ref == new, 'unexpected live designator')
             original = {**identity, 'Designator': old}
+            if export and saved[pid] == identity:
+                # A fresh editor export can already contain the reviewed change.
+                original = identity
         if (pid not in ids and attrs[pid].get('Device') == '' and saved[pid] == original
                 and _device_cache(live[pid], device)):
             # V4 source replacement can update the folder before Save, with
@@ -242,21 +244,24 @@ async def capture(w, p, source, components, *, renames=None, track_all=False, pl
 
 async def measure(w, p, source, components, *, renames=None, track_all=True, placed=(), replaced=None):
     """Return the very same native pin and wire samples used for verification."""
-    service = w.service
-    index = await service.cli_host.active_index(p)
+    from . import schematic_project_evidence as evidence
+    index = await evidence.location(w, p)
     group = await w.api(p, 'dmt_Schematic.getCurrentSchematicInfo')
     doc = p['document_id']
     _require(isinstance(group, dict) and group.get('parentProjectUuid') == p['project_id']
              and group.get('uuid') and isinstance(group.get('page'), list)
              and sum(row.get('uuid') == doc for row in group['page']) == 1, 'active schematic ownership')
-    docs = await asyncio.to_thread(_saved, index, group['uuid'], doc, p.get('_page_cache'))
+    docs = await evidence.documents(w, p, index, group['uuid'])
     parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') in MARKERS | {'part', 'sheet'}]
     pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in parts])
     wires = await w.api(p, 'sch_PrimitiveWire.getAll')
     pin_rows = dict(zip(parts, pins, strict=True))
     proof = verify_bindings(docs, doc, source, components, pin_rows, wires,
-                            renames=renames, track_all=track_all, placed=placed, replaced=replaced)
-    _require(index == await service.cli_host.active_index(p), 'local project changed')
+                            renames=renames, track_all=track_all, placed=placed, replaced=replaced,
+                            export=evidence.from_export(p))
+    _require(index == await evidence.location(w, p), 'local project changed')
+    if evidence.from_export(p):
+        proof['project_export_identity_verified'] = True
     if track_all:
         proof['all_parts_verified'] = True
     return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}, pin_rows, wires

@@ -140,7 +140,6 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
 
 
 async def compare(w, p, group, saved, current, owners, references=None, replacements=()):
-    index = await w.service.cli_host.active_index(p)
-    doc = p['document_id']
-    docs = await asyncio.to_thread(embedded_devices._saved, index, group, doc, p.get('_page_cache'))
-    return await asyncio.to_thread(serialized_defaults, saved, current, docs['SCH_PAGE'][doc], owners, references, replacements)
+    from . import schematic_project_evidence as evidence
+    page = await evidence.page(w, p, group)
+    return await asyncio.to_thread(serialized_defaults, saved, current, page, owners, references, replacements)

@@ -65,7 +65,7 @@ class Native:
                 self.clock += 1000
             if fail == 'window':
                 self.service.extensions[session]['instance_id'] = 'replacement'
-            state = fail if fail in ('cloud', 'unconfirmed') else 'persisted'
+            state = fail if fail in ('not_applicable', 'unconfirmed') else 'persisted'
             return dict(document=DOC, persistence={'state': state})
         assert action == 'api.call'
         path = p['path']
@@ -167,7 +167,7 @@ async def test_submission_and_execution_require_the_exact_lease_and_durable_job(
 
 @pytest.mark.parametrize(('failure', 'count'), [
     ('stale', 0), ('closed', 0), ('pcb', 0), ('sibling', 0), ('remote', 0),
-    ('missing_native', 0), ('backup', 0), ('pre_save', 0), ('save', 1), ('unconfirmed', 1), ('cloud', 1),
+    ('missing_native', 0), ('backup', 0), ('pre_save', 0), ('save', 1), ('unconfirmed', 1), ('not_applicable', 1),
     ('expired', 1), ('window', 1), ('post_save', 1), ('cancel', 1), ('close', 2),
     ('open', 3), ('reopened', 3), ('native', 3),
 ])
@@ -419,3 +419,48 @@ async def test_preview_reports_storage_without_saving(service, failure, storage)
     assert result['project_storage'] == storage
     assert result['local_save_candidate'] == (storage == 'folder')
     assert result['state'] == 'single_page' and not service.call.writes
+
+
+@pytest.mark.parametrize('fault,writes', [
+    ('implicit', []), ('folder', []), ('denied', []), ('drift', []),
+    ('incorrect_state', ['save']), ('bad_export', ['save']),
+    ('changed', ['save', 'close', 'open']), (None, ['save', 'close', 'open']),
+])
+async def test_explicit_non_folder_verification_separates_reopen_from_durable_storage(service, monkeypatch, fault, writes):
+    from unittest.mock import AsyncMock
+    from exiaor_eda_mcp import embedded_devices, schematic_project_evidence
+
+    class Project(Native):
+        storage_checks = 0
+
+        async def __call__(self, session, action, p, **kwargs):
+            if p.get('path') == 'sch_SourceDocument.getPersistState':
+                self.storage_checks += 1
+                folder = fault == 'folder' or (self.storage_checks > 1 and fault == 'drift')
+                return dict(ok=True, value={'isFolder': folder})
+            if action == 'schematic.native' and p['mode'] == 'persist':
+                status = 'persisted' if fault == 'incorrect_state' else 'not_applicable'
+                return dict(document=DOC, persistence=dict(state=status))
+            return await super().__call__(session, action, p, **kwargs)
+    service.call = Project(service)
+    capture = AsyncMock(return_value=dict(all_parts_verified=True, project_export_identity_verified=True))
+    if fault == 'denied':
+        capture.side_effect = ValueError('Project export unavailable')
+    monkeypatch.setattr(embedded_devices, 'capture', capture)
+    old = dict(objects=2, exported_page_digest='1'*64)
+    new = dict(old, exported_page_digest='2'*64)
+    compare = AsyncMock(side_effect=[ValueError('inconsistent') if fault == 'bad_export' else old,
+                                     new if fault == 'changed' else old])
+    monkeypatch.setattr(schematic_project_evidence, 'compare_export', compare)
+    status = await submit(service, **({} if fault == 'implicit' else {'verification': 'project_export'}))
+    assert service.call.writes == writes, status.get('error')
+    assert 'persisted' not in status['progress']
+    if fault:
+        assert status['state'] == 'failed' and status['acceptance'] == 'needs_review'
+        if fault in ('implicit', 'folder'):
+            capture.assert_not_awaited()
+    else:
+        assert status['state'] == 'finished' and status['acceptance'] == 'verified_editor_roundtrip'
+        assert status['result']['persistence_verified'] is False
+        assert status['result']['project_export'] == old and status['result']['editor_roundtrip_verified']
+        assert compare.await_count == 2

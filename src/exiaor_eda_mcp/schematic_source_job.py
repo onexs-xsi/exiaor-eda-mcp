@@ -1,7 +1,7 @@
 """Common preflight and single-dispatch handoff for reviewed schematic source changes."""
 import re
 
-from . import embedded_devices, schematic_persistence_job, source_handoff
+from . import embedded_devices, schematic_persistence_job, schematic_project_evidence, source_handoff
 from .document_persistence import _current_save_scope
 from .document_source import content_fingerprint, parse_source
 from .schematic_persistence_review import window_key
@@ -33,14 +33,18 @@ def prepare(service, p, workflow):
     plan = load(service, p, workflow)
     if any(k in p for k in ('changes', 'text_patch_job_id', 'placement_job_id', 'replacement_job_id')):
         raise ValueError('Use only the reviewed plan and its exact active page')
-    checked = schematic_persistence_job.prepare(service, {**p, 'expected_fingerprint': plan['fingerprint']})
+    verification = schematic_project_evidence.mode(plan)
+    if p.get('verification', verification) != verification:
+        raise ValueError('Verification method differs from the reviewed plan')
+    checked = schematic_persistence_job.prepare(service, {
+        **p, 'verification': verification, 'expected_fingerprint': plan['fingerprint']})
     if [doc for doc, _ in approved_tabs(checked) if doc != p['document_id']] != plan.get('sibling_ids', []):
         raise ValueError('The plan requires the same open pages and a matching schematic_save_scope approval')
     return checked
 
 
 async def inspect(w, p):
-    p = {**p, 'kind': 'sch'}
+    p = {**p, 'kind': 'sch', 'verification': schematic_project_evidence.mode(p)}
     identity = _identity(w.service, p)
     doc = p['document_id']
     group, opened = await _current_save_scope(w, p)

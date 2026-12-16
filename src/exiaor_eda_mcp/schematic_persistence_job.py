@@ -1,7 +1,7 @@
 """Save one reviewed local schematic and verify a fresh read under the same lease."""
 import re
 
-from . import embedded_devices, eprj3, schematic_reopen_defaults, schematic_save_scope
+from . import embedded_devices, eprj3, schematic_project_evidence, schematic_reopen_defaults, schematic_save_scope
 from .document_close_control import require_exclusive_editor_control
 from .document_persistence import _current_save_scope, wait_saved_scope
 from .schematic_reopen import component_digest, reopen_saved
@@ -15,6 +15,7 @@ def prepare(service, p):
         raise ValueError('Use the edited page fingerprint from schematic_snapshot')
     if p.get('allow_project_save_all') or p.get('save_before_close', True) is not True:
         raise ValueError('Verification saves only one open schematic page')
+    schematic_project_evidence.mode(p)
     instance, lease = _binding(service, p)
     scope = schematic_save_scope.bind(service, p)
     return {**p, '_save_instance': instance, '_save_lease': lease, '_reviewed_scope': scope}
@@ -50,6 +51,7 @@ def _verified_patch(service, p):
             or doc.get('id') != p['document_id'] or doc.get('project_id') != p['project_id']
             or result.get('fingerprint') != p['expected_fingerprint']
             or result.get('effective_target_fingerprint') != p['expected_fingerprint']
+            or result.get('verification', 'folder') != schematic_project_evidence.mode(p)
             or result.get('embedded_devices') != handoff.get('embedded_devices')):
         raise ValueError('The TEXT edit receipt does not match the reviewed page fingerprint')
     original = service.store.get(result['backup_id'])
@@ -134,8 +136,10 @@ async def verify(service, p, *, mutation=None):
     storage = await schematic_save_scope.storage(w, p)
     if scope and storage != scope['project_storage']:
         raise ValueError('Project storage changed after the save preview')
-    if storage != 'folder':
-        raise ValueError('Can only verify persistence for a local folder project')
+    export = schematic_project_evidence.from_export(p)
+    if export != (storage == 'non_folder'):
+        raise ValueError('Use folder verification for a folder project. Non-folder projects require explicit '
+                         'verification=project_export and project download access for editor readback')
     if (await w.schematic_native(p, 'canvas'))['canvas']['state'] != 'ready':
         raise ValueError('Edited schematic canvas is not ready')
     edited = await check_source()
@@ -189,7 +193,7 @@ async def verify(service, p, *, mutation=None):
         embedded = await embedded_devices.capture(w, p, edited['source'], native,
                                                   track_all=True, placed=placement['placement_ids'])
     else:
-        full = bool(schematic_reopen_defaults.attribute_owners(native)) and not edit
+        full = export or bool(schematic_reopen_defaults.attribute_owners(native)) and not edit
         embedded = await embedded_devices.capture(w, p, edited['source'], native, track_all=full)
     if mutation:
         expected = edited['fingerprint']
@@ -206,21 +210,24 @@ async def verify(service, p, *, mutation=None):
     await check_source()
     fingerprints = {doc: expected, **{k: v['fingerprint'] for k, v in siblings.items()}}
     proof = dict(schematic_id=group, opened=opened, source_fingerprints=fingerprints)
+    if export and await schematic_save_scope.storage(w, p) != storage:
+        raise ValueError('Project storage changed before saving')
     checkpoint('saving')
     if await w.api(p, 'sch_Document.save') is not True:
         raise ValueError('Save was not confirmed. Inspect the page and backup before further writes')
     progress['save_acknowledged'] = True
     service.jobs.checkpoint(job, stage='waiting_for_persistence', **progress)
     persistence = await wait_saved_scope(w, p, list(fingerprints))
-    if persistence['state'] != 'persisted':
-        raise ValueError('Local persistence was not confirmed. The page was left open')
-    progress['persisted'] = True
+    if persistence['state'] != ('not_applicable' if export else 'persisted'):
+        raise ValueError('Native save status does not match the project storage. The page was left open')
+    if not export:
+        progress['persisted'] = True
     checkpoint('checking_saved_source')
     saved = await check_source()
     if embedded:
         await embedded_devices.recheck(w, p, saved['source'], embedded)
 
-    async def verify_disk():
+    async def verify_saved_objects():
         if replacement:
             await schematic_replacement_receipt.check_disk(w, p, group, native, pairs)
         elif mutation == 'remove':
@@ -228,7 +235,12 @@ async def verify(service, p, *, mutation=None):
         elif mutation == 'wires':
             await schematic_wire_job.check_disk(w, p, group, native, edit_details)
 
-    await verify_disk()
+    await verify_saved_objects()
+    exported = None
+    if export:
+        checkpoint('checking_saved_export')
+        exported = await schematic_project_evidence.compare_export(w, p, group, saved['source'])
+        progress['saved_export_checked'] = True
     if scope:
         await schematic_save_scope.visit(w, p, siblings, checkpoint)
     owners = schematic_reopen_defaults.attribute_owners(native) if embedded else {}
@@ -253,7 +265,11 @@ async def verify(service, p, *, mutation=None):
             await embedded_devices.recheck(w, p, reopened['source'], embedded)
         if scope:
             await schematic_save_scope.visit(w, p, siblings, checkpoint)
-        await verify_disk()
+        await verify_saved_objects()
+        if export:
+            checkpoint('checking_reopened_export')
+            if exported != await schematic_project_evidence.compare_export(w, p, group, reopened['source']):
+                raise ValueError('Project export changed across close and reopen')
         if mutation == 'graphics':
             await schematic_graphics_job.readback(w, p, operations)
             edit_details['graphics_verified'] = len(operations)
@@ -263,7 +279,8 @@ async def verify(service, p, *, mutation=None):
             raise ValueError('Schematic scope changed during readback')
         await check_source()
         checkpoint('verified')
-        result = dict(**readback, state='verified', current_state_verified=True, persistence_verified=True,
+        result = dict(**readback, state='verified', current_state_verified=True, persistence_verified=not export,
+                      verification=schematic_project_evidence.mode(p), project_storage=storage,
                       closed=True, project_id=project, schematic_id=group, document_id=doc,
                       expected_fingerprint=saved_fingerprint, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
@@ -271,6 +288,10 @@ async def verify(service, p, *, mutation=None):
         for key in ('verified_marker_caches', 'verified_frame_caches'):
             if progress.get(key):
                 result[key] = progress[key]
+        if export:
+            result.update(editor_roundtrip_verified=True, project_export=exported,
+                          project_export_verified=True,
+                          verification_scope='Reopened editor and matching project exports. Disk and remote sync unconfirmed.')
         result.update(edit_details)
         if scope:
             result.update(scope_id=p['scope_id'], siblings=siblings, siblings_verified=True)
@@ -279,7 +300,8 @@ async def verify(service, p, *, mutation=None):
                           updated_ids=[step['id'] for step in steps], annotations_verified=len(steps),
                           pins_and_wires_unchanged=True)
         if replacement:
-            result.update(replacement, replacement_on_disk_verified=True)
+            result.update(replacement)
+            result['replacement_in_export_verified' if export else 'replacement_on_disk_verified'] = True
         if placement:
             result.update(placement)
         if edit:
