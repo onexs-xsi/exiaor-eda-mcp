@@ -173,6 +173,8 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 **选中与定位**　`selection` 只读当前活动页，`--mouse` 可同时取鼠标位置。`--wait-change 30` 最多等待 30 秒，按选中编号轮询，不能保证捕捉两次采样间的瞬时变化。修改选择时，用 `eda_select` 传入刚读到的 `expected_primitive_ids` 及目标 `primitive_ids`，空数组表示清空。需要定位时加 `zoom=true`。先核对返回的 `selected_verified` 和 `zoomed`。原生操作分多步执行，期间请勿切页或手动变更选择。
 
+**图页管理**　从 `eda_documents` 取得工程、原理图和参考页标识。用 `eda_schematic_page_create` 新增一页。仅当能独占编辑工程时，才传 `exclusive_editor_control=true`。部分桌面端会在新增后报告图页异常，此时工具会核对两个清单、图页归属和空白画布，再为唯一新增页命名。成功时使用 `created_document_id`。如返回 `partial`，先查看 `observed_document_id`、`created_document_id` 和当前目录，避免重复新建。已有页面用 `eda_schematic_page_manage` 改名。用 `eda_schematic_page_reorder` 排序时，`page_ids` 必须恰好包含该原理图的全部图页，每页只出现一次。
+
 **批量图形编辑**　`schematic_graphics_plan` 一次预览 1 至 100 条独立图形操作。坐标为原生 API 的 10 mil 单位。矩形用左上角和宽高，圆用圆心和半径，圆弧依次给起点、弧上参考点和终点，折线给顶点列表。折线没有电气连接。下面是 `changes` 示例。
 
 ```json

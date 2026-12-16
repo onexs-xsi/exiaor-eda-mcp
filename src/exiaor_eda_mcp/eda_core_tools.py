@@ -114,9 +114,10 @@ def register(registrar, settings, request):
         return await request(settings, 'status', {'refresh_cli': True})
 
     @registrar.tool(domain='connection', annotations=create, structured_output=True)
-    async def eda_schematic_page_create(session: str, project_id: str, schematic_id: str, document_id: str, name: str) -> dict[str, Any]:
-        """Create one page in an explicit schematic. document_id must be an existing reference page in that schematic. Returns a job; inspect its result and created_document_id before use. No automatic write retry."""
-        return await request(settings, 'job.submit', {'operation': 'documents.page_create', 'parameters': dict(session=session, project_id=project_id, schematic_id=schematic_id, document_id=document_id, name=name)})
+    async def eda_schematic_page_create(session: str, project_id: str, schematic_id: str, document_id: str, name: str,
+                                        exclusive_editor_control: StrictBool = False) -> dict[str, Any]:
+        """Create one page in an explicit schematic. document_id must be an existing reference page in that schematic. Returns a job; inspect its result and created_document_id before use. Only when no other editor can change this project, set exclusive_editor_control=True to allow naming a uniquely verified new standalone page after a known native error. No automatic write retry."""
+        return await request(settings, 'job.submit', {'operation': 'documents.page_create', 'parameters': dict(session=session, project_id=project_id, schematic_id=schematic_id, document_id=document_id, name=name, exclusive_editor_control=exclusive_editor_control)})
 
     @registrar.tool(domain='connection', annotations=write, structured_output=True)
     async def eda_schematic_page_reorder(session: str, project_id: str, schematic_id: str, document_id: str, page_ids: list[str]) -> dict[str, Any]:

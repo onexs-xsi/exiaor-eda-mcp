@@ -119,3 +119,76 @@ async def test_cached_reference_page_is_explicitly_activated_after_page_creation
         service.call.assert_awaited_once()
         assert not service.extensions['s'].get('force_activation')
     finally:service.store.db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('incident,exclusive,expected', [
+    ('sheet', True, 'created'), ('sheet', False, 'partial'), ('timeout', True, 'partial'),
+    ('drift', True, 'partial'), ('two', True, 'partial'), ('wrong_parent', True, 'partial'),
+    ('stale', True, 'partial'), ('old_id', True, 'partial'), ('lost', True, 'partial'), ('nonempty', True, 'partial'),
+])
+async def test_standalone_page_created_before_native_exception(incident, exclusive, expected):
+    entry = dict(uuid='s', parentProjectUuid='p', parentBoardName=None, page=[
+        dict(uuid='a', name='Signal', parentSchematicUuid='s')])
+    writes = []
+    reads = 0
+
+    async def api(_, path, args=None):
+        nonlocal reads
+        if path == 'dmt_Board.getAllBoardsInfo':
+            return []
+        if path == 'dmt_Project.getCurrentProjectInfo':
+            return {'uuid': 'p'}
+        if path == 'dmt_Schematic.getAllSchematicsInfo':
+            if writes:
+                reads += 1
+                if incident == 'stale' and reads > 1:
+                    entry['page'][0]['name'] = 'Concurrent'
+            return [deepcopy(entry)]
+        if path == 'dmt_Schematic.getSchematicInfo':
+            info = deepcopy(entry)
+            if writes and incident == 'drift':
+                info['page'][0]['name'] = 'Other'
+            return info
+        if path == 'dmt_Schematic.createSchematicPage':
+            writes.append('create')
+            if incident == 'old_id':
+                return 'a'
+            new = dict(uuid='n', name='P1', parentSchematicUuid='x' if incident == 'wrong_parent' else 's')
+            entry['page'].append(new)
+            if incident == 'two':
+                entry['page'].append(dict(new, uuid='n2'))
+            if incident == 'timeout':
+                raise TimeoutError('uncertain')
+            if incident == 'lost':
+                return None
+            raise RuntimeError("Error: TypeError: Cannot read properties of undefined (reading 'sheet')")
+        assert path == 'dmt_Schematic.modifySchematicPageName' and args == ['n', 'New']
+        writes.append('rename')
+        entry['page'][1]['name'] = 'New'
+        return True
+
+    async def management(session, action, params):
+        return await api(None, params['path'], params['args'])
+
+    w = SimpleNamespace(check_target=AsyncMock(), api=api, backup=AsyncMock(return_value={'backup_id': 'b'}),
+                        store=SimpleNamespace(save=lambda *args: 'm'), service=SimpleNamespace(call=management))
+    w.service.activate_target = AsyncMock()
+    blank = dict(fingerprint='empty', records=[dict(type='DOCHEAD', properties=dict(docType='SCH_PAGE', uuid='n')),
+                                               dict(type='CANVAS')])
+    if incident == 'nonempty':
+        blank['records'].append(dict(type='WIRE'))
+    w.capture = AsyncMock(return_value=blank)
+    result = await create_page(w, dict(session='s', project_id='p', document_id='a', schematic_id='s',
+                                       name='New', exclusive_editor_control=exclusive))
+    assert result['state'] == expected and result['backup_id'] == 'b'
+    if expected == 'created':
+        assert result['identity_recovered'] and result['current_state_verified']
+        assert result['created_document_id'] == result['observed_document_id'] == 'n'
+        assert writes == ['create', 'rename']
+    else:
+        assert writes == ['create']
+        if incident != 'nonempty':
+            assert 'created_document_id' not in result
+        if incident in ('sheet', 'timeout', 'lost', 'stale'):
+            assert result['observed_document_id'] == 'n'

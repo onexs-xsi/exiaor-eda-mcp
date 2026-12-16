@@ -135,6 +135,54 @@ async def reorder_pages(workflows,p):
     return {**result,'artifact_id':workflows.store.save('page-reorder-result',result)}
 
 
+def _page_ids(boards):
+    return [p.get('uuid') for b in boards for p in (b.get('schematic') or {}).get('page', [])]
+
+
+def _identified_addition(before, after, old_detail, detail, schematic):
+    """Correlate two independent inventories without attributing a concurrent edit."""
+    previous, current = _page_ids(before), _page_ids(after)
+    added = set(current) - set(previous)
+    if len(added) != 1 or len(set(current)) != len(current):
+        raise ValueError('A single new page identity could not be established')
+    page_id = added.pop()
+    if not isinstance(page_id, str) or not page_id:
+        raise ValueError('Invalid new page identity')
+    item = verify_added_page(before, after, schematic, page_id)
+    entry = verify_added_page([{'schematic': old_detail}], [{'schematic': detail}], schematic, page_id)
+    if item != entry or item.get('parentSchematicUuid') != schematic:
+        raise ValueError('New page differs between schematic inventories')
+    return page_id
+
+
+async def _create_once(w, p, management, before, old_detail, detailed, result):
+    try:
+        key = await management('dmt_Schematic.createSchematicPage', [p['schematic_id']])
+        if not isinstance(key, str) or not key:
+            raise ValueError('Host returned no page identity; inspect the project before retry')
+        if key in _page_ids(before):
+            raise ValueError('Host returned a pre-existing page identity')
+        return key
+    except Exception as error:
+        # V4 can persist P1 and then throw during activation. Never repeat the
+        # call, and never name a candidate on timeout or ambiguous ownership.
+        try:
+            after = await schematic_inventory(w, p, management)
+            detail = await detailed()
+            result['observed_metadata_id'] = w.store.save('page-create-observed', {'boards': after, 'detail': detail})
+            key = _identified_addition(before, after, old_detail, detail, p['schematic_id'])
+            result['observed_document_id'] = key
+            if (p.get('exclusive_editor_control') is True
+                    and str(error).endswith("TypeError: Cannot read properties of undefined (reading 'sheet')")
+                    and any(b.get('standalone') is True and b['schematic']['uuid'] == p['schematic_id'] for b in before)
+                    and after == await schematic_inventory(w, p, management) and detail == await detailed()):
+                result.update(identity_recovered=True, native_create_error=str(error))
+                return key
+        except Exception as read_error:
+            result['readback_error'] = str(read_error)
+        raise
+
+
 async def create_page(workflows, p):
     name = p.get('name', '')
     if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
@@ -148,6 +196,8 @@ async def create_page(workflows, p):
             if not info or info.get('uuid') != p['project_id']:
                 raise ValueError('Active project changed during page creation')
         await project()
+        if p.get('_job_id') and path in ('dmt_Schematic.createSchematicPage', 'dmt_Schematic.modifySchematicPageName'):
+            workflows.service.jobs.checkpoint(p['_job_id'])
         result = await workflows.service.call(p['session'], 'api.call', {'path': path, 'args': args or [], 'document_id': '', 'project_id': p['project_id']})
         await project()
         return result
@@ -155,12 +205,17 @@ async def create_page(workflows, p):
     schematic = selected_schematic(before, p.get('project_id'), p.get('schematic_id'), p.get('document_id'))
     if any(page.get('name') == name for page in schematic.get('page', [])):
         raise ValueError('This page name already exists; inspect/reuse it instead of creating a duplicate')
-    async def detailed_pages():
+    async def detailed():
         info = await management('dmt_Schematic.getSchematicInfo', [p['schematic_id']])
         if not isinstance(info, dict) or info.get('uuid') != p['schematic_id'] or info.get('parentProjectUuid') != p['project_id']:
             raise ValueError('Detailed schematic identity does not match the selected target')
-        return info.get('page', [])
-    if any(display_page_name(page) == name for page in await detailed_pages()):
+        if not isinstance(info.get('page'), list):
+            raise ValueError('Missing detailed page inventory')
+        return info
+    old_detail = await detailed()
+    if [v['uuid'] for v in old_detail['page']] != [v['uuid'] for v in schematic['page']]:
+        raise ValueError('Page inventories do not agree')
+    if any(display_page_name(page) == name for page in old_detail['page']):
         raise ValueError('This displayed page name already exists; inspect/reuse it instead of creating a duplicate')
     metadata_id = workflows.store.save('page-create-before', before)
     backup = await workflows.backup(p)
@@ -169,14 +224,16 @@ async def create_page(workflows, p):
     mutation_attempted = False
     try:
         await workflows.check_target(p)
-        if await schematic_inventory(workflows, p) != before:
+        if await schematic_inventory(workflows, p) != before or await detailed() != old_detail:
             raise ValueError('Project changed before page creation')
         # Only this single documented page operation is exposed; raw management writes remain prohibited.
         mutation_attempted = True
-        new_id = await management('dmt_Schematic.createSchematicPage', [p['schematic_id']])
-        if not isinstance(new_id, str) or not new_id:
-            raise ValueError('Host returned no page identity; inspect the project before retry')
+        new_id = await _create_once(workflows, p, management, before, old_detail, detailed, result)
         result.update(state='partial', created_document_id=new_id)
+
+        async def created_detail():
+            return verify_added_page([{'schematic': old_detail}], [{'schematic': await detailed()}],
+                                     p['schematic_id'], new_id)
         observed = None
         for attempt in range(31):
             observed = await schematic_inventory(workflows, p, management)
@@ -187,8 +244,22 @@ async def create_page(workflows, p):
                 if attempt == 30:
                     raise
                 await asyncio.sleep(.2)
-        detail = next((v for v in await detailed_pages() if v.get('uuid') == new_id), None)
-        if detail is None:raise ValueError('Created page is absent from detailed schematic metadata')
+        detail = await created_detail()
+        if result.get('identity_recovered'):
+            # The failing native path leaves the old tab active. A V4 local
+            # page must be opened before it can be named. Verify the actual
+            # newly loaded source before doing anything to this inferred ID.
+            await workflows.service.activate_target(p['session'], p['project_id'], new_id, explicit=True)
+            new_target = {**p, 'document_id': new_id, 'kind': 'sch'}
+            await workflows.check_target(new_target)
+            blank = await workflows.capture(new_target)
+            if ([r['type'] for r in blank['records']] != ['DOCHEAD', 'CANVAS']
+                    or blank['records'][0]['properties'].get('docType') != 'SCH_PAGE'
+                    or blank['records'][0]['properties'].get('uuid') != new_id
+                    or observed != await schematic_inventory(workflows, p, management)
+                    or detail != await created_detail()):
+                raise ValueError('Recovered page identity or empty canvas could not be verified')
+            result['blank_fingerprint'] = blank['fingerprint']
         if display_page_name(detail) != name:
             accepted = await management('dmt_Schematic.modifySchematicPageName', [new_id, name])
             if accepted is not True:
@@ -196,13 +267,17 @@ async def create_page(workflows, p):
             for attempt in range(31):
                 observed = await schematic_inventory(workflows, p, management)
                 page = verify_added_page(before, observed, p['schematic_id'], new_id)
-                detail = next((v for v in await detailed_pages() if v.get('uuid') == new_id), None)
-                if detail is not None and display_page_name(detail) == name:
+                detail = await created_detail()
+                if display_page_name(detail) == name:
                     break
                 if attempt == 30:
                     raise ValueError('New page name did not survive read-back')
                 await asyncio.sleep(.2)
-        result.update(state='created', name=name, internal_name=page.get('name'), display_name=display_page_name(detail), after_metadata_id=workflows.store.save('page-create-after', observed),
+        if result.get('identity_recovered'):
+            await workflows.check_target(new_target)
+            if (await workflows.capture(new_target))['fingerprint'] != result['blank_fingerprint']:
+                raise ValueError('New page content changed while naming the recovered page')
+        result.update(state='created', current_state_verified=True, name=name, internal_name=page.get('name'), display_name=display_page_name(detail), after_metadata_id=workflows.store.save('page-create-after', observed),
                       verification='Only one page was added to the specified schematic; existing board/page metadata is unchanged.')
     except Exception as error:
         if mutation_attempted:
