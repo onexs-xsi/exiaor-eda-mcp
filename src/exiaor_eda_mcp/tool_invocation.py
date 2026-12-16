@@ -1,5 +1,6 @@
 """Execute registered tools once and optionally follow their durable job receipts."""
 import asyncio
+import re
 import sys
 
 from .tool_commands import UsageError, _dump
@@ -88,14 +89,23 @@ async def _selection_change(server, data, initial, seconds):
 
 
 async def execute(configuration, client, command, name, data, args, receipt):
+    server = registry(configuration, client)
+    return await execute_registered(server, command, name, data, args, receipt)
+
+
+def registry(configuration, client):
     from . import mcp_server
-    from .tool_directory import page
 
     async def request(*pos, **kwargs):
         return await mcp_server.request(*pos, **kwargs, client=client)
 
     server = mcp_server.create_server(configuration, request_handler=request)
     server.bind_authorization()
+    return server
+
+
+async def execute_registered(server, command, name, data, args, receipt):
+    from .tool_directory import page
     visible = await server.list_tools()
     if command == 'tools':
         return page(visible, args.domain, args.query, args.offset, args.limit, tool_domains=server._tool_domains)
@@ -112,7 +122,10 @@ async def execute(configuration, client, command, name, data, args, receipt):
     if missing:
         raise UsageError('Missing tool argument(s) ' + ', '.join(sorted(missing)))
     if name in {'engineering_job_status', 'engineering_job_cancel', 'engineering_job_steps'}:
-        receipt['job_id'] = data['job_id']
+        key = data['job_id']
+        if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', key):
+            raise UsageError('Invalid job identifier')
+        receipt['job_id'] = key
     value = await _call(server, name, data)
     if not isinstance(value, dict):
         return value

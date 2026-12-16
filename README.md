@@ -162,6 +162,15 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 - `call` 和 `job` 支持 `--wait 秒数`。`--progress` 将变化写入标准错误流，标准输出保留单个 JSON 结果。超时后用原编号继续观察。用 `job 编号 --steps` 查看步骤，`job 编号 --cancel` 请求在安全边界取消。取消不会回滚已发生的修改。
 - 退出码 0 表示调用正常返回，包括仅排队的回执。1 表示执行失败、中断或取消，2 表示参数、授权、连接或工具调用错误，3 表示结果需复核，4 表示等待超时。验收时核对 `execution_state`、`result_state`、`acceptance` 和具体读回证据。
 
+**连续调用**　运行 `& $eda pipe --client bench --input .\requests.jsonl --output .\results.jsonl --progress` 时，每行传一个 UTF-8 JSON 对象。省略输入和输出文件可使用标准流。每收到一行便执行一次并立即输出带 `id`、`line`、`exit_code` 和 `result` 的一行结果。以下两行可用于只读查询。
+
+```jsonl
+{"id":"windows","tool":"eda_sessions"}
+{"id":"recent","tool":"engineering_jobs","arguments":{"limit":5}}
+```
+
+同一进程内每行的 `id` 必须唯一，长度为 1 至 80，只用英文字母、数字、点号、下划线或连字符。每行最多 8 MiB。提交的任务默认等待 60 秒，可用 `--wait` 或该行的 `wait` 覆盖。设为 0 时收到排队回执便处理下一行。首个非零退出码会停止后续输入。脚本需要使用上一步的指纹或任务编号时，先读回结果再构造下一行。命令流不回滚，也不重放已提交的写入。
+
 **选中与定位**　`selection` 只读当前活动页，`--mouse` 可同时取鼠标位置。`--wait-change 30` 最多等待 30 秒，按选中编号轮询，不能保证捕捉两次采样间的瞬时变化。修改选择时，用 `eda_select` 传入刚读到的 `expected_primitive_ids` 及目标 `primitive_ids`，空数组表示清空。需要定位时加 `zoom=true`。先核对返回的 `selected_verified` 和 `zoomed`。原生操作分多步执行，期间请勿切页或手动变更选择。
 
 **批量图形编辑**　`schematic_graphics_plan` 一次预览 1 至 100 条独立图形操作。坐标为原生 API 的 10 mil 单位。矩形用左上角和宽高，圆用圆心和半径，圆弧依次给起点、弧上参考点和终点，折线给顶点列表。折线没有电气连接。下面是 `changes` 示例。
@@ -185,7 +194,9 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 在单张可编辑图页和有效租约下，核对预览中的路径、网络和引脚。使用 `schematic_wire_apply` 提交计划，确认独占编辑，连接或删除还要设置 `allow_connectivity_change=true`。核对 `terminal_contacts_verified` 和 `persistence_verified`。这项检查只覆盖当前页。跨页同名网络可能连通，需要单独复核工程网表。总线、分支和不明交点不适用。
 
-**带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。无法判定连接或包含总线时停止。
+**放置后的首次保存**　`component_place` 成功后读取新指纹。将原放置任务编号作为 `placement_job_id` 传给 `schematic_save_reopen_verify`。保持调用方、窗口、工程和图页一致，检查重开后的器件与引脚、网络校验结果，并单独复核图面告警。请分开使用放置回执和文字修改回执。
+
+**带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。单引脚网络端口和电源、地标记可随接点移动、旋转，并校验方向和网络。无法判定连接或包含总线时停止。
 
 ## 系统架构
 

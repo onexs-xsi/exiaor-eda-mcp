@@ -10,7 +10,7 @@ import sys
 
 from .tool_directory import DOMAINS
 
-TOOL_COMMANDS = ('tools', 'schema', 'call', 'sessions', 'documents', 'jobs', 'job', 'artifact', 'selection')
+TOOL_COMMANDS = ('tools', 'schema', 'call', 'sessions', 'documents', 'jobs', 'job', 'artifact', 'selection', 'pipe')
 INPUT_LIMIT = 8 * 1024 * 1024
 
 
@@ -33,7 +33,7 @@ def _parser(command):
         parser.add_argument('--limit', type=int, default=200)
     if command in ('schema', 'call'):
         parser.add_argument('tool', help='Exact name from tools')
-    if command in ('call', 'sessions', 'documents', 'jobs', 'job', 'artifact', 'selection'):
+    if command in ('call', 'sessions', 'documents', 'jobs', 'job', 'artifact', 'selection', 'pipe'):
         parser.add_argument('--client', help='Stable caller label for a multi-command workflow. '
                                              'Default uses OTOOL_CLIENT_ID or the parent shell.')
     if command == 'call':
@@ -68,9 +68,13 @@ def _parser(command):
         group = parser.add_mutually_exclusive_group()
         group.add_argument('--steps', action='store_true', help='Show workflow steps')
         group.add_argument('--cancel', action='store_true', help='Request cancellation at the next safe boundary')
-    if command in ('job', 'call'):
-        parser.add_argument('--wait', type=float, metavar='SECONDS', default=0,
-                            help='Observe a submitted job for up to this long. Never resubmits or cancels on timeout.')
+    if command == 'pipe':
+        parser.description = ('Run CLI tools in order, one JSON object per line with id, tool, arguments and '
+                              'optional wait. A nonzero result stops the input. No requests are replayed.')
+        parser.add_argument('--input', default='-', help='UTF-8 JSON Lines file or - for stdin')
+    if command in ('job', 'call', 'pipe'):
+        parser.add_argument('--wait', type=float, metavar='SECONDS', default=60 if command == 'pipe' else 0,
+                            help='Observe a submitted job for up to this long. Defaults to 60 for pipe, 0 otherwise. No retries or cancellation.')
         parser.add_argument('--progress', action='store_true', help='Stream progress changes as JSON lines on stderr')
     return parser
 
@@ -91,6 +95,22 @@ def _number(text):
     return value
 
 
+def _read_json(raw):
+    if len(raw) > INPUT_LIMIT:
+        raise UsageError('Input exceeds 8 MiB')
+    try:
+        data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_pairs,
+                          parse_constant=_number, parse_float=_number)
+        if not isinstance(data, dict):
+            raise UsageError('Expected one JSON object')
+        json.dumps(data, ensure_ascii=False).encode('utf-8')
+        return data
+    except UsageError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise UsageError('Cannot read one valid UTF-8 JSON object') from exc
+
+
 def _arguments(args):
     data = {}
     if args.input is not None or args.json is not None:
@@ -102,13 +122,7 @@ def _arguments(args):
                     raw = stream.read(INPUT_LIMIT + 1)
             else:
                 raw = args.json.encode('utf-8')
-            if len(raw) > INPUT_LIMIT:
-                raise UsageError('Input exceeds 8 MiB')
-            data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_pairs,
-                              parse_constant=_number, parse_float=_number)
-            if not isinstance(data, dict):
-                raise UsageError('Expected one JSON object')
-            json.dumps(data, ensure_ascii=False).encode('utf-8')
+            data = _read_json(raw)
         except UsageError:
             raise
         except (OSError, ValueError, RecursionError) as exc:
@@ -167,6 +181,32 @@ def _dump(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
 
+def tool_error(exc, configuration, receipt):
+    from .log_records import message
+    from .transport import RequestError, ServiceStoppedError
+    from mcp.server.mcpserver.exceptions import ToolError
+    from pydantic import ValidationError
+    cause = exc.__cause__
+    reason = getattr(cause, 'code', None) or type(exc).__name__
+    if isinstance(cause, ValidationError):
+        # Never echo opaque input_value or model repr from a validation failure.
+        fields = ['.'.join(map(str, e['loc'])) + ' (' + e['type'] + ')'
+                  for e in cause.errors(include_input=False, include_url=False, include_context=False)[:8]]
+        reason, detail = 'invalid_arguments', 'Invalid tool arguments: ' + ', '.join(fields)
+    elif isinstance(cause, (RequestError, ServiceStoppedError)):
+        detail = cause
+    elif isinstance(exc, (ToolError, UsageError, PermissionError)):
+        detail = exc
+    else:
+        detail = 'Tool could not complete. Check the local logs.'
+    value = dict(state='error', reason=reason, message=message(detail, (configuration.token,)), **receipt)
+    if isinstance(cause, RequestError) and cause.trace_id:
+        value['trace_id'] = cause.trace_id
+    if receipt.get('job_id'):
+        value['next'] = 'Read this job again. Do not resubmit the operation.'
+    return value
+
+
 def tool_command(argv, configuration):
     command = argv[0]
     receipt = {}
@@ -184,19 +224,15 @@ def tool_command(argv, configuration):
         destination = args.output.open('x', encoding='utf-8') if args.output else nullcontext(sys.stdout)
         with destination as output:
             try:
+                if command == 'pipe':
+                    from .tool_stream import stream
+                    return asyncio.run(stream(configuration, client, args, output, receipt))
                 value = asyncio.run(execute(configuration, client, command, name, data, args, receipt))
                 code = exit_code(value)
             except Exception as exc:
-                from .log_records import message
-                from mcp.server.mcpserver.exceptions import ToolError
-                cause = exc.__cause__
-                code = 2
-                kind = getattr(cause, 'code', None) or type(exc).__name__
-                detail = message(exc, (configuration.token,)) if isinstance(
-                    exc, (ToolError, UsageError, PermissionError)) else 'Tool could not complete. Check the local logs.'
-                value = dict(state='error', reason=kind, message=detail, **receipt)
-                if receipt.get('job_id'):
-                    value['next'] = 'Read this job again. Do not resubmit the operation.'
+                if command == 'pipe' and isinstance(exc, OSError):
+                    raise
+                value, code = tool_error(exc, configuration, receipt), 2
             print(_dump(value), file=output, flush=True)
         return code
     except KeyboardInterrupt:

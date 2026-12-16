@@ -28,7 +28,7 @@ def main():
         raise SystemExit(project_command(sys.argv[1:], settings().directory))
     parser = argparse.ArgumentParser(prog='exiaor-eda-mcp',
                                      epilog='Use tools to discover commands, schema TOOL for inputs, '
-                                            'call TOOL --input FILE to run one, and job ID --wait 60 for progress.')
+                                            'call TOOL --input FILE to run one, pipe for JSON Lines, and job ID --wait 60 for progress.')
     parser.add_argument('command', nargs='?', default='ui', choices=['ui', 'serve', 'service', 'doctor', 'check-update', 'telemetry', 'index-api', 'start', 'stop', 'restart', 'migrate-profile', 'configure-mcp', 'render-svg', *COMMANDS, *TOOL_COMMANDS])
     parser.add_argument('--source', type=Path)
     parser.add_argument('--target', type=Path)
