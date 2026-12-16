@@ -1,6 +1,6 @@
 {
   "name": "otool-eda-link",
-  "version": "0.3.13",
+  "version": "0.3.16",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
