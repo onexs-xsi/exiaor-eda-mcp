@@ -4,7 +4,7 @@
 
 ## 从干净检出运行测试
 
-使用 [README](README.md#从源码运行) 中的命令同步依赖、检查类型并构建扩展。自动化测试无需打开工作台或真实工程。在项目根目录用独立 PowerShell 终端执行以下命令，关闭此终端即可结束测试环境设置。
+使用 [README](README.md#从源码运行) 中的命令同步依赖、检查类型并验证官方 CLI 适配器。自动化测试无需打开工作台或真实工程。在项目根目录用独立 PowerShell 终端执行以下命令，关闭此终端即可结束测试环境设置。
 
 ```powershell
 $env:OTOOL_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
@@ -17,15 +17,8 @@ if ($LASTEXITCODE) { throw '独立 Python 运行时准备失败' }
 uv run --frozen python -m pytest -q
 if ($LASTEXITCODE) { throw 'Python 测试失败' }
 
-Push-Location extension
-try {
-    foreach ($test in (Get-ChildItem -File -Filter 'test-*.mjs' | Sort-Object Name)) {
-        node $test.Name
-        if ($LASTEXITCODE) { throw $test.Name }
-    }
-} finally {
-    Pop-Location
-}
+node extension/test-cli-host.mjs
+if ($LASTEXITCODE) { throw 'CLI 适配器测试失败' }
 ```
 
 首次准备独立解释器会下载并校验官方归档，已有归档时可在准备命令中加 `--archive <归档路径>`。这一步应在 Python 测试前完成。运行时、测试配置和缓存不进仓库。
@@ -45,7 +38,7 @@ g++ -std=c++17 -O3 -shared -static -s '-Wl,--no-insert-timestamp' src/exiaor_eda
 
 - 使用合成工程和虚构数据。影响写入的变更需覆盖失败、取消、结果不确定以及原生回读。安全问题按 [SECURITY.md](SECURITY.md) 处理。
 - 授权测试应验证首次默认勾选但尚未上报、明确确认后才启用、拒绝和关闭均退出、撤回后停止服务。用模拟接收端验证同机多实例、升级、重复投递和离线行为。禁止自动替用户授权。
-- Windows 发布前在干净环境中运行 `uv run --frozen python scripts/release.py build` 和 `uv run --frozen python scripts/verify_windows_bundle.py`。构建脚本会重新安装插件依赖、检查类型、构建扩展、运行全部扩展测试并打包桌面端。不要覆盖正在使用或已经发布的版本。
+- Windows 发布前在干净环境中运行 `uv run --frozen python scripts/release.py build` 和 `uv run --frozen python scripts/verify_windows_bundle.py`。构建脚本会安装锁定的 TypeScript 依赖、检查类型、测试直连入口，并将校验过的适配器打包进桌面端。不要覆盖正在使用或已经发布的版本。
 - 核对版本、清单、文件摘要及对应源码。签名私钥保存在仓库外。发布包须附对应源码，变更网络服务时应保留用户获取相应源代码的途径。
 
 ## 问题报告回归
