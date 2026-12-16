@@ -83,9 +83,9 @@ def build(page, parts, pins, wires, proof, requested):
     source, _ = _hydrate(page['source'], parts, proof['embedded_ids'])
     rows = source_records(source)
     doc = page['document']['id']
-    _guard(rows, doc)
+    _guard(rows, doc, proof)
     source = _prune(rows, remove, removed_pins)
-    _guard(source_records(source), doc)
+    _guard(source_records(source), doc, proof)
     parsed = parse_source(source, page['document'], 'sch')
     remaining = [part for part in parts if part['PrimitiveId'] not in remove]
     wanted = _model(remaining, {k: v for k, v in pins.items() if k not in remove}, parsed, wires)
@@ -100,10 +100,10 @@ async def preview(service, p):
     p, identity, group, opened, before, parts, proof, pins, wires = await common.inspect(w, p)
     _, changes, wanted, target = await asyncio.to_thread(build, before, parts, pins, wires, proof, p.get('primitive_ids'))
     await common.check_preview(w, p, identity, group, opened, before)
-    sibling_ids = [doc for doc, _ in opened if doc != p['document_id']]
-    plan = dict(verification=p['verification'], sibling_ids=sibling_ids, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
+    scope = common.preview_scope(p, opened, proof)
+    plan = dict(**scope, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
                 remove=changes, target_fingerprint=target, wanted=wanted)
-    return dict(state='planned', verification=p['verification'], sibling_ids=sibling_ids, plan_id=w.store.save(WORKFLOW, plan), fingerprint=before['fingerprint'],
+    return dict(state='planned', **scope, plan_id=w.store.save(WORKFLOW, plan), fingerprint=before['fingerprint'],
                 schematic_id=group, remove=changes, remaining_components=len(parts) - len(changes),
                 wire_count=len(wires), scope='Only the listed page instances. Review BOM and cross-sheet nets separately.')
 

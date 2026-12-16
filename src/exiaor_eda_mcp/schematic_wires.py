@@ -160,7 +160,7 @@ def build(snapshot, components, pins, wires, proof, changes):
         raise ValueError('Bus-aware editing is required on this page')
     source, _ = _hydrate(snapshot['source'], components, proof['embedded_ids'])
     rows = source_records(source)
-    _guard(rows, snapshot['document']['id'])
+    _guard(rows, snapshot['document']['id'], proof)
     terms = terminals(components, pins)
     before = contacts(snapshot, terms)
     _wire_model(snapshot, wires)
@@ -218,6 +218,8 @@ def build(snapshot, components, pins, wires, proof, changes):
                     raise ValueError('Rerouting cannot move endpoints')
                 reroutes.append(dict(primitive_id=key, line=lines))
                 attrs = [r for r in group if r['key'][0] == 'ATTR' and r['properties'].get('key') == 'NET']
+                if net:
+                    attrs = [r for r in attrs if r['properties'].get('value') != '']
                 if len(attrs) > 1 or ('label' in change and not attrs):
                     raise ValueError('Expected a unique NET attribute')
                 if attrs and net:
@@ -252,7 +254,7 @@ def build(snapshot, components, pins, wires, proof, changes):
             raise ValueError('Connections require pins without NC marks or previous wire contacts')
     _wire_rows(rows, reroutes, fingerprint([snapshot['fingerprint'], operations]))
     result = _text(rows)
-    _guard(source_records(result), snapshot['document']['id'])
+    _guard(source_records(result), snapshot['document']['id'], proof)
     parsed = parse_source(result, snapshot['document'], 'sch')
     after = contacts(parsed, terms)
     if before['crossings'] != after['crossings'] or expected != after['pins']:

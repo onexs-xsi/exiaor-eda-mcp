@@ -24,6 +24,12 @@ def _disk_match(old, stored):
         return False
     if data.get('y') is not None:
         data['y'] = -data['y']
+    # V4 creates an empty hidden marker linkage at layer zero, serializes
+    # explicit null, and numbers the attribute when reopening the page.
+    if (old.get('key') == 'Relevance' and old.get('value') == '[]' and type(old.get('zIndex')) is int
+            and old['zIndex'] == 0 and 'zIndex' in data and data['zIndex'] is None
+            and all(k in old and old[k] is None for k in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible'))):
+        data['zIndex'] = 0
     # A newly generated Unique ID has no label. Depending on when V4
     # serializes it, the original -5 placeholder is stored as explicit null.
     if (old.get('key') == 'Unique ID' and old.get('zIndex') == -5

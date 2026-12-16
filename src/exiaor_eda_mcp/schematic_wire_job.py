@@ -4,6 +4,7 @@ import asyncio
 from . import embedded_devices, schematic_live_inventory, schematic_source_job as common, schematic_wires as wires
 from .schematic_pose import _wire_model
 from .store import fingerprint
+from .text_patch import source_records
 
 WORKFLOW = 'schematic-wires'
 
@@ -39,13 +40,13 @@ async def preview(service, p):
     _, ops, wanted, target = await asyncio.to_thread(
         wires.build, before, components, pins, native, proof, p.get('changes'))
     await common.check_preview(w, p, identity, group, opened, before)
-    sibling_ids = [doc for doc, _ in opened if doc != p['document_id']]
-    plan = dict(verification=p['verification'], sibling_ids=sibling_ids, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
+    scope = common.preview_scope(p, opened, proof)
+    plan = dict(**scope, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
                 changes=p['changes'], target_fingerprint=target, operations=ops, wanted=wanted)
     key = w.store.save(WORKFLOW, plan)
     terms = wires.terminals(components, pins)
     affected = {k for op in ops for k in op['terminal_ids']}
-    return dict(state='planned', verification=p['verification'], sibling_ids=sibling_ids, plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
+    return dict(state='planned', **scope, plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
                 component_count=len(components), pin_count=proof['pin_count'], wire_count=proof['wire_count'],
                 changes=ops, terminals={key: terms[key] for key in sorted(affected)}, units='10mil',
                 connectivity_change=wanted['connectivity_changed'],
@@ -59,6 +60,26 @@ def prepare(service, p):
     return common.prepare(service, p, WORKFLOW)
 
 
+def _retained(proof, source, operations, wanted):
+    retained = {**proof, 'component_digest': wanted.get('component_digest', proof['component_digest'])}
+    deleted = {op['primitive_id'] for op in operations if op['action'] == 'delete' and op['net']}
+    if deleted:
+        hidden = set(proof.get('anchored_hidden_net_ids', []))
+        empty = proof.get('empty_secondary_labels', 0)
+        for row in source_records(source):
+            props = row['properties']
+            if (row['key'][0] == 'ATTR' and props.get('key') == 'NET' and props.get('parentId') in deleted):
+                hidden.discard(row['key'][1])
+                if props.get('value') == '':
+                    empty -= 1
+        for key, value in [('anchored_hidden_net_ids', sorted(hidden)), ('empty_secondary_labels', empty)]:
+            if value:
+                retained[key] = value
+            else:
+                retained.pop(key, None)
+    return retained
+
+
 async def apply(w, p, before, components, group, checkpoint, exact_scope, progress):
     plan = common.load(w.service, p, WORKFLOW)
     proof, pins, native = await embedded_devices.measure(w, p, before['source'], components)
@@ -68,12 +89,12 @@ async def apply(w, p, before, components, group, checkpoint, exact_scope, progre
         wires.build, before, components, pins, native, proof, plan['changes'])
     if plan['target_fingerprint'] != target or fingerprint(plan['operations']) != fingerprint(ops) or wanted != plan['wanted']:
         raise ValueError('Wire preview no longer matches the active page')
+    retained = _retained(proof, before['source'], ops, wanted)
     after, defaults, receipt = await common.write(w, p, before, group, checkpoint, exact_scope, progress,
                                                   source, WORKFLOW, 'wires', components=components)
     current = await w.api(p, 'sch_PrimitiveComponent.getAll')
     result, pins, native = await embedded_devices.measure(w, p, after['source'], current)
-    retained = {**proof, 'component_digest': wanted.get('component_digest', proof['component_digest'])}
-    if any(result[k] != v for k, v in retained.items() if k not in ('wire_digest', 'wire_count')):
+    if result != {**retained, 'wire_digest': result['wire_digest'], 'wire_count': result['wire_count']}:
         raise ValueError('Wire edit changed a component, pin or project outside the reviewed network')
     geometry = wires.contacts(after, wires.terminals(current, pins))
     if (_wire_model(after, native) != wanted['wire_properties']
@@ -104,6 +125,8 @@ async def check_disk(w, p, group, parts, details):
     for attr in page.get('ATTR', {}).values():
         field = (attr.get('parentId'), attr.get('key'))
         if field in fields:
+            if field[1] == 'NET' and attr.get('value') == '':
+                continue
             if field in seen or attr.get('value') != fields[field]:
                 raise ValueError(f'Conflicting network names {location}')
             seen.add(field)

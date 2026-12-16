@@ -247,7 +247,11 @@ def _attrs(rows, keys):
         owner = _text(attr.get('parentId'))
         value = _text(attr.get('value'))
         if key in result[owner] and result[owner][key] != value:
-            raise ValueError('同一对象的属性值冲突')
+            if key == 'NET' and owner in rows.get('WIRE', {}) and '' in (value, result[owner][key]):
+                # A second, empty display label does not rename the wire.
+                value = value or result[owner][key]
+            else:
+                raise ValueError('同一对象的属性值冲突')
         result[owner][key] = value
     return result
 

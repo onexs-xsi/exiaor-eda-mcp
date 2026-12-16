@@ -14,6 +14,8 @@ FIELDS = {'action', 'primitive_id', 'terminal_ids', 'net', 'new_net'}
 def _field(rows, owner, key, old, new):
     matches = [r for r in rows if r['key'][0] == 'ATTR' and r['properties'].get('parentId') == owner
                and r['properties'].get('key') == key]
+    if key == 'NET' and old:
+        matches = [r for r in matches if r['properties'].get('value') != '']
     if len(matches) != 1 or matches[0]['properties'].get('value') != old:
         raise ValueError(f'Expected exactly one matching {key} field on {owner}')
     matches[0]['properties']['value'] = new

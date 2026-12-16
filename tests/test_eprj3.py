@@ -292,3 +292,17 @@ def test_editor_blank_exception_never_excuses_incomplete_or_orphaned_records(pro
     index, page = project
     page.write_text('\n'.join([head(), row('META', 'META', title='ADC', schematic='s'), extra]), encoding='utf-8')
     assert eprj3.inspect_eprj3(index, allow_empty=True)['state'] == 'incomplete'
+
+
+@pytest.mark.parametrize('created_first', [True, False])
+def test_empty_secondary_net_labels_never_replace_the_wire_name(project, created_first):
+    index, page = project
+    first = attr('a7', 'w', 'NET', '~TX')
+    second = attr('extra', 'w', 'NET', '')
+    rows = [second, first] if created_first else [first, second]
+    page.write_text(page.read_text('utf8').replace(first, '\n'.join(rows)),encoding='utf8')
+    report = eprj3.inspect_eprj3(index)
+    assert report['state'] == 'complete' and report['pages'][0]['wires'][0]['net'] == '~TX'
+    append(page, attr('bad', 'w', 'NET', 'RX'))
+    with pytest.raises(ValueError, match='冲突'):
+        eprj3.inspect_eprj3(index)

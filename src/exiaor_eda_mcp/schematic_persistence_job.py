@@ -285,7 +285,7 @@ async def verify(service, p, *, mutation=None):
                       expected_fingerprint=saved_fingerprint, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
-        for key in ('verified_marker_caches', 'verified_frame_caches'):
+        for key in ('verified_marker_caches', 'verified_frame_caches', 'net_visibility_differences'):
             if progress.get(key):
                 result[key] = progress[key]
         if export:

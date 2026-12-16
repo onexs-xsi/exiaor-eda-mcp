@@ -111,3 +111,15 @@ async def test_independent_disk_proof_for_wire_and_global_marker(monkeypatch, fa
     else:
         with pytest.raises(ValueError, match='disk'):
             await check
+
+
+def test_empty_secondary_label_is_kept_but_does_not_hide_or_rename_the_wire():
+    page, parts, pins, wires = sheet()
+    extra = '{"type":"ATTR","id":"spare"}||{"parentId":"one","key":"NET","value":"","valueVisible":true}'
+    before = snapshot(page['source'] + '|\n' + extra)
+    assert before['wire'][0]['attributes']['NET'] == 'one'
+    source, _, _, _ = schematic_wires.build(before, parts, pins, wires, PROOF, [RENAME])
+    assert extra in source and snapshot(source)['wire'][0]['attributes']['NET'] == 'SCL_MAIN'
+    conflicting = snapshot(before['source'].replace('"value":""', '"value":"conflict"'))
+    with pytest.raises(ValueError, match='exactly one'):
+        schematic_wires.build(conflicting, parts, pins, wires, PROOF, [RENAME])

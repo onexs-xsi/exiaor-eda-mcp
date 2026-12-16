@@ -20,12 +20,12 @@ async def preview(w, p):
     _, geometry, wanted, target = await asyncio.to_thread(
         schematic_pose.build, before, components, pins, wires, proof, changes, routing)
     await schematic_source_job.check_preview(w, p, identity, group, opened, before)
-    sibling_ids = [doc for doc, _ in opened if doc != p['document_id']]
-    plan = dict(verification=p['verification'], sibling_ids=sibling_ids, workflow='component-pose', identity=identity, fingerprint=before['fingerprint'],
+    scope = schematic_source_job.preview_scope(p, opened, proof)
+    plan = dict(**scope, workflow='component-pose', identity=identity, fingerprint=before['fingerprint'],
                 changes=changes, routing=routing, proof=proof, target_fingerprint=target,
                 geometry=geometry, wanted=wanted)
     key = w.store.save('schematic-component-pose', plan)
-    return dict(state='planned', verification=p['verification'], sibling_ids=sibling_ids, plan_id=key, fingerprint=plan['fingerprint'], routing=routing,
+    return dict(state='planned', **scope, plan_id=key, fingerprint=plan['fingerprint'], routing=routing,
                 schematic_id=group, component_count=len(components), pin_count=proof['pin_count'],
                 wire_count=len(wires), terminal_digest=wanted['terminals'], **geometry)
 

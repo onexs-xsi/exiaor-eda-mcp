@@ -242,7 +242,7 @@ async def capture(w, p, source, components, *, renames=None, track_all=False, pl
     return proof
 
 
-async def measure(w, p, source, components, *, renames=None, track_all=True, placed=(), replaced=None):
+async def measure(w, p, source, components, *, renames=None, track_all=True, placed=(), replaced=None, display=None):
     """Return the very same native pin and wire samples used for verification."""
     from . import schematic_project_evidence as evidence
     index = await evidence.location(w, p)
@@ -260,10 +260,17 @@ async def measure(w, p, source, components, *, renames=None, track_all=True, pla
                             renames=renames, track_all=track_all, placed=placed, replaced=replaced,
                             export=evidence.from_export(p))
     _require(index == await evidence.location(w, p), 'local project changed')
-    if evidence.from_export(p):
-        proof['project_export_identity_verified'] = True
     if track_all:
         proof['all_parts_verified'] = True
+        from . import schematic_net_display
+        if display is not None:
+            display.extend(schematic_net_display.differences(source, docs['SCH_PAGE'][doc]))
+        if any(c['ComponentType'] in MARKERS for c in components):
+            confirmed = schematic_net_display.anchored(source, components, pin_rows, wires)
+            if confirmed:
+                proof['anchored_hidden_net_ids'] = confirmed
+    if evidence.from_export(p):
+        proof['project_export_identity_verified'] = True
     return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}, pin_rows, wires
 
 

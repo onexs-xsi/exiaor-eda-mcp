@@ -40,6 +40,7 @@ def prepare(service, p, workflow):
         **p, 'verification': verification, 'expected_fingerprint': plan['fingerprint']})
     if [doc for doc, _ in approved_tabs(checked) if doc != p['document_id']] != plan.get('sibling_ids', []):
         raise ValueError('The plan requires the same open pages and a matching schematic_save_scope approval')
+    checked['_reviewed_display'] = plan.get('net_visibility_differences', [])
     return checked
 
 
@@ -54,8 +55,16 @@ async def inspect(w, p):
     if p.get('expected_fingerprint', before['fingerprint']) != before['fingerprint']:
         raise ValueError('Schematic changed before preview')
     components = await w.api(p, 'sch_PrimitiveComponent.getAll')
-    proof, pins, wires = await embedded_devices.measure(w, p, before['source'], components)
+    p['_net_display'] = []
+    proof, pins, wires = await embedded_devices.measure(w, p, before['source'], components, display=p['_net_display'])
     return p, identity, group, opened, before, components, proof, pins, wires
+
+
+def preview_scope(p, opened, proof):
+    return dict(verification=p['verification'],
+                sibling_ids=[doc for doc, _ in opened if doc != p['document_id']],
+                net_visibility_differences=p['_net_display'],
+                anchored_hidden_net_ids=proof.get('anchored_hidden_net_ids', []))
 
 
 async def check_preview(w, p, identity, group, opened, before):
@@ -69,6 +78,13 @@ async def write(w, p, before, group, checkpoint, exact_scope, progress, source, 
     job = p['_job_id']
     progress.update(edit_backup_id=backup['backup_id'], plan_id=p['plan_id'])
     w.service.jobs.update(job, **progress)
+    from .schematic_net_display import differences
+    stored = await schematic_project_evidence.page(w, p, group)
+    reviewed = p['_reviewed_display']
+    if differences(before['source'], stored) != reviewed:
+        raise ValueError('Network label visibility changed since preview. Review the current page again')
+    if reviewed:
+        progress['net_visibility_differences'] = reviewed
     if (backup['fingerprint'] != before['fingerprint']
             or await exact_scope() != (group, approved_tabs(p))):
         raise ValueError('Target or scope changed during edit backup')

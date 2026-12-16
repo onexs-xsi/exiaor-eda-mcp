@@ -37,12 +37,17 @@ def parse_source(source: str, document: dict, kind: str) -> dict:
         else:
             records.append({'type': 'UNRECOGNIZED', 'raw': header})
     sections = defaultdict(list)
+    wire_ids = {r.get('id') for r in records if r['type'] == 'WIRE' and isinstance(r.get('id'), str)}
     attributes = defaultdict(dict)
     for record in records:
         if record['type'] == 'ATTR' and isinstance(record.get('properties'), dict):
             props = record['properties']
             if props.get('parentId') and props.get('key'):
-                attributes[props['parentId']][props['key']] = props.get('value')
+                fields = attributes[props['parentId']]
+                # Keep secondary empty ATTR records without hiding the primary wire name.
+                if not (props['key'] == 'NET' and props.get('value') == ''
+                        and props['parentId'] in wire_ids and fields.get('NET')):
+                    fields[props['key']] = props.get('value')
         sections[record['type'].lower()].append(record)
     for record in records:
         if record.get('id') in attributes:

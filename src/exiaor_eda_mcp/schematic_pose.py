@@ -266,9 +266,8 @@ def build(snapshot, components, pins, wires, proof, changes, routing):
         raise ValueError('A complete native schematic and supported routing mode are required')
     if any('BUS' in row['type'] for row in snapshot['records']):
         raise ValueError('A page containing buses needs bus-aware routing')
-    if any(a['properties'].get('key') == 'NET' and a['properties'].get('valueVisible') is False
-           and a['properties'].get('value') for a in snapshot.get('attr', [])):
-        raise ValueError('The host may expose hidden wire names on reload. No source change was made')
+    from .schematic_net_display import guard
+    guard(source_records(snapshot['source']), proof)
     ids = [r['key'][1] for r in source_records(snapshot['source']) if r['key'][1] is not None]
     if len(ids) != len(set(ids)):
         raise ValueError('Source identity is reused across record types')

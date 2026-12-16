@@ -87,3 +87,54 @@ def test_marker_label_can_move_but_cannot_reassign_the_net():
     for fields in [dict(value='two'), dict(valueVisible=False)]:
         with pytest.raises(ValueError, match='position only'):
             plan(page, parts, [dict(change, **fields)])
+
+
+@pytest.mark.parametrize('kind', ['netflag', 'netport'])
+@pytest.mark.parametrize('fault', ['off_wire', 'marked_nc', 'net', 'second', 'visible_key', None])
+def test_only_measured_matching_markers_unlock_a_hidden_net(kind, fault):
+    from exiaor_eda_mcp import schematic_graphics, schematic_net_display as display
+    page, parts, pins, wires = marker_page(kind)
+    source = page['source'].replace('"valueVisible": true', '"valueVisible": false, "keyVisible": false', 1)
+    if fault == 'net':
+        parts[-1]['Net'] = 'unrelated'
+    if fault == 'off_wire':
+        pins['m'][0]['Y'] += 1
+    if fault == 'marked_nc':
+        pins['m'][0]['NoConnected'] = True
+    if fault == 'second':
+        parts.append(dict(parts[-1], PrimitiveId='second'))
+        pins['second'] = [dict(pins['m'][0], PrimitiveId='second-1')]
+        source += '|\n{"type":"COMPONENT","id":"second"}||{"x":280,"y":-100}'
+    if fault == 'visible_key':
+        source = source.replace('"keyVisible": false', '"keyVisible": true', 1)
+    ids = display.anchored(source, parts, pins, wires)
+    approved = dict(PROOF, anchored_hidden_net_ids=ids)
+    change = [dict(kind='text', action='create', text='Note', x=450, y=240)]
+    if fault:
+        assert ids == []
+        with pytest.raises(ValueError, match='hidden wire'):
+            schematic_graphics.build(snapshot(source), parts, approved, change)
+    else:
+        assert ids == ['one-net']
+        rendered, _, _ = schematic_graphics.build(snapshot(source), parts, approved, change)
+        assert display.hidden(source_records(source)) == display.hidden(source_records(rendered))
+
+
+def test_visibility_preview_reports_saved_and_editor_values_per_matching_wire():
+    from exiaor_eda_mcp import schematic_net_display as display
+    page, _, _, _ = marker_page()
+    label = dict(key='NET', parentId='one', value='one', valueVisible=False)
+    assert display.differences(page['source'], {'ATTR': {'one-net': label}}) == [
+        dict(attribute_id='one-net', wire_id='one', net='one', editor_visible=True, stored_visible=False)]
+    assert not display.differences(page['source'], {'ATTR': {'one-net': dict(label, parentId='other')}})
+
+
+def test_removing_wire_excludes_only_its_own_display_evidence():
+    from exiaor_eda_mcp.schematic_wire_job import _retained
+    page, _, _, _ = marker_page()
+    source = page['source'] + '|\n{"type":"ATTR","id":"second"}||{"key":"NET","value":"","parentId":"one"}'
+    proof = dict(component_digest='same', anchored_hidden_net_ids=['one-net','other'], empty_secondary_labels=1)
+    operations = [dict(primitive_id='one', action='delete', net='one')]
+    expected = _retained(proof, source, operations, {})
+    assert expected == dict(component_digest='same', anchored_hidden_net_ids=['other'])
+    assert _retained(proof, source, [], {}) == proof and proof['empty_secondary_labels'] == 1

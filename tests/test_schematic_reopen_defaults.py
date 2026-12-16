@@ -147,3 +147,22 @@ def test_replaced_device_template_layers_do_not_mask_other_changes(case):
     else:
         with pytest.raises(ValueError):
             serialized_defaults(*args)
+
+
+@pytest.mark.parametrize('fault', ['moved', 'visible', 'linked', 'old_layer', 'saved_layer', 'missing', None])
+def test_empty_flag_relevance_layer_requires_explicit_saved_null(fault):
+    old = dict(parentId='f', key='Relevance', value='[]', zIndex=0,
+               x=None, y=None, rotation=None, keyVisible=None, valueVisible=None)
+    if fault == 'visible': old['keyVisible'] = True
+    if fault == 'linked': old['value'] = '["foreign"]'
+    if fault == 'moved': old['x'] = 0
+    if fault == 'old_layer': old['zIndex'] = 5
+    changed = dict(old, strikeout=False, zIndex=12)
+    disk = dict(old, yAxisDirection='up', zIndex=2 if fault == 'saved_layer' else None)
+    if fault == 'missing': disk.pop('zIndex')
+    args = (source({'r': old}), source({'r': changed}), {'ATTR': {'r': disk}}, {'f': {'Relevance'}})
+    if fault:
+        with pytest.raises(ValueError):
+            serialized_defaults(*args)
+    else:
+        assert serialized_defaults(*args)['attributes'][0]['new_z'] == 12

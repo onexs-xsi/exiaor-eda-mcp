@@ -100,16 +100,15 @@ def _modify(kind, props, patch):
             props['points'] = [dict(x=x, y=y) for x, y in points]
 
 
-def _guard(rows, document):
+def _guard(rows, document, proof):
     heads = [r['properties'] for r in rows if r['key'][0] == 'DOCHEAD']
     if len(heads) != 1 or heads[0].get('uuid') != document or heads[0].get('docType') != 'SCH_PAGE':
         raise ValueError('Expected the specified native schematic page')
     ids = [row['key'][1] for row in rows if row['key'][1] is not None]
     if len(set(ids)) != len(ids):
         raise ValueError('Ambiguous source identity')
-    if any(r['key'][0] == 'ATTR' and r['properties'].get('key') == 'NET'
-           and r['properties'].get('value') and r['properties'].get('valueVisible') is False for r in rows):
-        raise ValueError('Reload could expose a hidden wire name. No source change was made')
+    from .schematic_net_display import guard
+    guard(rows, proof)
 
 
 def build(snapshot, components, proof, changes):
@@ -117,7 +116,7 @@ def build(snapshot, components, proof, changes):
         raise ValueError('Specify 1..100 graphic edits')
     source, _ = _hydrate(snapshot['source'], components, proof['embedded_ids'])
     rows = source_records(source)
-    _guard(rows, snapshot['document']['id'])
+    _guard(rows, snapshot['document']['id'], proof)
     ticket = max(row['header'].get('ticket', 0) for row in rows)
     z = max([0] + [r['properties']['zIndex'] for r in rows if type(r['properties'].get('zIndex')) is int])
     existing = {row['key'][1]: row for row in rows}
