@@ -102,3 +102,27 @@ async def test_stop_at_the_first_uncertain_boundary_and_preserve_backup(fault):
     assert len(writes) == (0 if fault in ('parent', 'backup', 'scope', 'source') else 1)
     if writes:
         w.service.jobs.update.assert_called_once_with('job', edit_backup_id='backup')
+
+
+@pytest.mark.parametrize('fault', [None, 'native', 'changed'])
+async def test_preview_shares_native_fields_and_cannot_write(monkeypatch, fault):
+    from exiaor_eda_mcp import schematic_source_job as common
+    page = snapshot()
+    params = dict(document_id='a', changes=[NET],verification='folder',_net_display=[])
+    live = dict(PrimitiveId='net', ParentPrimitiveId='w', PrimitiveType='Attribute',
+                Key='Name', Value='BUS', ValueVisible=True, X=5, Y=10 if fault!='native' else -10)
+    w = SimpleNamespace(api=AsyncMock(return_value=live))
+    verified=AsyncMock(side_effect=ValueError('stale') if fault=='changed' else None)
+    proof=dict(pin_count=2,wire_count=1)
+    monkeypatch.setattr(common,'inspect',AsyncMock(return_value=(params,{},'g',[('a','tab')],page,PARTS,proof,{},[])))
+    monkeypatch.setattr(common,'check_preview',verified)
+    if fault:
+        with pytest.raises(ValueError):
+            await annotations.preview(SimpleNamespace(workflows=w),params)
+    else:
+        result = await annotations.preview(SimpleNamespace(workflows=w),params)
+        assert result['state']=='planned' and result['fingerprint']==page['fingerprint']
+        assert result['target_fingerprint']==annotations.plan(page,PARTS,[NET])[0][0]['fingerprint']
+        assert result['changes'][0]['before']['y']==10 and result['changes'][0]['after']['y']==20
+        verified.assert_awaited_once()
+    w.api.assert_awaited_once_with(params,'sch_PrimitiveAttribute.get',['net'])

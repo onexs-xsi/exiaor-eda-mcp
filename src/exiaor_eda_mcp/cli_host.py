@@ -70,6 +70,8 @@ class EditorClient(PrivateClient):
 
     def windows(self):
         rows = self._call('session.list', {})
+        if getattr(self, '_private_window', None) is not None:
+            return self._private_window.select(rows)
         _require(isinstance(rows, list))
         found, seen = {}, set()
         for row in rows:
@@ -101,6 +103,8 @@ class EditorClient(PrivateClient):
             raise ValueError('The active CLI schematic changed')
         rows = self._call('session.list', {})
         _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows))
+        if getattr(self, '_private_window', None) is not None:
+            self._private_window.select(rows)
         matches = [r for r in rows if str(r.get('sessionId')) == sid]
         if (len(matches) != 1 or matches[0].get('status') != 'alive'
                 or matches[0].get('renderId') != render):
@@ -139,8 +143,9 @@ class EditorClient(PrivateClient):
 class CliHost:
     """A service-owned stdio process. All pipe activity runs on serialized workers."""
 
-    def __init__(self, service):
+    def __init__(self, service, *, private_window=None):
         self.service = service
+        self._private_window = private_window
         self._lock = threading.Lock()
         self._refresh_lock = asyncio.Lock()
         self._stop = threading.Event()
@@ -163,6 +168,8 @@ class CliHost:
             try:
                 if self._client is None:
                     self._client = EditorClient(until, self._stop).__enter__()
+                    if self._private_window is not None:
+                        self._client._private_window = self._private_window
                 client = self._client
                 client.deadline = until
                 client.rpc_timeout = max(1, until - time.monotonic())

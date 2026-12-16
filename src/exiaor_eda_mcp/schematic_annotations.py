@@ -156,6 +156,34 @@ def _match(attr, aid, row):
         raise ValueError('Native annotation does not match the exact source target')
 
 
+def _view(row):
+    """Return API coordinates for review, retaining exact nullable display flags."""
+    return dict(value=row['value'], x=row.get('x'), y=-row['y'] if row.get('y') is not None else None,
+                keyVisible=row.get('keyVisible'), valueVisible=row.get('valueVisible'))
+
+
+async def preview(service, params):
+    """Review the same native owner/value sequence used by annotation_apply."""
+    from . import schematic_source_job as common
+    w = service.workflows
+    p, identity, group, opened, snapshot, parts, proof, _, _ = await common.inspect(w,params)
+    steps, renames, _ = plan(snapshot, parts, p['changes'])
+    if renames:
+        index = await evidence.location(w,p)
+        await _coverage(w,p,index,group,parts,renames)
+    operations = []
+    for step in steps:
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], step['before'])
+        operations.append(dict(primitive_id=step['id'],parent_id=step['before']['parentId'],
+                               key=step['before']['key'],before=_view(step['before']),after=_view(step['after'])))
+    await common.check_preview(w,p,identity,group,opened,snapshot)
+    return dict(state='planned', **common.preview_scope(p,opened,proof),
+                fingerprint=snapshot['fingerprint'], schematic_id=group,
+                target_fingerprint=steps[-1]['fingerprint'], changes=operations,
+                component_count=len(parts), pin_count=proof['pin_count'], wire_count=proof['wire_count'],
+                units='10mil', scope='Current page. No PCB synchronization. Apply using the same changes and fingerprint.')
+
+
 async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress):
     """Persist the write boundary before every call. Abort on any unplanned change."""
     steps, renames, wanted_parts = plan(snapshot, native, p['changes'])

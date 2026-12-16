@@ -1,0 +1,154 @@
+"""Run a fixed set of schematic jobs against one newly created CLI renderer."""
+from secrets import token_urlsafe
+from uuid import uuid4
+
+from .config import Settings
+from .coordination import normalize_client
+from .jlc_hidden import checkpoint
+from .store import fingerprint
+
+OPERATIONS = {'graphics': 'schematic.graphics', 'wire': 'schematic.wire',
+              'transform': 'component.transform', 'remove': 'schematic.component_remove',
+              'annotation': 'schematic.annotation'}
+
+
+def reviewed(request, preview, stored, base, adapter):
+    if (preview.get('state') != 'planned' or preview.get('sibling_ids') != []
+            or preview.get('verification') != 'folder' or not stored.get('target_fingerprint')
+            or preview.get('fingerprint') != stored['fingerprint']):
+        raise ValueError('Expected a single-page plan with complete folder evidence')
+    # IDs of windows and artifacts are unique to the disposable service.
+    # Keep the complete user-facing edit, source and target digests instead.
+    plan = {k: v for k, v in preview.items() if k not in ('plan_id', 'job_id')}
+    plan['target_fingerprint'] = stored['target_fingerprint']
+    token = fingerprint(dict(schema='exiaor.copy-edit.v1', request=request, preview=plan, source=base, adapter=adapter))
+    return dict(state='planned', review_token=token, plan=plan)
+
+
+def authorize(result, operation, token, allow_remove, allow_connectivity):
+    if result['review_token'] != token:
+        raise ValueError('Review token mismatch. Check the current source, client version and fresh preview')
+    if operation == 'remove' and not allow_remove:
+        raise ValueError('Removal requires --allow-remove after reviewing the listed parts')
+    if result['plan'].get('connectivity_change') and not allow_connectivity:
+        raise ValueError('Connection or network changes require --allow-connectivity-change')
+
+
+def verified(status, page, group):
+    data = status.get('result') or {}
+    if (status.get('state') != 'finished' or status.get('acceptance') != 'verified_persistence'
+            or data.get('persistence_verified') is not True or data.get('current_state_verified') is not True
+            or data.get('closed') is not True or data.get('reopened') is not True
+            or data.get('document_id') != page or data.get('schematic_id') != group):
+        raise ValueError('The copy did not pass native save, close and reopen checks')
+    keys = ('fingerprint', 'expected_fingerprint', 'persistence_verified', 'closed', 'reopened',
+            'current_state_verified', 'terminal_contacts_preserved', 'terminal_contacts_verified',
+            'parts_and_pins_unchanged', 'components_and_pins_unchanged', 'connectivity_changed',
+            'network_names_on_disk_verified', 'renamed_marker_ids', 'removed_ids', 'net_visibility_differences')
+    proof = {key: data[key] for key in keys if key in data}
+    measured = data.get('embedded_devices') or {}
+    proof.update({key: measured[key] for key in ('pin_count','wire_count','pin_digest','wire_digest') if key in measured})
+    return proof
+
+
+async def _job(service, client, operation, params):
+    receipt = await service.dispatch('job.submit', dict(operation=operation, parameters=params, _client=client))
+    key = receipt['job_id']
+    task = service.jobs.tasks.get(key)
+    if task is not None:
+        await task
+    status = service.jobs.status(key)
+    if status['state'] != 'finished':
+        from .log_records import message
+        raise ValueError(message(status.get('error') or 'Copy operation failed', (service.settings.token,)))
+    return status
+
+
+async def _inventory(service, client, target):
+    from .schematic_annotations import _view
+    from .schematic_graphics import TYPES
+    from .schematic_graphics_job import _expected
+    from .text_patch import source_records
+    result = (await _job(service, client, 'schematic.wire_inventory', target))['result']
+    if not result['disk_identity_verified']:
+        raise ValueError('This copy lacks independent disk verification')
+    w = service.workflows
+    parts = await w.api(target,'sch_PrimitiveComponent.getAll')
+    current = await w.capture(target)
+    if current['fingerprint'] != result['fingerprint']:
+        raise ValueError('Page changed while reading the copy')
+    types = {record: name for name,(record,_) in TYPES.items()}
+    graphics, labels = [], []
+    for row in source_records(current['source']):
+        kind, key = row['key']
+        if kind == 'ATTR' and row['properties'].get('key') in ('Name','Designator','NET'):
+            data = row['properties']
+            if data.get('value'):
+                labels.append(dict(primitive_id=key, parent_id=data.get('parentId'), key=data['key'], **_view(data)))
+        if kind in types:
+            detail = dict(primitive_id=key, kind=types[kind])
+            try:
+                detail['fields'] = _expected(types[kind],row['properties'])
+            except (KeyError, ValueError, TypeError):
+                detail['geometry_unavailable'] = True
+            if kind == 'TEXT':
+                detail['text'] = row['properties'].get('value')
+            graphics.append(detail)
+    fields = ('PrimitiveId','ComponentType','Designator','Name','Net','X','Y','Rotation','Mirror')
+    return dict(state='inspected', components=[{k: item[k] for k in fields if k in item} for item in parts],
+                graphics=graphics, annotations=labels, inventory=result)
+
+
+async def run(window, root, authorized, deadline, base, project, tab, request, token, allow_remove, allow_connectivity):
+    from .service import Service
+    if not authorized():
+        raise PermissionError('Authorization withdrawn before copy inspection')
+    # No network listener, profile migration or persistent backend takeover.
+    root.mkdir()
+    service = Service(Settings(root, 0, token_urlsafe(32)), private_window=window)
+    service.authorized = authorized
+    client = normalize_client(dict(id='copy-' + uuid4().hex, name='CLI copy editor'))
+    doc = base['document_id']
+    target = dict(session=window.session_id, project_id=project, document_id=doc)
+    lease = None
+    try:
+        await service.cli_host.refresh(force=True)
+        peer = service.extensions.get(window.session_id)
+        if (set(service.extensions) != {window.session_id} or peer.get('render_id') != window.render_id
+                or peer.get('document') != dict(id=doc, project_id=project, tab_id=tab, type=1)
+                or peer.get('eda_version') != base['eda_version']):
+            raise ValueError('Official CLI cannot confirm the private target')
+        if not request:
+            return await _inventory(service, client, target)
+        operation = request['operation']
+        params = {k: v for k, v in request.items() if k != 'operation'}
+        method = OPERATIONS[operation]
+        lease = await service.dispatch('document.claim', dict(**target, ttl_seconds=600, _client=client))
+        snapshot = await service.workflows.capture(target)
+        preview = (await _job(service, client, method+'_plan',
+                              dict(**target, **params, expected_fingerprint=snapshot['fingerprint'],
+                                   verification='folder')))['result']
+        stored = preview if operation == 'annotation' else service.store.get(preview['plan_id'])
+        report = reviewed(request, preview, stored, base, service.cli_host.adapter_sha256)
+        if token is None:
+            return report
+        authorize(report, operation, token, allow_remove, allow_connectivity)
+        checkpoint(None, deadline)
+        options = (dict(changes=params['changes'], expected_fingerprint=snapshot['fingerprint'])
+                   if operation == 'annotation' else dict(plan_id=preview['plan_id']))
+        if operation == 'remove':
+            options['allow_remove'] = allow_remove
+        if operation == 'wire':
+            options['allow_connectivity_change'] = allow_connectivity
+        status = await _job(service, client, method+'_apply',
+                            dict(**target, exclusive_editor_control=True, **options))
+        proof = verified(status, doc, base['schematic_id'])
+        return {**report, 'state': 'verified', 'acceptance': status['acceptance'], 'readback': proof}
+    finally:
+        try:
+            if lease and authorized():
+                await service.dispatch('document.release', dict(lease_id=lease['lease_id'], _client=client))
+        finally:
+            await service.cli_host.close()
+            await service.python_executions.close()
+            service.store.db.close()

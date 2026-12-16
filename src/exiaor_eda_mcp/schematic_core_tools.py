@@ -138,6 +138,16 @@ def register(registrar, settings, request):
             parameters['as_job'] = True
         return await request(settings, 'snapshot', parameters)
 
+    @registrar.tool(domain='schematic', annotations=read, structured_output=True)
+    async def schematic_annotation_plan(session: str, project_id: str, document_id: str,
+                                         expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
+                                         changes: list[dict[str, Any]], as_job: StrictBool = False,
+                                         verification: Literal['folder', 'project_export'] = 'folder') -> dict[str, Any]:
+        """Preview existing Designator, Name and NET fields on a reviewed schematic. Check owner, native values, placement and project designator conflicts without saving. Use schematic_annotation_apply with the same changes and original fingerprint. Non-folder project_export explicitly authorizes a private export."""
+        return await request(settings, 'schematic.annotation_plan', dict(session=session,project_id=project_id,
+            document_id=document_id,expected_fingerprint=expected_fingerprint,changes=changes,
+            as_job=as_job,verification=verification))
+
     @registrar.tool(domain='schematic', annotations=write, structured_output=True)
     async def schematic_annotation_apply(session: str, project_id: str, document_id: str,
                                           expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],

@@ -1,5 +1,6 @@
 """One private JLCEDA renderer for one temporary .eprj3 snapshot."""
 from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 from pathlib import Path
 from time import monotonic
@@ -99,8 +100,27 @@ def _matches(row, index):
             and isinstance(path, str) and Path(path) == index)
 
 
+@dataclass(frozen=True)
+class PrivateWindow:
+    """Only the renderer receipt minted for the current, private project copy."""
+    session_id: str
+    render_id: int
+    index: Path
+
+    def select(self, rows):
+        if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+            raise JlcCliError('无法确认隔离窗口清单。', 'unowned')
+        matches = [row for row in rows if str(row.get('sessionId')) == self.session_id
+                   or row.get('status') == 'alive' and (row.get('renderId') == self.render_id
+                       or isinstance(row.get('path'), str) and Path(row['path']) == self.index)]
+        if (len(matches) != 1 or not _matches(matches[0], self.index)
+                or str(matches[0]['sessionId']) != self.session_id or matches[0]['renderId'] != self.render_id):
+            raise JlcCliError('隔离副本窗口身份或路径已变化。', 'unowned')
+        return {self.session_id: self.render_id}
+
+
 @contextmanager
-def renderer(index, cancel, deadline):
+def renderer(index, cancel, deadline, *, bind=False):
     """No global mode changes. Ownership is rechecked even after an invoke timeout."""
     checkpoint(cancel, deadline)
     install = cli._discover(cancel=cancel)
@@ -159,7 +179,11 @@ def renderer(index, cancel, deadline):
     try:
         if lost:
             raise JlcCliError('打开回执丢失，已停止本次复核。', 'open_uncertain')
-        yield install[1], invoke
+        if bind:
+            owned()
+            yield install[1], invoke, PrivateWindow(sid, receipt['renderId'], index)
+        else:
+            yield install[1], invoke
     finally:
         owned()
         closed = command('session', 'close', '--session', sid, '--destroy', 'true')

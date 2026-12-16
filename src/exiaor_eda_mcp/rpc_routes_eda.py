@@ -397,6 +397,11 @@ def _prepare_annotations(service, p):
     return _prepare_save_reopen(service, p)
 
 
+async def _preview_annotations(service, p):
+    from .schematic_annotations import preview
+    return await preview(service, p)
+
+
 async def _apply_annotations(service, p):
     from .schematic_persistence_job import verify
     return await verify(service, p, mutation='annotation')
@@ -428,6 +433,8 @@ def build_routes() -> tuple[RpcRoute, ...]:
                  explicit_project=True, job_capable=True, bounded_plan_operation='schematic.graphics_plan'),
         RpcRoute('schematic.graphics_apply', _apply_graphics, scope='project', skip_auto_activate=True,
                  explicit_project=True, job_capable=True, prepare_job=_prepare_graphics),
+        RpcRoute('schematic.annotation_plan', _preview_annotations, scope='project', is_read=True, skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, bounded_plan_operation='schematic.annotation_plan'),
         RpcRoute('schematic.annotation_apply', _apply_annotations, scope='project', skip_auto_activate=True,
                  explicit_project=True, job_capable=True, prepare_job=_prepare_annotations),
         RpcRoute('schematic.save_reopen_verify', _verify_save_reopen, scope='project', skip_auto_activate=True,

@@ -27,7 +27,7 @@ from .incident_hooks import backend_failure, record
 
 
 class Service:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, private_window=None):
         from .build_info import runtime_build_info
         self.build_info = runtime_build_info()
         self.settings = settings
@@ -39,7 +39,7 @@ class Service:
         from .history import History
         self.history = History(settings.directory)
         self.extensions = {}
-        self.cli_host = CliHost(self)
+        self.cli_host = CliHost(self, private_window=private_window) if private_window is not None else CliHost(self)
         self.pending = {}
         self.progress = {}
         self.unsettled_writes = {}

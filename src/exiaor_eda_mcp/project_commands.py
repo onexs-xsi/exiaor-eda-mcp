@@ -1,17 +1,27 @@
 """Standalone project checks share the product's existing authorization."""
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from . import jlc_cli
 from .project_check import analyze_project, export_report
 from .jlc_review import FORMATS, review_project
 
-COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review')
+COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit')
 
 
 def project_command(argv, profile):
-    parser = argparse.ArgumentParser(prog=f'exiaor-eda-mcp {argv[0]}')
+    parser = argparse.ArgumentParser(prog=f'exiaor-eda-mcp {argv[0]}', allow_abbrev=False)
+    if argv[0] == 'eprj3-edit':
+        parser.description = 'Inspect or edit a private schematic copy. Never modifies the input project.'
+        parser.add_argument('--source', type=Path, required=True, help='Folder or .eprj3 project file')
+        parser.add_argument('--document-id', required=True, help='Page ID from eprj3-check')
+        parser.add_argument('--input', help='JSON file or - for stdin. Omit to inventory pins, wires and graphics')
+        parser.add_argument('--apply', metavar='REVIEW_TOKEN', help='Recheck and apply the exact preview')
+        parser.add_argument('--output-dir', help='New folder for the schematic-only project and receipt')
+        parser.add_argument('--allow-remove', action='store_true')
+        parser.add_argument('--allow-connectivity-change', action='store_true')
     if argv[0] == 'jlc-sessions':
         parser.add_argument('--all', action='store_true', help='Include hidden and inactive diagnostic rows')
     if argv[0] == 'jlc-inspect':
@@ -33,7 +43,19 @@ def project_command(argv, profile):
     if not identity(profile):
         parser.error('请先在工作台阅读使用统计说明并确认授权。')
     try:
-        if argv[0] == 'jlc-sessions':
+        if argv[0] == 'eprj3-edit':
+            from .project_edit import edit
+            from .tool_commands import _read_json, INPUT_LIMIT
+            request = None
+            if args.input == '-':
+                request = _read_json(sys.stdin.buffer.read(INPUT_LIMIT+1))
+            elif args.input is not None:
+                with Path(args.input).open('rb') as stream:
+                    request = _read_json(stream.read(INPUT_LIMIT+1))
+            result = edit(profile, args.source, args.document_id, data=request, token=args.apply,
+                          output=args.output_dir, allow_remove=args.allow_remove,
+                          allow_connectivity=args.allow_connectivity_change)
+        elif argv[0] == 'jlc-sessions':
             result = jlc_cli.session_report(include_inactive=args.all)
         elif argv[0] == 'jlc-inspect':
             result = jlc_cli.inspect_session(args.session, args.project_id, args.document_id)
@@ -50,6 +72,13 @@ def project_command(argv, profile):
         return {'failed': 1, 'error': 2, 'bridge_mismatch': 2, 'incomplete': 3}.get(result.get('state'), 0)
     except jlc_cli.JlcCliError as exc:
         print(json.dumps({'state': 'error', 'reason': exc.code, 'message': str(exc)}, ensure_ascii=False))
+        return 2
+    except PermissionError as exc:
+        print(json.dumps({'state': 'error', 'reason': 'permission_denied', 'message': str(exc)}, ensure_ascii=False))
+        return 2
+    except (TimeoutError, RuntimeError) as exc:
+        from .log_records import message
+        print(json.dumps({'state':'error','reason':type(exc).__name__,'message':message(exc,())},ensure_ascii=False))
         return 2
     except OSError:
         print(json.dumps({'state': 'error', 'message': '无法读取工程或写入新报告目录，请检查文件及权限。'}, ensure_ascii=False))

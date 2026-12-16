@@ -220,6 +220,34 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 **带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。单引脚网络端口和电源、地标记可随接点移动、旋转，并校验方向和网络。无法判定连接或包含总线时停止。
 
+### 从文件编辑原理图副本
+
+在已授权的 Windows 环境中，`eprj3-edit` 通过官方 CLI 单独打开临时原理图，无需默认后台或手动打开图页。请先把需要的手工编辑保存到磁盘。这个命令只读取目录工程的索引和列入清单的原理图，最多 16 页。输出不含 PCB、板卡归属、附件或工程设置。请保留原工程用于整板设计。
+
+以下 PowerShell 示例在副本中创建文本。先从 `eprj3-check` 的 `pages` 中核对目标页，填入它的 `id`。坐标使用编辑器坐标，每单位 10 mil，Y 轴向上。
+
+```powershell
+$eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
+& $eda eprj3-check --source .\demo
+$page = '填写已核对的图页ID'
+$cmd = @('eprj3-edit', '--source', '.\demo', '--document-id', $page)
+& $eda @cmd
+'{"operation":"graphics","changes":[{"action":"create","kind":"text","text":"已检查","x":30,"y":350,"font_size":12}]}' | Set-Content -Encoding utf8 -LiteralPath .\edit.json
+$review = & $eda @cmd --input .\edit.json | ConvertFrom-Json
+$review.plan | ConvertTo-Json -Depth 20
+```
+
+核对 `state=planned`、图页 ID、修改前后内容、接点和显示差异。确认后执行下列命令。每次执行须指定新的输出目录。
+
+```powershell
+& $eda @cmd --input .\edit.json --apply $review.review_token --output-dir .\checked-copy
+```
+
+- 省略 `--input` 会返回器件、标注、图形、引脚和线网清单。`--input -` 从标准输入读取一个 UTF-8 JSON 对象。执行时会重新核对输入、源工程指纹、图页、预览和运行环境。
+- `operation` 可以是 `graphics`、`annotation`、`transform`、`wire` 或 `remove`。前三种分别使用 `schematic_graphics_plan`、`schematic_annotation_plan`、`schematic_component_transform_plan` 的 `changes`。器件变换还可指定 `routing`。用 `schema 工具名` 查看字段。
+- `wire` 使用 `schematic_wire_plan` 的 `changes`，连接、删除、改名需在执行时加 `--allow-connectivity-change`。`remove` 使用 `primitive_ids`，执行时加 `--allow-remove`。一次只执行一类操作。连续编辑时将上次返回的 `output` 作为下一次的 `--source`。
+- 保存、关闭、重开、稳定读回和其余图页核对全部通过后，才导出可打开的 `review.eprj3`、配套的 `sch/` 和 `receipt.json`。验收看 `acceptance=verified_persistence`。电气规则、整板同步和制造网表需要单独检查。
+
 ## 系统架构
 
 ```mermaid
