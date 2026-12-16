@@ -173,12 +173,27 @@ async def close_schematic(service,p):
     accepted=await service.call(p['session'],'api.call',dict(project_id=p['project_id'],document_id='',
                                                           path='dmt_EditorControl.closeDocument',args=[tab]))
     if accepted is not True:raise ValueError('Host did not confirm closing the saved target; no retry performed')
+    await wait_tab_closed(service, p, tab)
+    result=dict(closed=True,saved=True,document_id=p['document_id'],project_id=p['project_id'],tab_id=tab,
+                scope='Every editable tab belongs to the same selected schematic; all sources backed up and unchanged by saving',
+                save_scope_document_ids=[doc for doc,_ in opened],source_fingerprints={doc:b['fingerprint'] for doc,b in backups.items()},
+                backup_ids={doc:b['backup_id'] for doc,b in backups.items()},native_persistence=native_persistence,
+                persistence='saved and closed; reopen/readback still required')
+    return {**result,'artifact_id':w.store.save('document-saved-close',result)}
+
+
+async def wait_tab_closed(service, p, tab):
     # The native acknowledgement may precede removal from the editor tree.
     # Only observe again; an accepted close is never dispatched a second time.
     async with asyncio.timeout(CLOSE_WAIT_SECONDS):
         for attempt in range(CLOSE_MAX_POLLS):
             try:
-                if tab not in await compact_editor_tabs(service,p):break
+                tabs = await compact_editor_tabs(service, p)
+                if tab not in tabs:
+                    if any(t.get('project_id') == p['project_id'] and t.get('document_id') == p['document_id']
+                           for t in tabs.values()):
+                        raise ValueError('Target is still open under another tab identity')
+                    return
             except RuntimeError as error:
                 # Closing the active tab can move focus during the inventory
                 # read. The runtime identifies this specific read-side race.
@@ -187,9 +202,3 @@ async def close_schematic(service,p):
             if attempt+1<CLOSE_MAX_POLLS:await asyncio.sleep(CLOSE_POLL_INTERVAL)
         else:
             raise TimeoutError('Closed target remains in the native editor tree; close was not retried')
-    result=dict(closed=True,saved=True,document_id=p['document_id'],project_id=p['project_id'],tab_id=tab,
-                scope='Every editable tab belongs to the same selected schematic; all sources backed up and unchanged by saving',
-                save_scope_document_ids=[doc for doc,_ in opened],source_fingerprints={doc:b['fingerprint'] for doc,b in backups.items()},
-                backup_ids={doc:b['backup_id'] for doc,b in backups.items()},native_persistence=native_persistence,
-                persistence='saved and closed; reopen/readback still required')
-    return {**result,'artifact_id':w.store.save('document-saved-close',result)}

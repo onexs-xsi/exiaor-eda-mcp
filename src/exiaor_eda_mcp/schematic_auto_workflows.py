@@ -18,7 +18,7 @@ from PIL import Image
 from .document_persistence import (prepare_schematic_save, save_prepared_schematic,
                                    _current_save_scope)
 from .document_refresh import _plain
-from .editor_inventory import compact_editor_tabs
+from .schematic_reopen import reopen_saved
 from .native_workflows import verify_native, connectivity_signature
 from .jobs import JobCancelled
 from .schematic_auto_layout import (auto_layout_plan, verify_auto_layout,
@@ -136,85 +136,6 @@ def _baseline_plan(saved):
             'connectivity':connectivity_signature(saved['before']['project_netlist'])}
 
 
-async def _reopen_saved(w, p, proof, expected, step):
-    """Close one already-open saved tab once, observe disappearance, open once.
-
-    Saving happens outside this helper. Exact original scope and every page
-    fingerprint are rechecked immediately before close. Acknowledgement alone
-    does not establish closing or model readiness.
-    """
-    scope = (proof['schematic_id'], [tuple(v) for v in proof['opened']])
-    if await _current_save_scope(w,p) != scope:
-        raise ValueError('Saved editor scope changed before close/reopen')
-    fingerprints = {**proof['source_fingerprints'], p['document_id']:expected}
-    try:
-        for doc, tab in scope[1]:
-            await w.service.activate_target(p['session'],p['project_id'],doc,tab_id=tab)
-            if (await w.capture({**p,'document_id':doc}))['fingerprint'] != fingerprints[doc]:
-                raise ValueError('Saved source changed before close/reopen')
-    finally:
-        tab = next(tab for doc,tab in scope[1] if doc == p['document_id'])
-        await w.service.activate_target(p['session'],p['project_id'],p['document_id'],tab_id=tab)
-    await w.check_target(p)
-    if await _current_save_scope(w,p) != scope or (await w.capture(p))['fingerprint'] != expected:
-        raise ValueError('Saved target or editor scope changed before closing')
-
-    async def management(path,args=None):
-        return await w.service.call(p['session'],'api.call',{
-            'project_id':p['project_id'], 'document_id':'', 'path':path, 'args':args or []})
-
-    # The native split tree can contain bridge handles/deep editor state. Use
-    # its validated compact projection, which refuses empty/partial inventories.
-    tabs = await compact_editor_tabs(w.service,p)
-    if (tabs.get(tab,{}).get('type') != 1 or tabs[tab].get('project_id') != p['project_id']
-            or tabs[tab].get('document_id') != p['document_id']):
-        raise ValueError('The exact saved target tab is no longer open')
-    info=await w.check_target(p)
-    if info.get('tabId') != tab or info.get('documentType') != 1:
-        raise ValueError('The active editor differs from the exact saved target tab')
-    accepted = await step('dmt_EditorControl.closeDocument', [tab],
-                          lambda:management('dmt_EditorControl.closeDocument',[tab]))
-    if accepted is not True:
-        raise ValueError('Host did not confirm closing; no open was attempted')
-    async with asyncio.timeout(8):
-        for _ in range(60):
-            if tab not in await compact_editor_tabs(w.service,p):
-                break
-            await asyncio.sleep(.1)
-        else:
-            raise TimeoutError('Closed tab remains visible; close was not retried')
-    opened = await step('document.reopen',[p['document_id']],lambda:w.service.activate_target(
-        p['session'],p['project_id'],p['document_id'],explicit=True))
-    if (not isinstance(opened,dict) or opened.get('id') != p['document_id']
-            or opened.get('project_id') != p['project_id'] or opened.get('type') != 1
-            or not opened.get('tab_id')):
-        raise ValueError('Host did not confirm the exact reopened schematic')
-    prior = None
-    async with asyncio.timeout(8):
-        for _ in range(60):
-            info = await w.check_target(p)
-            values = await compact_editor_tabs(w.service,p)
-            if (info.get('tabId') != opened['tab_id'] or opened['tab_id'] not in values
-                    or values[opened['tab_id']].get('type') != 1
-                    or values[opened['tab_id']].get('project_id') != p['project_id']
-                    or values[opened['tab_id']].get('document_id') != p['document_id']
-                    or info.get('documentType') != 1):
-                raise ValueError('Reopened target has a different tab/project/type')
-            current = await w.capture(p)
-            if current['fingerprint'] != expected:
-                raise ValueError('Reopened source differs from the saved source')
-            parts = await w.api(p,'sch_PrimitiveComponent.getAll')
-            if not isinstance(parts,list):
-                raise ValueError('Reopened components are unreadable')
-            observed = fingerprint({'source':current['fingerprint'], 'components':_plain(parts)})
-            if observed == prior:
-                return {'saved':True, 'reopened':True, 'tab_id':opened['tab_id'],
-                        'stable_reads':2, 'fingerprint':expected}
-            prior = observed
-            await asyncio.sleep(.1)
-        raise TimeoutError('Reopened model did not yield two stable reads')
-
-
 async def auto_apply(w, p):
     """Apply the immutable selected candidate exactly once inside a job lease."""
     if not p.get('_job_id'):
@@ -285,7 +206,7 @@ async def auto_apply(w, p):
         after,measured = await step('layout.saved_semantic_readback',[],lambda:capture_scene(w,p))
         verification.update(verify_auto_layout(plan,after))
         verification.update(_verify_scene(plan,measured))
-        persistence = await _reopen_saved(w,p,proof,after['fingerprint'],step)
+        persistence = await reopen_saved(w,p,proof,after['fingerprint'],step)
         reopened,measured = await step('layout.reopened_readback',[],lambda:capture_scene(w,p))
         verification.update(verify_auto_layout(plan,reopened))
         verification.update(_verify_scene(plan,measured))

@@ -280,3 +280,89 @@ async def test_incomplete_post_close_inventory_never_proves_disappearance(broken
     with pytest.raises(ValueError,match='inventory'):
         await close_schematic(host,P)
     assert host.calls.count('dmt_EditorControl.closeDocument')==1
+
+
+
+class ReopenHost(Host):
+    def __init__(self, failure=None):
+        super().__init__()
+        self.failure = failure
+        self.writes = []
+        self.reads = 0
+        self.reopened = False
+        self.proof = dict(schematic_id='sch', opened=[('a', 'a@project'), ('b', 'b@project')],
+                          source_fingerprints=dict(self.sources))
+
+    async def check(self, p):
+        await super().check(p)
+        return dict(tabId=self.active + '@project', documentType=1)
+
+    async def activate_target(self, s, project, doc, *, tab_id=None, explicit=False):
+        if not explicit:
+            assert tab_id == f'{doc}@{project}'
+            return await super().activate_target(s, project, doc, tab_id=tab_id)
+        assert self.tree['tabs'] == [tab('b')]
+        if self.failure == 'open':
+            raise TimeoutError('Open receipt lost')
+        self.reopened = True
+        self.active = doc
+        self.tree['tabs'].append(tab(doc))
+        if self.failure == 'source':
+            self.sources[doc] = 'different'
+        return dict(id=doc, type=1, project_id=project, tab_id='other' if self.failure == 'tab' else 'a@project')
+
+    async def schematic_native(self, p, mode, **kwargs):
+        assert self.reopened and mode == 'canvas'
+        return {'canvas': {'state': 'timeout' if self.failure == 'canvas' else 'ready'}}
+
+    async def api(self, p, path, *args, **kwargs):
+        if self.reopened and path == 'dmt_Schematic.getCurrentSchematicInfo' and self.failure == 'group':
+            return dict(uuid='other', parentProjectUuid='project', page=[dict(uuid='a'), dict(uuid='b')])
+        if path == 'sch_PrimitiveComponent.getAll':
+            assert self.reopened
+            self.reads += 1
+            if self.failure == 'components':
+                return [{'PrimitiveId':'a'}] * 2
+            if self.failure == 'late':
+                self.sources['a'] = 'changed'
+            rows = [{'PrimitiveId': 'c1', 'X': 0 if self.reads == 1 else 10},
+                    {'PrimitiveId': 'c2', '$handle': self.reads}]
+            return rows if self.reads % 2 else rows[::-1]
+        return await super().api(p, path, *args, **kwargs)
+
+    async def step(self, path, args, callback):
+        self.writes.append(path)
+        result = await callback()
+        if self.failure == 'alias' and path.endswith('closeDocument'):
+            self.tree['tabs'].append({**tab(), 'tabId':'alias'})
+        return result
+
+
+async def test_reopen_observes_disappearance_then_two_stable_native_reads():
+    from exiaor_eda_mcp.schematic_reopen import reopen_saved
+    host = ReopenHost()
+    result = await reopen_saved(host.workflows, P, host.proof, 'fp-a', host.step)
+    assert result['reopened'] and result['fingerprint'] == 'fp-a' and result['canvas'] == 'ready'
+    assert result['stable_reads'] == result['component_count'] == 2
+    assert host.reads == 3
+    assert host.writes == ['dmt_EditorControl.closeDocument', 'document.reopen']
+
+
+@pytest.mark.parametrize(('failure', 'count', 'message'), [
+    ('sibling', 0, 'source changed'), ('target', 0, 'target or editor scope'),
+    ('close', 1, 'confirm closing'), ('alias', 1, 'another tab'),
+    ('open', 2, 'receipt lost'), ('tab', 2, 'exact reopened'), ('group', 2, 'outside'),
+    ('canvas', 2, 'canvas'), ('source', 2, 'source differs'), ('late', 2, 'source differs'),
+    ('components', 2, 'Duplicate'),
+])
+async def test_reopen_stops_at_first_unproven_transition(failure, count, message):
+    from exiaor_eda_mcp.schematic_reopen import reopen_saved
+    host = ReopenHost(failure)
+    if failure == 'sibling':
+        host.sources['b'] = 'drift'
+    if failure == 'target':
+        host.sources['a'] = 'drift'
+    host.close_ok = failure != 'close'
+    with pytest.raises((ValueError, TimeoutError), match=message):
+        await reopen_saved(host.workflows, P, host.proof, 'fp-a', host.step)
+    assert host.writes == ['dmt_EditorControl.closeDocument', 'document.reopen'][:count]
