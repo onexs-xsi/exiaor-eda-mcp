@@ -198,6 +198,8 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 **放置后的首次保存**　`component_place` 成功后读取新指纹。将原放置任务编号作为 `placement_job_id` 传给 `schematic_save_reopen_verify`。保持调用方、窗口、工程和图页一致，检查重开后的器件与引脚、网络校验结果，并单独复核图面告警。请分开使用放置回执和文字修改回执。
 
+**移除独立器件**　从 `schematic_wire_inventory` 的 `terminals` 读取 `component_id`。用原生器件编号数组 `primitive_ids` 和本次指纹预览 `schematic_component_remove_plan`，每次支持 1 至 32 个普通器件或网络标记。逐项核对位号、唯一标识、引脚、网络、物料和跨页影响。连线、重合引脚、NC 标记、锁定和多单元歧义会阻止移除。使用同一调用方和租约，向 `schematic_component_remove_apply` 传入 `plan_id`、`allow_remove=true`、`exclusive_editor_control=true`。仅移除图页实例和直接属性，保留器件库。核对 `removal_on_disk_verified`、`surviving_pins_and_wires_unchanged` 和 `persistence_verified`。
+
 **带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。单引脚网络端口和电源、地标记可随接点移动、旋转，并校验方向和网络。无法判定连接或包含总线时停止。
 
 ## 系统架构

@@ -341,6 +341,21 @@ async def _preview_save_scope(service, p):
     return await preview(service, p)
 
 
+async def _preview_remove(service, p):
+    from .schematic_removal import preview
+    return await preview(service, p)
+
+
+def _prepare_remove(service, p):
+    from .schematic_removal import prepare
+    return prepare(service, p)
+
+
+async def _apply_remove(service, p):
+    from .schematic_persistence_job import verify
+    return await verify(service, p, mutation='remove')
+
+
 async def _wire_inventory(service, p):
     from .schematic_wire_job import inventory
     return await inventory(service, p)
@@ -358,7 +373,7 @@ def _prepare_wires(service, p):
 
 async def _apply_wires(service, p):
     from .schematic_persistence_job import verify
-    return await verify(service, p, wires=True)
+    return await verify(service, p, mutation='wires')
 
 
 async def _preview_graphics(service, p):
@@ -373,7 +388,7 @@ def _prepare_graphics(service, p):
 
 async def _apply_graphics(service, p):
     from .schematic_persistence_job import verify
-    return await verify(service, p, graphics=True)
+    return await verify(service, p, mutation='graphics')
 
 
 def _prepare_annotations(service, p):
@@ -384,7 +399,7 @@ def _prepare_annotations(service, p):
 
 async def _apply_annotations(service, p):
     from .schematic_persistence_job import verify
-    return await verify(service, p, annotate=True)
+    return await verify(service, p, mutation='annotation')
 
 
 def build_routes() -> tuple[RpcRoute, ...]:
@@ -399,6 +414,10 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('documents.close', _documents_close, scope='project', skip_auto_activate=True),
         RpcRoute('schematic.save_scope', _preview_save_scope, scope='project', is_read=True,
                  skip_auto_activate=True, explicit_project=True),
+        RpcRoute('schematic.component_remove_plan', _preview_remove, scope='project', is_read=True, skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, bounded_plan_operation='schematic.component_remove_plan'),
+        RpcRoute('schematic.component_remove_apply', _apply_remove, scope='project', skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, prepare_job=_prepare_remove),
         RpcRoute('schematic.wire_inventory', _wire_inventory, scope='document', is_read=True, skip_auto_activate=True,
                  explicit_project=True, job_capable=True, bounded_plan_operation='schematic.wire_inventory'),
         RpcRoute('schematic.wire_plan', _preview_wires, scope='project', is_read=True, skip_auto_activate=True,

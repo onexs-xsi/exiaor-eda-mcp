@@ -59,7 +59,9 @@ def _verified_patch(service, p):
     return result
 
 
-async def verify(service, p, *, annotate=False, transform=False, graphics=False, wires=False):
+async def verify(service, p, *, mutation=None):
+    if mutation not in (None, 'annotation', 'transform', 'graphics', 'wires', 'remove'):
+        raise ValueError('Unknown schematic edit')
     job = p.get('_job_id')
     if not job:
         raise ValueError('Submit schematic.save_reopen_verify as a persistent job')
@@ -71,7 +73,7 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
     progress = {}
     scope = p['_reviewed_scope']
     siblings = {}
-    if scope and (annotate or transform or graphics or wires):
+    if scope and mutation:
         raise ValueError('Edits require the only editable page')
 
     def checkpoint(stage):
@@ -123,7 +125,7 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
     from .schematic_persistence_review import window_key
     service.jobs.update(job, save_window_digest=window_key(service, p))
     receipts = {'text_patch_job_id', 'placement_job_id'} & p.keys()
-    if receipts and (annotate or transform or graphics or wires or len(receipts) != 1):
+    if receipts and (mutation or len(receipts) != 1):
         raise ValueError('Cannot combine a persistence receipt with another edit')
     if scope and 'placement_job_id' in p:
         raise ValueError('Placement verification requires the only editable page')
@@ -142,29 +144,28 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
     parts = component_digest(native)
     if len(source_ids) != len(native) or set(source_ids) != {row['PrimitiveId'] for row in native}:
         raise ValueError('Native components do not cover the edited schematic source')
-    if wires:
+    edit_details = {}
+    if mutation == 'remove':
+        from . import schematic_removal
+        edited, native, embedded, edit_details = await schematic_removal.apply(
+            w, p, edited, native, group, checkpoint, exact_scope, progress)
+    elif mutation == 'wires':
         from . import schematic_wire_job
-        edited, embedded, wire_details = await schematic_wire_job.apply(
+        edited, embedded, edit_details = await schematic_wire_job.apply(
             w, p, edited, native, group, checkpoint, exact_scope, progress)
-        expected = edited['fingerprint']
-    elif graphics:
+    elif mutation == 'graphics':
         from . import schematic_graphics_job
-        edited, embedded, graphics_details, operations = await schematic_graphics_job.apply(
+        edited, embedded, edit_details, operations = await schematic_graphics_job.apply(
             w, p, edited, native, group, checkpoint, exact_scope, progress)
-        expected = edited['fingerprint']
-    elif transform:
+    elif mutation == 'transform':
         from . import schematic_pose_job
-        edited, native, embedded, transformed = await schematic_pose_job.apply(
+        edited, native, embedded, edit_details = await schematic_pose_job.apply(
             w, p, edited, native, group, checkpoint, exact_scope, progress)
-        expected = edited['fingerprint']
-        parts = component_digest(native)
-    elif annotate:
+    elif mutation == 'annotation':
         from . import schematic_annotations
         prior = await embedded_devices.capture(w, p, edited['source'], native, track_all=True)
         edited, native, renames, steps = await schematic_annotations.apply(
             w, p, edited, native, group, checkpoint, exact_scope, progress)
-        expected = edited['fingerprint']
-        parts = component_digest(native)
         embedded = await embedded_devices.capture(w, p, edited['source'], native, renames=renames, track_all=True)
         if any(embedded[k] != v for k, v in prior.items() if k not in ('binding_digest', 'component_digest')):
             raise ValueError('Annotation update changed pins, wires or active project')
@@ -178,6 +179,9 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
     else:
         full = bool(schematic_reopen_defaults.attribute_owners(native)) and not edit
         embedded = await embedded_devices.capture(w, p, edited['source'], native, track_all=full)
+    if mutation:
+        expected = edited['fingerprint']
+        parts = component_digest(native)
     if edit and edit.get('embedded_devices') != embedded:
         raise ValueError('Embedded device, pin or wire evidence changed since the TEXT edit')
     backup = await w.backup(p)
@@ -203,6 +207,8 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
     saved = await check_source()
     if embedded:
         await embedded_devices.recheck(w, p, saved['source'], embedded)
+    if mutation == 'remove':
+        await schematic_removal.check_disk(w, p, group, native, edit_details)
     if scope:
         await schematic_save_scope.visit(w, p, siblings, checkpoint)
     owners = schematic_reopen_defaults.attribute_owners(native) if embedded else {}
@@ -224,9 +230,12 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
             await embedded_devices.recheck(w, p, reopened['source'], embedded)
         if scope:
             await schematic_save_scope.visit(w, p, siblings, checkpoint)
-        if graphics:
+        if mutation == 'remove':
+            await schematic_removal.check_disk(w, p, group, native, edit_details)
+        if mutation == 'graphics':
             await schematic_graphics_job.readback(w, p, operations)
-        if annotate:
+            edit_details['graphics_verified'] = len(operations)
+        if mutation == 'annotation':
             await schematic_annotations.readback(w, p, steps)
         if await exact_scope() != (group, opened):
             raise ValueError('Schematic scope changed during readback')
@@ -239,15 +248,10 @@ async def verify(service, p, *, annotate=False, transform=False, graphics=False,
                       **({'embedded_devices': embedded} if embedded else {}))
         if progress.get('verified_marker_caches'):
             result['verified_marker_caches'] = progress['verified_marker_caches']
-        if wires:
-            result.update(wire_details)
-        if graphics:
-            result.update(graphics_details, graphics_verified=len(operations))
-        if transform:
-            result.update(transformed)
+        result.update(edit_details)
         if scope:
             result.update(scope_id=p['scope_id'], siblings=siblings, siblings_verified=True)
-        if annotate:
+        if mutation == 'annotation':
             result.update(edit_backup_id=progress['edit_backup_id'], original_fingerprint=p['expected_fingerprint'],
                           updated_ids=[step['id'] for step in steps], annotations_verified=len(steps),
                           pins_and_wires_unchanged=True)

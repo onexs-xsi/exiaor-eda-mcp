@@ -36,7 +36,7 @@ class TransformWorkflows:
 
     async def component_transform_apply(self, p):
         from .schematic_persistence_job import verify
-        return await verify(self.service, p, transform=True)
+        return await verify(self.service, p, mutation='transform')
 
     @staticmethod
     def _verify_transform_source(plan, after):

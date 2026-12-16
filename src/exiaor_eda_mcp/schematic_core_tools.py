@@ -6,7 +6,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations, TextContent, ImageContent
 
 from .review_models import ReviewConstraints
-from .mcp_models import ComponentTransform, GraphicEdit, WireEdit, payload
+from .mcp_models import ComponentTransform, GraphicEdit, Identifier, WireEdit, payload
 
 
 def register(registrar, settings, request):
@@ -15,6 +15,26 @@ def register(registrar, settings, request):
     create = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
 
     # --- schematic ---
+
+    @registrar.tool(domain='schematic', annotations=read, structured_output=True)
+    async def schematic_component_remove_plan(session: str, project_id: str, document_id: str,
+                                              expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
+                                              primitive_ids: Annotated[list[Identifier], Field(min_length=1, max_length=32)],
+                                              as_job: StrictBool = False) -> dict[str, Any]:
+        """Preview removal of 1..32 isolated ordinary parts or network markers by component primitive ID. Use a fresh schematic_wire_inventory fingerprint. Refuses attached wires, shared pin positions, NC or ambiguous instances. Check all designators, UIDs, marker nets, pins and BOM implications."""
+        return await request(settings, 'schematic.component_remove_plan', dict(session=session, project_id=project_id,
+                            document_id=document_id, expected_fingerprint=expected_fingerprint,
+                            primitive_ids=primitive_ids, as_job=as_job))
+
+    @registrar.tool(domain='schematic', annotations=write, structured_output=True)
+    async def schematic_component_remove_apply(session: str, project_id: str, document_id: str, plan_id: str,
+                                               exclusive_editor_control: StrictBool = False,
+                                               allow_remove: StrictBool = False) -> dict[str, Any]:
+        """Remove only the reviewed instances with allow_remove=true and the same active lease. Back up, save, check disk, close and reopen the sole editable local sheet. Inspect removal_on_disk_verified and persistence_verified. Does not delete library assets or reroute wires."""
+        return await request(settings, 'job.submit', dict(operation='schematic.component_remove_apply',
+                            parameters=dict(session=session, project_id=project_id, document_id=document_id,
+                                            plan_id=plan_id, exclusive_editor_control=exclusive_editor_control,
+                                            allow_remove=allow_remove)))
 
     @registrar.tool(domain='schematic', annotations=read, structured_output=True)
     async def schematic_wire_inventory(session: str, project_id: str, document_id: str,
