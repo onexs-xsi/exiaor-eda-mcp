@@ -149,6 +149,7 @@ async def apply_text_patch(workflows, p):
     if before['fingerprint'] != expected:
         raise ValueError('Current document differs from expected_fingerprint; no TEXT write was made')
     from . import source_handoff
+    embedded = None
     recovery=p.get('reconcile_artifact_id')
     if recovery:
         if p.get('updates') or p.get('delete_ids'):raise ValueError('Partial source reconciliation cannot repeat TEXT edits')
@@ -176,7 +177,9 @@ async def apply_text_patch(workflows, p):
         details={'updated_ids':[],'deleted_ids':[],'reconciled_artifact_id':recovery,'device_cache_hydrations':hydrations}
     else:
         patched, details = prepare_text_patch(before['source'], p['document_id'], p.get('updates', []), p.get('delete_ids', []))
-        patched,hydrations=await source_handoff.prepare(workflows,target,patched)
+        patched,hydrations,embedded=await source_handoff.prepare(workflows,target,patched)
+        if embedded:
+            details['embedded_devices'] = embedded
         details['device_cache_hydrations']=hydrations
     planned = parse_source(patched, before['document'], 'sch')
     wanted = content_fingerprint(planned)
@@ -192,6 +195,14 @@ async def apply_text_patch(workflows, p):
         latest = await workflows.capture(target)
         if latest['fingerprint'] != expected:
             raise ValueError('Document changed during TEXT preflight; no write was made')
+        if embedded:
+            from . import embedded_devices
+            await embedded_devices.recheck(workflows, target, latest['source'], embedded)
+            final = await workflows.capture(target)
+            # The shared fingerprint may omit redundant device caches. Refuse
+            # even a cache-only change during the independent native reads.
+            if final['fingerprint'] != expected or source_handoff.display_repairs(before['source'], final['source']):
+                raise ValueError('Source changed during embedded identity checks')
         await workflows.check_target(target)
         if wanted == expected:
             result.update(state='unchanged', fingerprint=expected, current_state_verified=True, requires_save_reopen=False)
@@ -227,7 +238,9 @@ async def apply_text_patch(workflows, p):
             result['readback_artifact_id'] = workflows.store.save('document-text-patch-readback', after)
             result['fingerprint'] = after['fingerprint']
             if not write_error:
-                try:after,proof,effective=await source_handoff.finish(workflows,target,patched,after,references=hydrations)
+                try:
+                    after,proof,effective=await source_handoff.finish(
+                        workflows,target,patched,after,references=hydrations,embedded=embedded)
                 except ValueError as error:raise ValueError('Full source readback differs from the TEXT-only patch: '+str(error)) from error
                 result['source_handoff']=proof
             result['readback_artifact_id'] = workflows.store.save('document-text-patch-readback', after)

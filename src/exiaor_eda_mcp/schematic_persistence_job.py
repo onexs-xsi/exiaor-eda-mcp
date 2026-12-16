@@ -1,6 +1,7 @@
 """Save one reviewed local schematic and verify a fresh read under the same lease."""
 import re
 
+from . import embedded_devices
 from .document_close_control import require_exclusive_editor_control
 from .document_persistence import _current_save_scope, wait_saved_scope
 from .schematic_reopen import component_digest, reopen_saved
@@ -58,7 +59,7 @@ async def verify(service, p):
             raise ValueError('Expected one native schematic page source')
         if snapshot['fingerprint'] != expected:
             raise ValueError('The edited schematic fingerprint changed')
-        return snapshot.get('component', [])
+        return snapshot
 
     async def step(path, args, callback):
         if path == 'dmt_EditorControl.closeDocument' and args == [tab]:
@@ -85,11 +86,13 @@ async def verify(service, p):
         raise ValueError('Can only verify persistence for a local folder project')
     if (await w.schematic_native(p, 'canvas'))['canvas']['state'] != 'ready':
         raise ValueError('Edited schematic canvas is not ready')
-    source_ids = [row.get('id') for row in await check_source()]
+    edited = await check_source()
+    source_ids = [row.get('id') for row in edited.get('component', [])]
     native = await w.api(p, 'sch_PrimitiveComponent.getAll')
     parts = component_digest(native)
     if len(source_ids) != len(native) or set(source_ids) != {row['PrimitiveId'] for row in native}:
         raise ValueError('Native components do not cover the edited schematic source')
+    embedded = await embedded_devices.capture(w, p, edited['source'], native)
     backup = await w.backup(p)
     progress['backup_id'] = backup['backup_id']
     service.jobs.update(job, backup_id=backup['backup_id'])
@@ -107,13 +110,18 @@ async def verify(service, p):
         raise ValueError('Local persistence was not confirmed. The page was left open')
     progress['persisted'] = True
     checkpoint('checking_saved_source')
-    await check_source()
+    saved = await check_source()
+    if embedded:
+        await embedded_devices.recheck(w, p, saved['source'], embedded)
     readback = None
     try:
         readback = await reopen_saved(w, p, proof, expected, step)
         checkpoint('checking_readback')
         if readback['component_digest'] != parts:
             raise ValueError('Reopened components differ from the edited native model')
+        if embedded:
+            reopened = await check_source()
+            await embedded_devices.recheck(w, p, reopened['source'], embedded)
         if await exact_scope() != (group, opened):
             raise ValueError('Schematic scope changed during readback')
         await check_source()
@@ -121,7 +129,8 @@ async def verify(service, p):
         result = dict(**readback, state='verified', current_state_verified=True, persistence_verified=True,
                       closed=True, project_id=project, schematic_id=group, document_id=doc,
                       expected_fingerprint=expected, backup_id=backup['backup_id'],
-                      lease_id=p['_save_lease'], native_persistence=persistence)
+                      lease_id=p['_save_lease'], native_persistence=persistence,
+                      **({'embedded_devices': embedded} if embedded else {}))
         return {**result, 'artifact_id': w.store.save('schematic-save-reopen', result)}
     finally:
         service.workspaces.pop(session, None)

@@ -57,10 +57,10 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires):
     _require(len(heads) == 1 and heads[0].get('uuid') == doc and heads[0].get('docType') == 'SCH_PAGE',
              'unexpected live page')
     live = {r['key'][1]: r['properties'] for r in records if r['key'][0] == 'COMPONENT'}
+    native = _unique(components, 'PrimitiveId', 'native component identities')
     device_rows = candidates(components)
     ids = {c['PrimitiveId'] for c in device_rows}
-    _require(ids and len(ids) == len(device_rows) and set(live) == _unique(
-        components, 'PrimitiveId', 'native component identities').keys(), 'component coverage')
+    _require(ids and live.keys() == native.keys(), 'component coverage')
     disk = docs['SCH_PAGE'][doc]
     saved = _attributes(disk['ATTR'].values(), ids)
     attrs = _attributes((r['properties'] for r in records if r['key'][0] == 'ATTR'), ids)
@@ -88,6 +88,10 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires):
                  and definition['attributes'].get('Symbol') == symbol['uuid'], 'device to symbol link')
         cache = live[pid].get('attrs')
         _require(isinstance(cache, dict) and 'DeviceName' in cache, 'missing device cache field')
+        symbol_cache = cache.get('SymbolName')
+        if symbol_cache is not None:
+            _require(isinstance(symbol_cache, str) and json.loads(symbol_cache, object_pairs_hook=_object)
+                     == dict(uuid=symbol['uuid'], name=symbol['name'], source=''), 'conflicting symbol cache')
         if cache['DeviceName'] is not None:
             _require(isinstance(cache['DeviceName'], str) and json.loads(cache['DeviceName'], object_pairs_hook=_object)
                      == dict(uuid=device['uuid'], name=device['name'], source=''), 'conflicting device cache')
@@ -99,6 +103,8 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires):
             _require(actual and pin['number'] and (actual.get('PinNumber'), actual.get('PinName'))
                      == (pin['number'], pin['name']), 'independent pin identity')
         bindings[pid] = dict(identity=identity, part=part, pins=sorted(pins))
+    _require(set(pin_rows) == {key for key, c in native.items() if c.get('ComponentType') == 'part'},
+             'incomplete native pin reads')
     native_wires = _unique(wires, 'PrimitiveId', 'wire identities')
     _require(native_wires.keys() == {r['key'][1] for r in records if r['key'][0] == 'WIRE'}, 'wire coverage')
     for r in records:
@@ -131,3 +137,10 @@ async def capture(w, p, source, components):
     proof = verify_bindings(docs, doc, source, components, dict(zip(parts, pins, strict=True)), wires)
     _require(index == await service.cli_host.active_index(p), 'local project changed')
     return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}
+
+
+async def recheck(w, p, source, expected, components=None):
+    if components is None:
+        components = await w.api(p, 'sch_PrimitiveComponent.getAll')
+    actual = await capture(w, p, source, components)
+    _require(actual == expected, 'component, pin, wire or project changed')

@@ -55,7 +55,7 @@ def test_local_definition_and_independent_native_pins_identify_same_named_device
 
 @pytest.mark.parametrize('case', [
     'library', 'device', 'symbol', 'part', 'uid', 'binding', 'external', 'pin', 'number',
-    'net', 'incomplete', 'cache', 'empty', 'conflict', 'attribute', 'title', 'missing', 'ambiguous',
+    'net', 'incomplete', 'cache', 'symbol_cache', 'empty', 'conflict', 'attribute', 'title', 'missing', 'ambiguous',
 ])
 def test_refuse_incomplete_or_contradictory_embedded_identity(sheet, case):
     c = sheet.parts[0]
@@ -75,6 +75,7 @@ def test_refuse_incomplete_or_contradictory_embedded_identity(sheet, case):
     if case == 'net': sheet.wires[0]['Net'] = 'other'
     if case == 'incomplete': sheet.wires.clear()
     if case == 'cache': comp['attrs']['DeviceName'] = '{"name":"Demo test point"}'
+    if case == 'symbol_cache': comp['attrs']['SymbolName'] = '{"name":"Demo test point"}'
     if case == 'empty': attr['value'] = ''
     if case == 'conflict': attr['value'] = 'f'*16
     if case == 'attribute': sheet.rows.append({'key':('ATTR','extra'), 'header_text':'{"type":"ATTR","id":"extra"}', 'properties':attr})
@@ -98,3 +99,96 @@ async def test_project_path_is_bound_across_the_independent_reads(sheet):
 def test_saved_sheet_must_belong_to_active_schematic(sheet):
     with pytest.raises(ValueError, match='incomplete local project'):
         devices._saved(sheet.index, 'wrong', sheet.page['id'])
+
+
+def new_attr(parent, identity='derived', **change):
+    props = dict.fromkeys(('x', 'y', 'rotation', 'color', 'fontFamily', 'fontSize', 'fontWeight',
+                           'italic', 'underline', 'align', 'keyVisible', 'valueVisible', 'fillColor'))
+    props.update(parentId=parent, key='Relevance', value='[]', zIndex=0)
+    props.update(change)
+    return json.dumps(dict(type='ATTR', id=identity)) + '||' + json.dumps(props) + '|\n'
+
+
+@pytest.mark.parametrize('change', [
+    {'parentId': 'foreign'}, {'key': 'NET'}, {'value': ''}, {'value': '["external"]'},
+    {'zIndex': False}, {'zIndex': 1}, {'valueVisible': True}, {'x': 10}, {'unknown': True},
+])
+def test_wire_materialization_rejects_unrelated_changes(sheet, change):
+    from exiaor_eda_mcp.source_handoff import _wire_defaults
+    source = _text(sheet.rows)
+    wire = sheet.wires[0]['PrimitiveId']
+    with pytest.raises(ValueError, match='extra record'):
+        _wire_defaults(source, source + new_attr(wire, **change))
+
+
+def test_only_one_new_empty_relevance_on_a_wire_without_one(sheet):
+    from exiaor_eda_mcp.source_handoff import _wire_defaults
+    source = _text(sheet.rows)
+    wire = sheet.wires[0]['PrimitiveId']
+    first = source + new_attr(wire)
+    assert _wire_defaults(source, first) == (first, ['derived'])
+    for old in (source, first):
+        with pytest.raises(ValueError, match='extra record'):
+            _wire_defaults(old, first + new_attr(wire, 'second'))
+
+
+@pytest.mark.parametrize('failure', [None, 'pin', 'wire', 'component', 'device', 'extra', 'unknown_source'])
+async def test_text_write_verifies_complete_embedded_readback_without_retry(sheet, tmp_path, failure):
+    from copy import deepcopy
+    from exiaor_eda_mcp.document_source import content_fingerprint, parse_source
+    from exiaor_eda_mcp.store import Store
+    from exiaor_eda_mcp.text_patch import apply_text_patch
+
+    sources = [_text(sheet.rows) + '{"type":"TEXT","id":"note"}||{"value":"before","x":2,"y":-3}|\n']
+    p = dict(session='s', project_id='p', document_id=sheet.page['id'])
+    document = dict(id=p['document_id'], project_id='p', type=1)
+    writes = []
+
+    async def capture(target):
+        snapshot = parse_source(sources[-1], document, 'sch')
+        return {**snapshot, 'fingerprint': content_fingerprint(snapshot)}
+
+    async def api(target, path, args=None):
+        if path == 'sch_PrimitiveComponent.getAll':
+            return deepcopy(sheet.parts)
+        if path == 'dmt_Schematic.getCurrentSchematicInfo':
+            return dict(parentProjectUuid='p', uuid=sheet.page['schematic'], page=[dict(uuid=p['document_id'])])
+        if path == 'sch_PrimitiveWire.getAll':
+            return deepcopy(sheet.wires)
+        assert path == 'sys_FileManager.setDocumentSource'
+        writes.append(path)
+        value = args[0]
+        wire = sheet.wires[0]
+        value += new_attr(wire['PrimitiveId'])
+        if failure == 'wire': wire['Line'][0] += 10
+        if failure == 'component': sheet.parts[0]['X'] = 10
+        if failure == 'device': sheet.parts[0]['Component']['uuid'] = '0'*16
+        if failure == 'pin': next(iter(sheet.pins.values()))[0]['NoConnected'] = True
+        if failure == 'extra': value += new_attr(wire['PrimitiveId'], 'extra')
+        if failure == 'unknown_source': value = value.replace('"DEMO_SIGNAL"', '"other"')
+        sources.append(value)
+        return True
+
+    async def reads(target, calls):
+        return [deepcopy(sheet.pins[args[0]]) for _, args in calls]
+
+    store = Store(tmp_path)
+    try:
+        host = SimpleNamespace(capture=capture, api=api, api_reads=reads, store=store,
+                               check_target=AsyncMock(return_value={'documentType':1}),
+                               service=SimpleNamespace(cli_host=SimpleNamespace(
+                                   active_index=AsyncMock(return_value=sheet.index))))
+        result = await apply_text_patch(host, dict(**p, expected_fingerprint=(await capture(p))['fingerprint'],
+                                                   updates=[dict(primitive_id='note', content='after')]))
+        assert writes == ['sys_FileManager.setDocumentSource']
+        assert store.get(result['backup_id'])['source'] == sources[0]
+        if failure:
+            assert result['state'] == 'partial' and not result['current_state_verified'] and result['error']
+        else:
+            assert result['state'] == 'patched' and result['current_state_verified'], result.get('error')
+            assert not result['persistence_verified']
+            assert result['embedded_devices'] == result['source_handoff']['embedded_devices']
+            assert result['source_handoff']['empty_wire_attributes'] == ['derived']
+            assert result['effective_target_fingerprint'] == result['fingerprint']
+    finally:
+        store.db.close()

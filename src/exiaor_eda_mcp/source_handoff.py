@@ -25,6 +25,10 @@ def _replace(row):
 
 def hydrate_device_caches(source, components):
     """Use exact native UUID/library/name identities, never a guessed part name."""
+    return _hydrate(source, components, ())
+
+
+def _hydrate(source, components, embedded_ids):
     rows=_rows(source)
     native={c['PrimitiveId']:c for c in components}
     owners={r['key'][1] for r in rows if r['key'][0]=='COMPONENT'}
@@ -50,7 +54,8 @@ def hydrate_device_caches(source, components):
         if (not isinstance(ref,dict) or ref.get('uuid')!=value
                 or not isinstance(ref.get('name'),str)
                 or not re.fullmatch(r'(?:[a-f0-9]{16}|[a-f0-9]{32})',value)
-                or not isinstance(ref.get('libraryUuid'),str) or not ref['libraryUuid']):
+                or not isinstance(ref.get('libraryUuid'),str)
+                or (not ref['libraryUuid'].strip() and key not in embedded_ids)):
             raise ValueError('Source Device lacks an exact independent native association')
         hydrated=attrs['DeviceName'] is None
         if hydrated:
@@ -61,12 +66,47 @@ def hydrate_device_caches(source, components):
 
 
 async def prepare(w,p,source):
-    # Preserve simple/older sources without optional cache records; their strict
-    # source comparison still applies. Current-host null caches require coverage.
-    if not any(r['key'][0]=='COMPONENT' and isinstance(r['properties'].get('attrs'),dict)
-               and 'DeviceName' in r['properties']['attrs'] for r in _rows(source)):
-        return source,[]
-    return hydrate_device_caches(source,await w.api(p,'sch_PrimitiveComponent.getAll'))
+    from . import embedded_devices
+    # Early file formats lack a native cache. A real DEVICE UUID still requires
+    # verification, including when an embedded cache field has disappeared.
+    if not any((r['key'][0] == 'COMPONENT' and isinstance(r['properties'].get('attrs'), dict)
+                and 'DeviceName' in r['properties']['attrs']) or
+               (r['key'][0] == 'ATTR' and r['properties'].get('key') == 'Device'
+                and re.fullmatch(r'(?:[a-f0-9]{16}|[a-f0-9]{32})', str(r['properties'].get('value'))))
+               for r in _rows(source)):
+        return source, [], None
+    components = await w.api(p, 'sch_PrimitiveComponent.getAll')
+    proof = await embedded_devices.capture(w, p, source, components)
+    prepared, changes = _hydrate(source, components, (proof or {}).get('embedded_ids', ()))
+    return prepared, changes, proof
+
+
+def _wire_defaults(expected, actual):
+    # A V4 source reload can materialize one invisible empty attribute per wire.
+    # Never remove it from the readback or weaken general source fingerprinting.
+    rows = _rows(expected)
+    keys = {r['key'] for r in rows}
+    occupied = {key[1] for key in keys}
+    eligible = {key[1] for key in keys if key[0] == 'WIRE'} - {
+        r['properties'].get('parentId') for r in rows
+        if r['key'][0] == 'ATTR' and r['properties'].get('key') == 'Relevance'}
+    empty = dict.fromkeys(('x', 'y', 'rotation', 'color', 'fontFamily', 'fontSize', 'fontWeight',
+                           'italic', 'underline', 'align', 'keyVisible', 'valueVisible', 'fillColor'))
+    added = []
+    for row in _rows(actual):
+        kind, identity = row['key']
+        if row['key'] in keys:
+            continue
+        props = row['properties']
+        parent = props.get('parentId')
+        if (kind != 'ATTR' or not identity or identity in occupied or parent not in eligible
+                or type(props.get('zIndex')) is not int
+                or props != dict(empty, parentId=parent, key='Relevance', value='[]', zIndex=0)):
+            raise ValueError('Unexpected extra record during embedded TEXT readback')
+        eligible.remove(parent)
+        rows.append(row)
+        added.append(identity)
+    return _text(rows), added
 
 
 def display_repairs(expected, actual, verifier=None):
@@ -133,8 +173,14 @@ def effective_device_source(expected,actual,references,components):
     return _text(rows),defaults
 
 
-async def finish(w,p,expected,after,verifier=None,references=()):
+async def finish(w,p,expected,after,verifier=None,references=(),*,embedded=None):
     components=await w.api(p,'sch_PrimitiveComponent.getAll') if references else []
+    extra = {}
+    if embedded:
+        from . import embedded_devices
+        await embedded_devices.recheck(w, p, after['source'], embedded, components)
+        expected, added = _wire_defaults(expected, after['source'])
+        extra = {'embedded_devices': embedded, 'empty_wire_attributes': added}
     effective,defaults=effective_device_source(expected,after['source'],references,components)
     repairs=display_repairs(effective,after['source'],verifier)
     for aid in repairs:
@@ -144,7 +190,10 @@ async def finish(w,p,expected,after,verifier=None,references=()):
             raise ValueError('Hidden NET display repair has no independent readback')
     if repairs:after=await w.capture(p)
     if display_repairs(effective,after['source'],verifier):raise ValueError('Host did not retain hidden wire displays')
-    return after,{'hidden_net_attributes':repairs,'device_attribute_representations':defaults,'complete_source_verified':True},effective
+    if embedded and repairs:
+        await embedded_devices.recheck(w, p, after['source'], embedded)
+    return after,{'hidden_net_attributes':repairs,'device_attribute_representations':defaults,
+                  'complete_source_verified':True, **extra},effective
 
 
 def reconcile_candidate(expected, actual, components):
