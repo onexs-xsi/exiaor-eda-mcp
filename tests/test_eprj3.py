@@ -259,3 +259,36 @@ def test_cached_pages_cannot_bypass_pin_limits(project, monkeypatch):
     monkeypatch.setattr(eprj3, '_MAX_PINS', 0)
     with pytest.raises(ValueError, match='pin count'):
         eprj3.inspect_eprj3(index, cache=cache)
+
+
+def test_empty_indexed_sibling_preserves_editor_bindings_without_passing_review(project):
+    from exiaor_eda_mcp import embedded_devices, schematic_annotations
+    index, page = project
+    sibling = page.with_name('第二页.esch2')
+    profile = json.loads(index.read_bytes())
+    profile['profile']['sheets']['new'] = dict(title='第二页', schematic_uuid='s')
+    index.write_text(json.dumps(profile), encoding='utf-8')
+    sibling.write_text(head(uid='new') + '\n' + row('META', 'META', title='第二页', schematic='s'), encoding='utf-8')
+    cache = eprj3.PageCache()
+    assert 'sheet' in embedded_devices._saved(index, 's', 'sheet', cache)['SCH_PAGE']
+    assert 'new' in embedded_devices._saved(index, 's', 'new', cache)['SCH_PAGE']
+    schematic_annotations._check_refs(index, 's', 'sheet', [], {'c': ('U1', 'U2')}, cache)
+    report = eprj3.inspect_eprj3(index, cache=cache)
+    assert report['state'] == 'incomplete' and len(report['warnings']) == 1
+    assert '缺少可分析' in report['warnings'][0]
+    assert eprj3.inspect_eprj3(index, allow_empty=True, cache=cache)['state'] == 'complete'
+    sibling.unlink()
+    with pytest.raises(ValueError, match='incomplete local project'):
+        embedded_devices._saved(index, 's', 'sheet', cache)
+
+
+@pytest.mark.parametrize('extra', [
+    row('META', 'META', 2, title='wrong', schematic='s'),
+    row('META', 'META', 2, title='ADC', schematic='unknown'),
+    row('COMPONENT', 'c', partId='x'), row('WIRE', 'w'), row('BUS', 'b'),
+    attr('a', 'missing', 'Designator', 'R1'), row('PORT', 'orphan'),
+])
+def test_editor_blank_exception_never_excuses_incomplete_or_orphaned_records(project, extra):
+    index, page = project
+    page.write_text('\n'.join([head(), row('META', 'META', title='ADC', schematic='s'), extra]), encoding='utf-8')
+    assert eprj3.inspect_eprj3(index, allow_empty=True)['state'] == 'incomplete'

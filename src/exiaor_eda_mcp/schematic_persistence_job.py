@@ -73,8 +73,6 @@ async def verify(service, p, *, mutation=None):
     progress = {}
     scope = p['_reviewed_scope']
     siblings = {}
-    if scope and mutation:
-        raise ValueError('Edits require the only editable page')
 
     def checkpoint(stage):
         service.jobs.checkpoint(job, stage=stage, **progress)
@@ -133,13 +131,20 @@ async def verify(service, p, *, mutation=None):
     placement = None
     edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None
     group, opened = await exact_scope()
-    state = await w.api(p, 'sch_SourceDocument.getPersistState', [{'projectId': project}])
-    if (not isinstance(state, dict) or state.get('ok') is not True
-            or not isinstance(state.get('value'), dict) or state['value'].get('isFolder') is not True):
+    storage = await schematic_save_scope.storage(w, p)
+    if scope and storage != scope['project_storage']:
+        raise ValueError('Project storage changed after the save preview')
+    if storage != 'folder':
         raise ValueError('Can only verify persistence for a local folder project')
     if (await w.schematic_native(p, 'canvas'))['canvas']['state'] != 'ready':
         raise ValueError('Edited schematic canvas is not ready')
     edited = await check_source()
+    if scope and mutation:
+        # Review and back up every sibling before the first target edit.
+        await schematic_save_scope.visit(w, p, siblings, checkpoint, backup=True)
+        if await exact_scope() != (group, opened):
+            raise ValueError('Save scope changed before the edit')
+        edited = await check_source()
     source_ids = [row.get('id') for row in edited.get('component', [])]
     native = await w.api(p, 'sch_PrimitiveComponent.getAll')
     parts = component_digest(native)
@@ -195,7 +200,7 @@ async def verify(service, p, *, mutation=None):
     progress['backup_id'] = backup['backup_id']
     service.jobs.update(job, backup_id=backup['backup_id'])
     if scope:
-        await schematic_save_scope.visit(w, p, siblings, checkpoint, backup=True)
+        await schematic_save_scope.visit(w, p, siblings, checkpoint, backup=not mutation)
     if backup['fingerprint'] != expected or await exact_scope() != (group, opened):
         raise ValueError('Source or save scope changed during backup')
     await check_source()

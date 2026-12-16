@@ -33,7 +33,7 @@ def _attributes(rows, owners):
 
 
 def _saved(index, group, doc, cache=None):
-    report = eprj3.inspect_eprj3(index, cache=cache)
+    report = eprj3.inspect_eprj3(index, cache=cache, allow_empty=True)
     pages = [page for page in report['pages'] if (page['id'], page['schematic']) == (doc, group)]
     _require(report['state'] == 'complete' and len(pages) == 1, 'ambiguous or incomplete local project')
     page = pages[0]

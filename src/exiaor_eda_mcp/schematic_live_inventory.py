@@ -113,11 +113,8 @@ async def sample(w, p, components):
 
 async def measure(w, p, source, components):
     """Choose the evidence source explicitly. Never fall back on a failed disk check."""
-    state = await w.api(p, 'sch_SourceDocument.getPersistState', [{'projectId':p['project_id']}])
-    value = state.get('value') if isinstance(state, dict) and state.get('ok') is True else None
-    if not isinstance(value, dict) or type(value.get('isFolder')) is not bool:
-        raise ValueError('The native editor did not identify project storage')
-    if value['isFolder']:
+    from .schematic_save_scope import storage
+    if await storage(w, p) == 'folder':
         proof, pins, wires = await embedded_devices.measure(w, p, source, components)
         return {**proof, 'disk_identity_verified': True}, pins, wires
     pins, wires = await sample(w, p, components)

@@ -39,12 +39,13 @@ async def preview(service, p):
     _, ops, wanted, target = await asyncio.to_thread(
         wires.build, before, components, pins, native, proof, p.get('changes'))
     await common.check_preview(w, p, identity, group, opened, before)
-    plan = dict(workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
+    sibling_ids = [doc for doc, _ in opened if doc != p['document_id']]
+    plan = dict(sibling_ids=sibling_ids, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
                 changes=p['changes'], target_fingerprint=target, operations=ops, wanted=wanted)
     key = w.store.save(WORKFLOW, plan)
     terms = wires.terminals(components, pins)
     affected = {k for op in ops for k in op['terminal_ids']}
-    return dict(state='planned', plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
+    return dict(state='planned', sibling_ids=sibling_ids, plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
                 component_count=len(components), pin_count=proof['pin_count'], wire_count=proof['wire_count'],
                 changes=ops, terminals={key: terms[key] for key in sorted(affected)}, units='10mil',
                 connectivity_change=wanted['connectivity_changed'],

@@ -8,6 +8,7 @@ import re
 from . import eprj3
 from .document_source import content_fingerprint
 from .schematic_reopen import component_digest
+from .schematic_save_scope import approved_tabs
 from .text_patch import source_records
 
 
@@ -93,7 +94,7 @@ def plan(snapshot, native, changes):
 
 
 def _check_refs(index, group, doc, native, renames, cache=None):
-    report = eprj3.inspect_eprj3(index, cache=cache)
+    report = eprj3.inspect_eprj3(index, cache=cache, allow_empty=True)
     if report['state'] != 'complete' or sum((p['schematic'], p['id']) == (group, doc)
                                            for p in report['pages']) != 1:
         raise ValueError('Cannot establish complete local designator coverage')
@@ -137,7 +138,7 @@ async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress
     w.service.jobs.update(job, edit_backup_id=original['backup_id'])
     for step in steps:
         aid = step['id']
-        if (await exact_scope() != (group, [(doc, f"{doc}@{p['project_id']}")])
+        if (await exact_scope() != (group, approved_tabs(p))
                 or await w.service.cli_host.active_index(p) != index
                 or (await w.capture(p))['fingerprint'] != expected):
             raise ValueError('Source, project or tab changed before annotation update')

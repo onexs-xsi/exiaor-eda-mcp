@@ -255,7 +255,7 @@ class TwoPages(Native):
         if path == 'dmt_SelectControl.getCurrentDocumentInfo' and self.active == 'b':
             return dict(uuid='b', parentProjectUuid='project', documentType=1, tabId='b@project')
         if path == 'sys_FileManager.getDocumentSource' and self.active == 'b':
-            if ((self.failure_mode == 'saved' and 'save' in self.writes)
+            if (self.failure_mode == 'changed' or (self.failure_mode == 'saved' and 'save' in self.writes)
                     or (self.failure_mode == 'reopened' and self.reopened)):
                 return SECOND.replace('edited', 'changed')
             return SECOND
@@ -353,3 +353,69 @@ async def test_multi_page_recovery_collects_sibling_and_original_edit_backups(se
     from exiaor_eda_mcp.recovery_plans import _backups
     assert _backups(dict(backup_id='saved', edit_backup_id='before', sibling_backup_ids={'p':'other'})) == [
         'before', 'other', 'saved']
+
+
+@pytest.mark.parametrize('fault', ['unapproved', 'other_plan', 'stale', 'changed', 'lost_lease', None])
+async def test_multisheet_edit_requires_review_before_edit_and_recheck_before_save(service, monkeypatch, fault):
+    from unittest.mock import AsyncMock
+    from exiaor_eda_mcp import embedded_devices, schematic_pose_job, schematic_save_scope
+
+    service.call = TwoPages(service)
+    for page in ('a', 'b'):
+        await service.coordinator.claim('host', 'project', page, OWNER)
+    preview = await preview_two(service)
+    identity = schematic_pose_job._identity(service, dict(**TARGET, _client=OWNER))
+    key = service.store.save('schematic-component-pose', dict(
+        workflow='component-pose', identity=identity, fingerprint=EXPECTED,
+        sibling_ids=[] if fault == 'other_plan' else ['b']))
+    params = dict(**TARGET, plan_id=key, exclusive_editor_control=True)
+    if fault != 'unapproved':
+        params.update(scope_id=preview['scope_id'], allow_schematic_save_all=True,
+                      sibling_fingerprints={'b': 'f'*64 if fault == 'stale' else SECOND_FP})
+
+    async def apply(w, p, before, native, group, checkpoint, exact_scope, progress):
+        assert await exact_scope() == (group, schematic_save_scope.approved_tabs(p))
+        backup = service.jobs.status(p['_job_id'])['sibling_backup_ids']['b']
+        assert service.store.get(backup)['source'] == SECOND
+        service.call.writes.append('edit')
+        if fault == 'changed':
+            service.call.failure_mode = 'changed'
+        if fault == 'lost_lease':
+            service.call.clock += 500
+        return before, native, None, {}
+
+    monkeypatch.setattr(embedded_devices, 'capture', AsyncMock(return_value=None))
+    monkeypatch.setattr(schematic_pose_job, 'apply', apply)
+    async def request(settings, op, parameters, **kwargs):
+        return await service.dispatch(op, {**parameters, '_client': OWNER})
+    async def submit_edit():
+        server = create_server(service.settings, request_handler=request)
+        result = await server.call_tool('schematic_component_transform_apply', params)
+        return result.structured_content['job_id']
+
+    if fault in ('unapproved', 'other_plan'):
+        from mcp.server.mcpserver.exceptions import ToolError
+        with pytest.raises(ToolError) as raised:
+            await submit_edit()
+        assert 'same open pages' in str(raised.value.__cause__)
+        assert not service.call.writes
+        return
+    job = await submit_edit()
+    await service.jobs.tasks[job]
+    result = service.jobs.status(job)
+    writes = [op for op in service.call.writes if not op.startswith('select ')]
+    if fault is None:
+        assert writes == ['edit', 'save', 'close', 'open'], result.get('error')
+        assert result['acceptance'] == 'verified_persistence' and result['result']['siblings_verified']
+    else:
+        assert result['state'] == 'failed'
+        assert writes == {'stale': [], 'changed': ['edit'], 'lost_lease': ['edit']}[fault]
+
+
+@pytest.mark.parametrize('failure,storage', [(None, 'folder'), ('remote', 'non_folder')])
+async def test_preview_reports_storage_without_saving(service, failure, storage):
+    service.call.failure = failure
+    result = await preview_two(service)
+    assert result['project_storage'] == storage
+    assert result['local_save_candidate'] == (storage == 'folder')
+    assert result['state'] == 'single_page' and not service.call.writes

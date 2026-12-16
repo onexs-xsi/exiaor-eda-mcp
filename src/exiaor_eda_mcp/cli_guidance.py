@@ -14,7 +14,11 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
    windows or retry an uncertain operation through another channel.
    Use eda_selection for the active schematic/PCB tab. To change selection, pass its exact
    primitive_ids to eda_select as expected_primitive_ids and verify the returned selection.
-5. To check persistence of an edited local schematic, keep only that editable tab open.
+5. Preview schematic_save_scope. Check project_storage and conflicts before editing.
+   Prefer a single editable tab. For approved multi-page saves of one schematic, lease
+   and review all pages, reactivate the target and supply allow_schematic_save_all=true,
+   scope_id and sibling_fingerprints. Verify siblings_verified. First saves of placement
+   and replacement receipts require a single editable page.
    Hold eda_document_claim through completion and prevent manual edits. Use the post-edit
    schematic_snapshot(include_semantics=False) fingerprint with schematic_save_reopen_verify.
    Include just one matching job receipt from the same client and window. For a patched

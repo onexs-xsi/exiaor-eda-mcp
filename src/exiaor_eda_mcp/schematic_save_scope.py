@@ -15,6 +15,21 @@ def _identity(service, p):
                 instance_id=peer['instance_id'], owner=p['_client']['id'])
 
 
+async def storage(w, p):
+    """Keep the host signal independent from actual filesystem evidence."""
+    state = await w.api(p, 'sch_SourceDocument.getPersistState', [{'projectId': p['project_id']}])
+    value = state.get('value') if isinstance(state, dict) and state.get('ok') is True else None
+    if not isinstance(value, dict) or type(value.get('isFolder')) is not bool:
+        raise ValueError('The native editor did not identify project storage')
+    return 'folder' if value['isFolder'] else 'non_folder'
+
+
+def approved_tabs(p):
+    """Expected tabs from the backend-bound review, single target by default."""
+    scope = p.get('_reviewed_scope')
+    return scope['opened'] if scope else [(p['document_id'], f"{p['document_id']}@{p['project_id']}")]
+
+
 async def preview(service, p):
     """No tab navigation, editing, save or close. Unknown editable tabs block approval."""
     identity = _identity(service, p)
@@ -24,9 +39,12 @@ async def preview(service, p):
         raise ValueError('Select the exact active schematic before preview')
     conflicts = []
     group, opened = await _current_save_scope(w, p, conflicts=conflicts)
+    project_storage = await storage(w, p)
     if _identity(service, p) != identity or (await w.check_target(p)).get('tabId') != info['tabId']:
         raise ValueError('Active window or document changed during preview')
-    result = dict(schematic_id=group, opened=[dict(document_id=d, tab_id=t) for d, t in opened],
+    result = dict(schematic_id=group, project_storage=project_storage,
+                  local_save_candidate=project_storage == 'folder' and not conflicts,
+                  opened=[dict(document_id=d, tab_id=t) for d, t in opened],
                   sibling_ids=[d for d, _ in opened if d != p['document_id']], conflicts=conflicts,
                   state='blocked' if conflicts else 'review_required' if len(opened) > 1 else 'single_page')
     if not conflicts:
@@ -49,7 +67,8 @@ def bind(service, p):
             or preview.get('conflicts') != [] or set(preview['sibling_ids']) != set(siblings)
             or any(preview.get(k) != v for k, v in _identity(service, p).items())):
         raise ValueError('Save preview does not match this client, window or exact reviewed sibling set')
-    return dict(group=preview['schematic_id'], opened=[(v['document_id'], v['tab_id']) for v in preview['opened']],
+    return dict(group=preview['schematic_id'], project_storage=preview.get('project_storage'),
+                opened=[(v['document_id'], v['tab_id']) for v in preview['opened']],
                 leases=leases(service, p))
 
 

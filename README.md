@@ -122,6 +122,8 @@ args = ["serve"]
 
 **同一原理图多页保存**　原生保存可能将其他打开页的未保存内容一起写入。预览有冲突时应停止。如果确实需要保存列出的所有页面，逐页取得租约与非语义快照，确认每页内容，再切回目标页。在上面的保存请求中增加 `allow_schematic_save_all=True`、预览返回的 `scope_id` 及 `sibling_fingerprints`。后者以每个非目标图页的 ID 为键，以该页已核对的指纹为值。任务会切换到已打开的标签，逐页备份，保存后只关闭重开目标页。检查 `siblings_verified` 与 `persistence_verified`，完成后释放全部租约。
 
+同样的三个参数也适用于器件变换、器件移除、导线、图形和标注的 `_apply` 操作。计划中的 `sibling_ids` 应与保存范围一致。任务在首次编辑前备份其他页，在保存前、保存后及重开目标页后复核。只在同一原理图的所有打开页都允许保存时使用。新放置和替换器件的首次保存仍要求仅打开目标编辑页。
+
 **编辑器件标注**　保持唯一可编辑页，取得租约和编辑前的非语义快照。用 `artifact_slice(artifact_id=snapshot_id, path=["attr"])` 查阅已有属性。向 `schematic_annotation_apply` 传入同一会话、工程、图页、编辑前指纹、独占编辑确认以及 `changes`。每项的 `primitive_id` 为属性的 `id`，`parent_id` 和 `key` 分别取自该记录的 `properties.parentId` 和 `properties.key`。
 
 - 普通器件的 `Designator`、`Name` 可修改 `value`、`x`、`y`、`keyVisible`、`valueVisible`。位号需要唯一，不支持共享位号改名，不会自动同步 PCB。

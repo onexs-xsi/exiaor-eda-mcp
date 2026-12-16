@@ -77,10 +77,11 @@ async def preview(service, p):
     _, operations, target = await asyncio.to_thread(graphics.build, before, components, proof, p.get('changes'))
     await readback(w, p, operations, 'before')
     await common.check_preview(w, p, identity, group, opened, before)
-    plan = dict(workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
+    sibling_ids = [doc for doc, _ in opened if doc != p['document_id']]
+    plan = dict(sibling_ids=sibling_ids, workflow=WORKFLOW, identity=identity, fingerprint=before['fingerprint'], proof=proof,
                 changes=p['changes'], target_fingerprint=target, operations=operations)
     key = w.store.save(WORKFLOW, plan)
-    return dict(state='planned', plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
+    return dict(state='planned', sibling_ids=sibling_ids, plan_id=key, fingerprint=plan['fingerprint'], schematic_id=group,
                 component_count=len(components), pin_count=proof['pin_count'], wire_count=proof['wire_count'],
                 changes=[dict(primitive_id=row['primitive_id'], action=row['action'], kind=row['kind'],
                               before=_expected(row['kind'], row['before']) if row['before'] else None,

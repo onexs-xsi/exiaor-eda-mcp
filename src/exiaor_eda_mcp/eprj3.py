@@ -270,7 +270,7 @@ def _pin_templates(symbols):
     return templates
 
 
-def _page(data, relative, warnings, pin_limit):
+def _page(data, relative, warnings, pin_limit, allow_empty=False):
     docs = _documents(data)
     if not docs['SCH_PAGE'] and len(docs['SIMULATION']) == 1:
         return None
@@ -339,7 +339,10 @@ def _page(data, relative, warnings, pin_limit):
             labels.append(_text(attr.get('value')))
     names = sorted({name for name in labels if name and name.strip()})
     if not components and not wires and not names:
-        warnings.append(f'{relative} 缺少可分析的器件、导线和网络标识')
+        # A newly created V4 page can be correctly indexed before the first
+        # electrical object is placed. Keep the content warning for analysis.
+        if not allow_empty or any(entries for kind, entries in rows.items() if kind != 'META'):
+            warnings.append(f'{relative} 缺少可分析的器件、导线和网络标识')
     return {
         'id': uid, 'name': Path(relative).stem, 'file': relative,
         'sha256': hashlib.sha256(data).hexdigest(), 'schematic': _text(meta.get('schematic')),
@@ -356,16 +359,16 @@ class PageCache:
         self.pages = {}
 
 
-def inspect_eprj3(path: str | Path, *, cache=None) -> dict:
+def inspect_eprj3(path: str | Path, *, cache=None, allow_empty=False) -> dict:
     """Fingerprint the index and schematic sources. Return no absolute paths."""
     index = resolve_project_file(path)
     try:
-        return _inspect(index, cache if isinstance(cache, PageCache) else None)
+        return _inspect(index, cache if isinstance(cache, PageCache) else None, allow_empty)
     except (OSError, UnicodeError, OverflowError, RecursionError) as exc:
         raise ValueError('无法解析工程，请检查 UTF-8 编码、内容及文件权限') from exc
 
 
-def _inspect(index, cache=None):
+def _inspect(index, cache=None, allow_empty=False):
     raw = _read(index, _INDEX_BYTES)
     metadata = _object(raw, '工程索引')
     if metadata.get('format') != 'folder':
@@ -389,11 +392,11 @@ def _inspect(index, cache=None):
         content_hash = hashlib.sha256(data).digest()
         digest.update(relative.encode() + b'\0' + content_hash)
         # Always re-read the index, paths and bounded bytes. Only parsing is reusable.
-        key = (path, content_hash)
+        key = (path, content_hash, allow_empty)
         page = cache.pages.get(key) if cache is not None else None
         try:
             if page is None:
-                page = _page(data, relative, warnings, _MAX_PINS - counts['pins'])
+                page = _page(data, relative, warnings, _MAX_PINS - counts['pins'], allow_empty)
             elif counts['pins'] + page['counts']['pins'] > _MAX_PINS:
                 raise ValueError('Project pin count exceeds the inspection limit')
         except ValueError as exc:

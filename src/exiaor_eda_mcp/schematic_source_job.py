@@ -5,6 +5,7 @@ from . import embedded_devices, schematic_persistence_job, source_handoff
 from .document_persistence import _current_save_scope
 from .document_source import content_fingerprint, parse_source
 from .schematic_persistence_review import window_key
+from .schematic_save_scope import approved_tabs
 
 
 def _identity(service, p):
@@ -30,9 +31,12 @@ def load(service, p, workflow):
 
 def prepare(service, p, workflow):
     plan = load(service, p, workflow)
-    if any(k in p for k in ('changes', 'scope_id', 'sibling_fingerprints', 'text_patch_job_id', 'placement_job_id', 'replacement_job_id')):
+    if any(k in p for k in ('changes', 'text_patch_job_id', 'placement_job_id', 'replacement_job_id')):
         raise ValueError('Use only the reviewed plan and its exact active page')
-    return schematic_persistence_job.prepare(service, {**p, 'expected_fingerprint': plan['fingerprint']})
+    checked = schematic_persistence_job.prepare(service, {**p, 'expected_fingerprint': plan['fingerprint']})
+    if [doc for doc, _ in approved_tabs(checked) if doc != p['document_id']] != plan.get('sibling_ids', []):
+        raise ValueError('The plan requires the same open pages and a matching schematic_save_scope approval')
+    return checked
 
 
 async def inspect(w, p):
@@ -40,8 +44,8 @@ async def inspect(w, p):
     identity = _identity(w.service, p)
     doc = p['document_id']
     group, opened = await _current_save_scope(w, p)
-    if not group or opened != [(doc, f"{doc}@{p['project_id']}")]:
-        raise ValueError('Edit preview requires the only editable schematic page')
+    if not group or (doc, f"{doc}@{p['project_id']}") not in opened:
+        raise ValueError('Edit preview requires the active schematic page')
     before = await w.capture(p)
     if p.get('expected_fingerprint', before['fingerprint']) != before['fingerprint']:
         raise ValueError('Schematic changed before preview')
@@ -58,11 +62,11 @@ async def check_preview(w, p, identity, group, opened, before):
 
 async def write(w, p, before, group, checkpoint, exact_scope, progress, source, workflow, stage, *, components, normalize=None):
     backup = await w.backup(p)
-    job, doc = p['_job_id'], p['document_id']
+    job = p['_job_id']
     progress.update(edit_backup_id=backup['backup_id'], plan_id=p['plan_id'])
     w.service.jobs.update(job, **progress)
     if (backup['fingerprint'] != before['fingerprint']
-            or await exact_scope() != (group, [(doc, f"{doc}@{p['project_id']}")])):
+            or await exact_scope() != (group, approved_tabs(p))):
         raise ValueError('Target or scope changed during edit backup')
     live = await w.capture(p)
     if (live['fingerprint'] != before['fingerprint']
