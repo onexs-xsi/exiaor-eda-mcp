@@ -6,7 +6,8 @@ from mcp.types import ToolAnnotations
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field, StrictBool
 
-from . import jlc_cli, responses
+from . import jlc_cli, project_edit, responses
+from .mcp_models import payload
 from .project_check import analyze_project
 from .jlc_review import review_project
 from .store import Store
@@ -25,6 +26,12 @@ def _bounded(directory, function, *args, **kwargs):
         for key in ('data_source', 'coverage', 'message', 'transport', 'alive', 'visible', 'excluded', 'active_document_id', 'review'):
             if key in result:
                 packed[key] = result[key]
+        if function is project_edit.edit:
+            # Keep retrieval and handoff possible even when the plan exceeds the response budget.
+            for key in ('document_id', 'review_token', 'output', 'output_fingerprint', 'verified_page_sha256',
+                        'source_unchanged', 'private_window_closed'):
+                if key in result:
+                    packed[key] = result[key]
         return packed
     finally:
         store.db.close()
@@ -72,5 +79,31 @@ def register(registrar, settings, request):
             return await asyncio.to_thread(_bounded, settings.directory, analyze_project, source,
                                            validate=validate, min_pages=min_pages, cancel=cancel,
                                            required_refs=required_refs or (), required_nets=required_nets or ())
+        finally:
+            cancel.set()
+
+    @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
+    async def eprj3_edit(
+        source: Annotated[str, Field(min_length=1, max_length=4096)],
+        document_id: Annotated[str, Field(min_length=1, max_length=128)],
+        edit: project_edit.EditRequest | None = None,
+        review_token: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
+        output_dir: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
+        allow_remove: StrictBool = False,
+        allow_connectivity_change: StrictBool = False,
+    ) -> dict[str, Any]:
+        """Inspect or edit a private schematic-only copy of a trusted local .eprj3, up to 16 saved pages.
+        Use a page ID from eprj3_check. Omit edit to inspect. Supply edit to preview one operation (native
+        10mil units, Y up). Review the entire plan via artifact_slice if needed. Only after approval resend
+        the same edit with review_token and a NEW output_dir outside the source. Explicitly approve removal
+        or connectivity changes with the corresponding flag. Check verified_persistence, output and receipt.json.
+        The original project stays untouched. No PCB, attachments, settings or unsaved changes are copied."""
+        cancel = Event()
+        try:
+            return await asyncio.to_thread(
+                _bounded, settings.directory, project_edit.edit, settings.directory, source, document_id,
+                data=payload(edit) if edit is not None else None, token=review_token, output=output_dir,
+                allow_remove=allow_remove, allow_connectivity=allow_connectivity_change, cancel=cancel)
         finally:
             cancel.set()

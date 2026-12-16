@@ -7,9 +7,9 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from . import eprj3, jlc_cli, jlc_hidden as host, jlc_review, project_edit_session
 from .build_info import runtime_build_info
@@ -38,23 +38,39 @@ class Remove(Contract):
     primitive_ids: list[Identifier] = Field(min_length=1, max_length=32)
 
 
+class AnnotationChange(Contract):
+    primitive_id: str = Field(min_length=1, max_length=128)
+    parent_id: str = Field(min_length=1, max_length=128)
+    key: Literal['Designator', 'Name', 'NET']
+    value: str | None = Field(default=None, min_length=1, max_length=128)
+    x: int | float | None = None
+    y: int | float | None = None
+    keyVisible: bool | None = None
+    valueVisible: bool | None = None
+
+
+class Annotations(Contract):
+    operation: Literal['annotation']
+    changes: list[AnnotationChange] = Field(min_length=1, max_length=32)
+
+
+EditRequest = Annotated[Graphics | Wires | Transform | Remove | Annotations, Field(discriminator='operation')]
+EDIT = TypeAdapter(EditRequest)
+
+
 def validate(data):
     if data is None:
         return None
-    kinds = dict(graphics=Graphics, wire=Wires, transform=Transform, remove=Remove)
-    operation = data.get('operation') if isinstance(data, dict) else None
-    if operation == 'annotation' and set(data) == {'operation','changes'}:
-        from .schematic_annotations import validate as validate_annotations
-        validate_annotations(data['changes'])
-        return data
-    if not isinstance(operation, str) or operation not in kinds:
-        raise ValueError('Use operation graphics, annotation, transform, wire or remove')
     try:
-        return payload(kinds[operation].model_validate(data))
+        request = payload(EDIT.validate_python(data))
     except ValidationError as exc:
         errors = exc.errors(include_input=False,include_url=False,include_context=False)
         detail = ', '.join('.'.join(map(str, row['loc']))+' ('+row['type']+')' for row in errors[:8])
         raise ValueError('Invalid edit fields: ' + detail) from None
+    if request['operation'] == 'annotation':
+        from .schematic_annotations import validate as validate_annotations
+        validate_annotations(request['changes'])
+    return request
 
 
 def _destination(source, output):

@@ -6,6 +6,11 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
 2. Native comparison or exports of a trusted saved schematic: eprj3_review on a temporary copy.
    Only request formats for explicit exports with a new report_dir outside the project.
    Graphics are per page. BOM and netlist are per schematic. The netlist identifies the copy.
+   For a new schematic-only output use eprj3_edit with source and document_id from eprj3_check.
+   Omit edit for inventory, add one edit for preview. Inspect the full plan (artifact_slice if needed).
+   After approval send that same edit with review_token and a new output_dir outside the original.
+   Removal and net changes also need allow_remove or allow_connectivity_change. Retain the source.
+   Check verified_persistence and receipt.json. If interrupted, inspect the output before another call.
 3. Live schematic tree or active page evidence: jlceda_cli_sessions then jlceda_cli_inspect.
    Use an explicit alive CLI session_id. For page evidence also pass project_id and document_id.
 4. For live actions and selection use eda_sessions then eda_documents. Choose an explicit visible

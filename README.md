@@ -248,6 +248,18 @@ $review.plan | ConvertTo-Json -Depth 20
 - `wire` 使用 `schematic_wire_plan` 的 `changes`，连接、删除、改名需在执行时加 `--allow-connectivity-change`。`remove` 使用 `primitive_ids`，执行时加 `--allow-remove`。一次只执行一类操作。连续编辑时将上次返回的 `output` 作为下一次的 `--source`。
 - 保存、关闭、重开、稳定读回和其余图页核对全部通过后，才导出可打开的 `review.eprj3`、配套的 `sch/` 和 `receipt.json`。隐藏窗口退出前后及交付暂存时会比对目标页字节摘要，回执的 `verified_page_sha256` 对应实际输出图页。验收看 `acceptance=verified_persistence`。电气规则、整板同步和制造网表需要单独检查。
 
+### 在 MCP 或批处理里编辑副本
+
+`eprj3_edit` 与 `eprj3-edit` 使用同一预览和验收流程。`& $eda schema eprj3_edit` 列出五类操作的完整字段。仅传 `source` 和 `document_id` 可以读取清单。加入 `edit` 可预览，内容与上例的 `edit.json` 相同。
+
+```powershell
+$request = @{source = (Resolve-Path .\demo).Path; document_id = $page; edit = Get-Content .\edit.json -Raw -Encoding utf8 | ConvertFrom-Json}
+$request | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 .\preview.json
+& $eda call eprj3_edit --input .\preview.json
+```
+
+若返回 `response_mode=artifact`，先用 `artifact_slice` 分页审阅 `artifact_id` 对应的完整计划。确认后在同一请求中增加 `review_token` 和工程外的新目录 `output_dir`。涉及删除器件或改变连通性时，按操作明确设置 `allow_remove` 或 `allow_connectivity_change` 为 `true`。使用 `pipe` 时把整个请求对象放在 `arguments`，工具名为 `eprj3_edit`。请等待隐藏窗口关闭，单次调用超时建议设为 660 秒。
+
 ## 系统架构
 
 ```mermaid
@@ -340,7 +352,7 @@ $LASTEXITCODE  # 0
 .\OTool-EDA-CLI.exe jlc-inspect --session 12345
 ```
 
-MCP 对应工具为 `eprj3_check`、`eprj3_review`、`jlceda_cli_sessions` 和 `jlceda_cli_inspect`。详见[图文示例](https://exiaor.onexs.xyz/wiki/#project-check)。
+MCP 对应工具为 `eprj3_check`、`eprj3_review`、`eprj3_edit`、`jlceda_cli_sessions` 和 `jlceda_cli_inspect`。详见[图文示例](https://exiaor.onexs.xyz/wiki/#project-check)。
 
 在工作台「工程检查」勾选「隔离复核」，可选 PDF、SVG、PNG、BOM、网表。安装带官方 CLI 的专业版后即可检查已保存的本地文件。命令行示例使用上面创建的示例工程。
 
