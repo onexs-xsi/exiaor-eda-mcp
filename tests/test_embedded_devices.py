@@ -41,6 +41,32 @@ def verify(s):
     return devices.verify_bindings(s.docs, s.page['id'], _text(s.rows), s.parts, s.pins, s.wires)
 
 
+def test_pending_designator_requires_both_verified_endpoints_and_expires_after_save(sheet):
+    before = verify(sheet)
+    c = sheet.parts[0]
+    pid, old = c['PrimitiveId'], c['Designator']
+    row, = [r for r in sheet.rows if r['properties'].get('parentId') == pid
+            and r['properties'].get('key') == 'Designator']
+    row['properties']['value'] = c['Designator'] = 'TP91'
+    _replace(row)
+
+    def pending(old, new):
+        return devices.verify_bindings(sheet.docs, sheet.page['id'], _text(sheet.rows), sheet.parts,
+                                       sheet.pins, sheet.wires, renames={pid: (old, new)})
+    with pytest.raises(ValueError):
+        verify(sheet)
+    with pytest.raises(ValueError):
+        pending('TP77', 'TP91')
+    with pytest.raises(ValueError):
+        pending(old, 'TP99')
+    after = pending(old, 'TP91')
+    assert before['pin_digest'] == after['pin_digest'] and before['binding_digest'] != after['binding_digest']
+    sheet.docs['SCH_PAGE'][sheet.page['id']]['ATTR'][row['key'][1]]['value'] = 'TP91'
+    assert verify(sheet) == after
+    with pytest.raises(ValueError):
+        pending(old, 'TP91')
+
+
 def test_local_definition_and_independent_native_pins_identify_same_named_devices(sheet):
     proof = verify(sheet)
     assert proof['embedded_ids'] == sorted(sheet.pins)

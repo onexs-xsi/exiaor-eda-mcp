@@ -310,12 +310,25 @@ async def _verify_save_reopen(service, p):
     return await verify(service, p)
 
 
+def _prepare_annotations(service, p):
+    from .schematic_annotations import validate
+    validate(p.get('changes'))
+    return _prepare_save_reopen(service, p)
+
+
+async def _apply_annotations(service, p):
+    from .schematic_persistence_job import verify
+    return await verify(service, p, annotate=True)
+
+
 def build_routes() -> tuple[RpcRoute, ...]:
     return (
         # Documents & pages
         RpcRoute('documents.list', _documents_list, scope='session', is_read=True, skip_auto_activate=True, allow_host_block=True),
         RpcRoute('documents.activate', lambda svc, p: svc.activate_target(p['session'], svc.target_project(p['session'], p), p['document_id'], explicit=True), scope='document', skip_auto_activate=True),
         RpcRoute('documents.close', _documents_close, scope='project', skip_auto_activate=True),
+        RpcRoute('schematic.annotation_apply', _apply_annotations, scope='project', skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, prepare_job=_prepare_annotations),
         RpcRoute('schematic.save_reopen_verify', _verify_save_reopen, scope='project', skip_auto_activate=True,
                  explicit_project=True, job_capable=True, prepare_job=_prepare_save_reopen),
         RpcRoute('documents.page_create', _page_create, scope='document', job_capable=True),

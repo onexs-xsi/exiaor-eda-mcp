@@ -48,6 +48,15 @@ def register(registrar, settings, request):
         return await request(settings, 'snapshot', parameters)
 
     @registrar.tool(domain='schematic', annotations=write, structured_output=True)
+    async def schematic_annotation_apply(session: str, project_id: str, document_id: str,
+                                          expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
+                                          changes: list[dict[str, Any]], exclusive_editor_control: StrictBool = False) -> dict[str, Any]:
+        """Edit, save, close and reopen the only editable local schematic as a persistent job. Requires a live eda_document_claim lease and the exact schematic_snapshot(include_semantics=False) fingerprint. Pass exclusive_editor_control=True only when nobody else will edit. Supply 1..32 existing ATTR rows {primitive_id,parent_id,key,value?,x?,y?,keyVisible?,valueVisible?} in API coordinates. Designator and Name require ordinary parts. Wire NET accepts x/y only. The host can reveal hidden wire names on reopen. Use explicit unique designators. No automatic PCB synchronization. Changes run sequentially with backup and full readback. Check engineering_job_status for verified_persistence. On failure inspect progress and edit_backup_id before further edits. Never replay uncertain writes."""
+        return await request(settings, 'job.submit', {'operation': 'schematic.annotation_apply', 'parameters': dict(
+            session=session, project_id=project_id, document_id=document_id, expected_fingerprint=expected_fingerprint,
+            changes=changes, exclusive_editor_control=exclusive_editor_control)})
+
+    @registrar.tool(domain='schematic', annotations=write, structured_output=True)
     async def schematic_save_reopen_verify(session: str, project_id: str, document_id: str,
                                            expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
                                            exclusive_editor_control: StrictBool = False,

@@ -50,7 +50,7 @@ def _unique(rows, field, label):
     return result
 
 
-def verify_bindings(docs, doc, source, components, pin_rows, wires):
+def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=None, track_all=False):
     """Use IDs as keys. A name match or a missing library ID alone proves nothing."""
     records = source_records(source)
     heads = [r['properties'] for r in records if r['key'][0] == 'DOCHEAD']
@@ -60,7 +60,7 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires):
     native = _unique(components, 'PrimitiveId', 'native component identities')
     device_rows = candidates(components)
     ids = {c['PrimitiveId'] for c in device_rows}
-    _require(ids and live.keys() == native.keys(), 'component coverage')
+    _require((ids or track_all) and live.keys() == native.keys(), 'component coverage')
     disk = docs['SCH_PAGE'][doc]
     saved = _attributes(disk['ATTR'].values(), ids)
     attrs = _attributes((r['properties'] for r in records if r['key'][0] == 'ATTR'), ids)
@@ -77,7 +77,14 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires):
                  and uid not in seen_uids, 'missing or duplicate instance identity')
         seen_uids.add(uid)
         identity = {'Device': device['uuid'], 'Symbol': symbol['uuid'], 'Unique ID': uid, 'Designator': ref}
-        _require(saved[pid] == attrs[pid] == identity, 'disk, source and native attributes disagree')
+        original = identity
+        if renames and pid in renames:
+            # Only the internal annotation job may bridge the interval before Save.
+            # Both ends are fixed from the reviewed source and requested change.
+            old, new = renames[pid]
+            _require(ref == new, 'unexpected live designator')
+            original = {**identity, 'Designator': old}
+        _require(saved[pid] == original and attrs[pid] == identity, 'disk, source and native attributes disagree')
         _require(disk['COMPONENT'].get(pid, {}).get('partId') == live[pid].get('partId') == part,
                  'component subpart mismatch')
         definition = eprj3._meta(docs['DEVICE'].get(device['uuid'], {}))
@@ -119,9 +126,9 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires):
                                         for k, v in pin_rows.items()}))
 
 
-async def capture(w, p, source, components):
+async def capture(w, p, source, components, *, renames=None, track_all=False):
     """Cross-check saved DEVICE/SYMBOL and actual native pin and wire objects."""
-    if not candidates(components):
+    if not track_all and not candidates(components):
         return None
     service = w.service
     index = await service.cli_host.active_index(p)
@@ -134,7 +141,8 @@ async def capture(w, p, source, components):
     parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') == 'part']
     pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in parts])
     wires = await w.api(p, 'sch_PrimitiveWire.getAll')
-    proof = verify_bindings(docs, doc, source, components, dict(zip(parts, pins, strict=True)), wires)
+    proof = verify_bindings(docs, doc, source, components, dict(zip(parts, pins, strict=True)), wires,
+                            renames=renames, track_all=track_all)
     _require(index == await service.cli_host.active_index(p), 'local project changed')
     return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}
 
@@ -142,5 +150,5 @@ async def capture(w, p, source, components):
 async def recheck(w, p, source, expected, components=None):
     if components is None:
         components = await w.api(p, 'sch_PrimitiveComponent.getAll')
-    actual = await capture(w, p, source, components)
+    actual = await capture(w, p, source, components, track_all=expected.get('embedded_ids') == [])
     _require(actual == expected, 'component, pin, wire or project changed')

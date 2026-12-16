@@ -1,0 +1,165 @@
+"""Guarded native updates of existing part annotations and wire labels."""
+import asyncio
+from collections import Counter
+from copy import deepcopy
+import math
+import re
+
+from . import eprj3
+from .document_source import content_fingerprint
+from .schematic_reopen import component_digest
+from .text_patch import source_records
+
+
+def validate(changes):
+    if not isinstance(changes, list) or not 1 <= len(changes) <= 32:
+        raise ValueError('Provide 1..32 explicit annotation changes')
+    seen = set()
+    for change in changes:
+        if (not isinstance(change, dict) or change.get('key') not in ('Designator', 'Name', 'NET')
+                or any(not isinstance(change.get(k), str) or not 1 <= len(change[k]) <= 128
+                       for k in ('primitive_id', 'parent_id')) or change['primitive_id'] in seen):
+            raise ValueError('Use unique ATTR primitive_id, exact parent_id and Designator/Name/NET key')
+        seen.add(change['primitive_id'])
+        fields = change.keys() - {'key', 'primitive_id', 'parent_id'}
+        if not fields or fields - {'value', 'x', 'y', 'valueVisible', 'keyVisible'}:
+            raise ValueError('Only value, x, y, keyVisible and valueVisible are supported')
+        if change['key'] == 'NET' and fields - {'x', 'y'}:
+            raise ValueError('Only NET label movement is supported. The host can reveal hidden wire names on reopen')
+        for field in fields:
+            value = change[field]
+            if field == 'value':
+                if (not isinstance(value, str) or not 1 <= len(value) <= 128
+                        or value.strip() != value or not value.isprintable()):
+                    raise ValueError('Use a single printable annotation value')
+                if change['key'] == 'Designator' and not re.fullmatch('[A-Za-z]{1,12}[1-9][0-9]{0,8}', value):
+                    raise ValueError('Use a concrete designator such as R12')
+            elif field in ('x', 'y'):
+                if type(value) not in (int, float) or abs(value) > 1_000_000 or not math.isfinite(value):
+                    raise ValueError('Use finite, bounded API coordinates')
+            elif type(value) is not bool:
+                raise ValueError('Use strict boolean visibility flags')
+
+
+def plan(snapshot, native, changes):
+    """Compute each exact intermediate fingerprint before issuing the first write."""
+    validate(changes)
+    records = source_records(snapshot['source'])
+    ids = [r['key'][1] for r in records if r['key'][1] is not None]
+    if len(set(ids)) != len(ids):
+        raise ValueError('Ambiguous source identity')
+    model = deepcopy(snapshot)
+    parts = {part['PrimitiveId']: part for part in deepcopy(native)}
+    attrs = {r['id']: r['properties'] for r in model['records'] if r['type'] == 'ATTR'}
+    occurrences = Counter((a.get('parentId'), a.get('key')) for a in attrs.values())
+    wires = {r['id'] for r in model['records'] if r['type'] == 'WIRE'}
+    steps, renames = [], {}
+    for change in changes:
+        aid, parent, key = (change[k] for k in ('primitive_id', 'parent_id', 'key'))
+        row = attrs.get(aid, {})
+        if (row.get('parentId') != parent or row.get('key') != key or occurrences[parent, key] != 1
+                or not isinstance(row.get('value'), str) or not row['value']):
+            raise ValueError('Missing or ambiguous annotation ownership, value or key')
+        if key == 'NET':
+            if parent not in wires:
+                raise ValueError('Only wire NET display is supported')
+        else:
+            part = parts.get(parent, {})
+            if part.get('ComponentType') != 'part' or part.get(key) != row['value']:
+                raise ValueError('Expected an exact native part attribute')
+        before = dict(row)
+        fields = {}
+        for k in change.keys() - {'key', 'primitive_id', 'parent_id'}:
+            value = change[k]
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            stored = -value if k == 'y' else value
+            if row.get(k) != stored:
+                row[k] = stored
+                fields[k] = value
+        if not fields:
+            raise ValueError('Each annotation must request an actual change')
+        if 'value' in fields:
+            parts[parent][key] = fields['value']
+            if key == 'Designator':
+                renames[parent] = (before['value'], fields['value'])
+        steps.append(dict(id=aid, fields=fields, before=before, after=dict(row),
+                          fingerprint=content_fingerprint(model)))
+    return steps, renames, component_digest(list(parts.values()))
+
+
+def _check_refs(index, group, doc, native, renames):
+    report = eprj3.inspect_eprj3(index)
+    if report['state'] != 'complete' or sum((p['schematic'], p['id']) == (group, doc)
+                                           for p in report['pages']) != 1:
+        raise ValueError('Cannot establish complete local designator coverage')
+    existing = [(page['id'], c['id'], c['ref'].casefold())
+                for page in report['pages'] for c in page['components']]
+    live = [(doc, c['PrimitiveId'], (c.get('Designator') or '').casefold()) for c in native]
+    reserved = set()
+    for pid, (old, new) in renames.items():
+        if ((doc, pid, old.casefold()) not in existing
+                or new.casefold() in reserved or any((page, owner) != (doc, pid)
+                    and ref in (old.casefold(), new.casefold()) for page, owner, ref in existing + live)):
+            raise ValueError('Conflicting or shared designator in the project')
+        reserved.add(new.casefold())
+
+
+def _match(attr, aid, row):
+    # V4 exposes wire NET attributes as Name. Only the source proves wire ownership.
+    if (not isinstance(attr, dict) or attr.get('PrimitiveType') != 'Attribute'
+            or attr.get('PrimitiveId') != aid or attr.get('ParentPrimitiveId') != row['parentId']
+            or attr.get('Key') not in (('NET', 'Name') if row['key'] == 'NET' else (row['key'],))
+            or attr.get('Value') != row['value'] or attr.get('KeyVisible') is not row.get('keyVisible')
+            or attr.get('ValueVisible') is not row.get('valueVisible')
+            or attr.get('X') != row.get('x') or attr.get('Y') != (-row['y'] if row.get('y') is not None else None)):
+        raise ValueError('Native annotation does not match the exact source target')
+
+
+async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress):
+    """Persist the write boundary before every call. Abort on any unplanned change."""
+    steps, renames, wanted_parts = plan(snapshot, native, p['changes'])
+    job, doc = p['_job_id'], p['document_id']
+    index = await w.service.cli_host.active_index(p)
+    if renames:
+        await asyncio.to_thread(_check_refs, index, group, doc, native, renames)
+    for step in steps:
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], step['before'])
+    original = await w.backup(p)
+    expected = snapshot['fingerprint']
+    if original['fingerprint'] != expected:
+        raise ValueError('Page changed before annotation backup')
+    progress.update(edit_backup_id=original['backup_id'], annotations_verified=0)
+    w.service.jobs.update(job, edit_backup_id=original['backup_id'])
+    for step in steps:
+        aid = step['id']
+        if (await exact_scope() != (group, [(doc, f"{doc}@{p['project_id']}")])
+                or await w.service.cli_host.active_index(p) != index
+                or (await w.capture(p))['fingerprint'] != expected):
+            raise ValueError('Source, project or tab changed before annotation update')
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [aid]), aid, step['before'])
+        await w.check_target(p)
+        progress.update(annotation_id=aid, next_fingerprint=step['fingerprint'])
+        checkpoint('updating_annotation')
+        result = await w.api(p, 'sch_PrimitiveAttribute.modify', [aid, step['fields']])
+        _match(result, aid, step['after'])
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [aid]), aid, step['after'])
+        observed = await w.capture(p)
+        expected = step['fingerprint']
+        if observed['fingerprint'] != expected:
+            raise ValueError('Unexpected source change during annotation update. Inspect the backup before continuing')
+        progress['annotations_verified'] += 1
+        checkpoint('checking_annotation')
+    actual = await w.api(p, 'sch_PrimitiveComponent.getAll')
+    if component_digest(actual) != wanted_parts or await w.service.cli_host.active_index(p) != index:
+        raise ValueError('Unexpected component or project change after annotation update')
+    if renames:
+        await asyncio.to_thread(_check_refs, index, group, doc, native, renames)
+    progress.pop('annotation_id')
+    progress.pop('next_fingerprint')
+    return observed, actual, renames, steps
+
+
+async def readback(w, p, steps):
+    for step in steps:
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], step['after'])

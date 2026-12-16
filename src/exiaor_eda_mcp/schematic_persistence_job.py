@@ -58,7 +58,7 @@ def _verified_patch(service, p):
     return result
 
 
-async def verify(service, p):
+async def verify(service, p, *, annotate=False):
     job = p.get('_job_id')
     if not job:
         raise ValueError('Submit schematic.save_reopen_verify as a persistent job')
@@ -110,6 +110,8 @@ async def verify(service, p):
         return result
 
     checkpoint('preflight')
+    if annotate and 'text_patch_job_id' in p:
+        raise ValueError('Cannot combine an annotation edit and a TEXT patch receipt')
     edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None
     group, opened = await exact_scope()
     state = await w.api(p, 'sch_SourceDocument.getPersistState', [{'projectId': project}])
@@ -124,7 +126,18 @@ async def verify(service, p):
     parts = component_digest(native)
     if len(source_ids) != len(native) or set(source_ids) != {row['PrimitiveId'] for row in native}:
         raise ValueError('Native components do not cover the edited schematic source')
-    embedded = await embedded_devices.capture(w, p, edited['source'], native)
+    if annotate:
+        from . import schematic_annotations
+        prior = await embedded_devices.capture(w, p, edited['source'], native, track_all=True)
+        edited, native, renames, steps = await schematic_annotations.apply(
+            w, p, edited, native, group, checkpoint, exact_scope, progress)
+        expected = edited['fingerprint']
+        parts = component_digest(native)
+        embedded = await embedded_devices.capture(w, p, edited['source'], native, renames=renames, track_all=True)
+        if any(embedded[k] != v for k, v in prior.items() if k not in ('binding_digest', 'component_digest')):
+            raise ValueError('Annotation update changed pins, wires or active project')
+    else:
+        embedded = await embedded_devices.capture(w, p, edited['source'], native)
     if edit and edit.get('embedded_devices') != embedded:
         raise ValueError('Embedded device, pin or wire evidence changed since the TEXT edit')
     backup = await w.backup(p)
@@ -156,6 +169,8 @@ async def verify(service, p):
         if embedded:
             reopened = await check_source()
             await embedded_devices.recheck(w, p, reopened['source'], embedded)
+        if annotate:
+            await schematic_annotations.readback(w, p, steps)
         if await exact_scope() != (group, opened):
             raise ValueError('Schematic scope changed during readback')
         await check_source()
@@ -165,6 +180,10 @@ async def verify(service, p):
                       expected_fingerprint=expected, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
+        if annotate:
+            result.update(edit_backup_id=progress['edit_backup_id'], original_fingerprint=p['expected_fingerprint'],
+                          updated_ids=[step['id'] for step in steps], annotations_verified=len(steps),
+                          pins_and_wires_unchanged=True)
         if edit:
             result.update(text_patch_job_id=p['text_patch_job_id'], edit_backup_id=edit['backup_id'],
                           edit_receipt_verified=True)
