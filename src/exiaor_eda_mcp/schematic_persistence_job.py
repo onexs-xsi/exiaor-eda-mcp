@@ -120,6 +120,8 @@ async def verify(service, p, *, annotate=False):
         return result
 
     checkpoint('preflight')
+    from .schematic_persistence_review import window_key
+    service.jobs.update(job, save_window_digest=window_key(service, p))
     if annotate and 'text_patch_job_id' in p:
         raise ValueError('Cannot combine an annotation edit and a TEXT patch receipt')
     edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None

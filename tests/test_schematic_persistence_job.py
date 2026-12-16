@@ -33,7 +33,13 @@ class Native:
 
     async def __call__(self, session, action, p, **kwargs):
         assert session == 'host'
-        assert self.service.coordinator.current()['document_id'] is None
+        locked = self.service.coordinator.current()
+        if locked['operation'] == 'recovery.plan':
+            assert locked['document_id'] == 'a'
+            assert action == 'documents.list' or (action == 'api.call' and p['path'] in {
+                'dmt_SelectControl.getCurrentDocumentInfo', 'sys_FileManager.getDocumentSource'})
+        else:
+            assert locked['document_id'] is None
         fail = self.failure
         if action == 'documents.list':
             tabs = [dict(tab_id='home', type=-1, split_screen_id='main')]
@@ -318,3 +324,32 @@ async def test_multi_page_verifies_all_and_only_reopens_target(service, monkeypa
         assert status['state'] == 'finished' and status['result']['siblings_verified']
         assert service.store.get(status['sibling_backup_ids']['b'])['source'] == SECOND
         assert service.store.get(status['backup_id'])['source'] == SOURCE
+
+
+@pytest.mark.parametrize('fault,observation', [
+    ('save', 'stable_active_source'), ('cancel', 'stable_active_source'), ('expired', 'stable_active_source'),
+    ('unconfirmed', 'stable_active_source'), ('open', 'tab_absent'), ('window', 'window_unverified'),
+    ('reopened', 'stable_active_source'),
+])
+async def test_persistence_recovery_never_activates_or_retries(service, fault, observation):
+    service.call.failure = fault
+    status = await submit(service)
+    prior = list(service.call.writes)
+    result = await service.dispatch('recovery.plan', dict(session='host', job_id=status['id'], _client=OWNER))
+    assert service.call.writes == prior
+    assert result['backup_ids'] == [status['backup_id']]
+    assert result['read_only'] and result['requires_attention'] and result['unknown_steps']
+    assert not result['replay_allowed'] and not result['auto_resume'] and not result['current_state_verified']
+    review = result['schematic_observation']
+    assert review['observation'] == observation and review['persistence_verified'] is False
+    if observation == 'stable_active_source':
+        assert review['matches']['backup_id'] == (fault != 'reopened')
+    assert SOURCE not in json.dumps(result)
+    with pytest.raises(ValueError, match='original session and client'):
+        await service.dispatch('recovery.plan', dict(session='host', job_id=status['id'], _client=dict(id='other')))
+
+
+async def test_multi_page_recovery_collects_sibling_and_original_edit_backups(service):
+    from exiaor_eda_mcp.recovery_plans import _backups
+    assert _backups(dict(backup_id='saved', edit_backup_id='before', sibling_backup_ids={'p':'other'})) == [
+        'before', 'other', 'saved']

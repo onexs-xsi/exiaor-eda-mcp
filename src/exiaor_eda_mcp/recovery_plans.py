@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from .library_export import inspect_library_export
+from . import schematic_persistence_review
 
 
 INCOMPLETE = {'partial', 'delete_partial', 'incomplete', 'failed', 'interrupted',
@@ -38,6 +39,10 @@ def prepare_target(w, p):
         raise ValueError('Provide exactly one job_id or plan_id; library plan IDs are not job IDs')
     if target.get('job_id'):
         job = w.store.job(target['job_id'])
+        if job.get('operation') in schematic_persistence_review.OPERATIONS and (
+                job.get('session') != session or not target.get('_client', {}).get('id')
+                or job.get('owner', {}).get('id') != target['_client']['id']):
+            raise ValueError('Use the original session and client for schematic persistence recovery')
         parameters = _parameters(w, job)
         plan_id = parameters.get('plan_id') if job.get('operation') == 'library.apply' else None
         if plan_id:
@@ -73,10 +78,10 @@ def _backups(value):
             return
         if isinstance(node, dict):
             for key, child in node.items():
-                if (key in {'backup_id', 'backup_artifact_id', 'before_artifact_id'}
+                if (key in {'backup_id', 'edit_backup_id', 'backup_artifact_id', 'before_artifact_id'}
                         and isinstance(child, str)):
                     found.add(child)
-                elif key == 'backup_ids' and isinstance(child, (list, dict)):
+                elif key in ('backup_ids', 'sibling_backup_ids') and isinstance(child, (list, dict)):
                     values = child.values() if isinstance(child, dict) else child
                     found.update(x for x in values if isinstance(x, str) and x.strip())
                 elif isinstance(child, (dict, list)):
@@ -204,6 +209,20 @@ async def recovery_plan(w, p):
                     action='reconcile_existing_asset', replay_allowed=False))
         output['remaining_steps'].append(_entry('workflow.acceptance',
             'Review remaining classifications, device associations, save/reopen and final workflow acceptance',
+            action='review_acceptance', executable=False))
+    elif job and job.get('operation') in schematic_persistence_review.OPERATIONS:
+        review = await schematic_persistence_review.observe(w, p, job, _parameters(w, job))
+        output.update(backup_ids=_backups(job), schematic_observation=review)
+        for name, acknowledged in review['acknowledgements'].items():
+            if acknowledged:
+                output['completed_steps'].append(_entry(name, 'Recorded at the original job boundary',
+                                                       evidence_scope='persisted_receipt_only'))
+        if job['state'] != 'finished' or result.get('persistence_verified') is not True:
+            output['unknown_steps'].append(_entry('schematic.persistence',
+                'The original job did not prove save and reopen. A matching active source cannot confirm disk persistence',
+                stage=review['last_stage']))
+        output['remaining_steps'].append(_entry('schematic.inspect',
+            'Review tab state, source comparison and backups before deciding on any further edits',
             action='review_acceptance', executable=False))
     elif job:
         steps = w.store.job_steps(job['id'])['items']
