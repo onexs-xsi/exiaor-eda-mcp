@@ -183,17 +183,25 @@ def _dump(value):
 
 def tool_error(exc, configuration, receipt):
     from .log_records import message
-    from .transport import RequestError, ServiceStoppedError
+    from .transport import IncompatibleBackendError, RequestError, ServiceStoppedError
     from mcp.server.mcpserver.exceptions import ToolError
     from pydantic import ValidationError
     cause = exc.__cause__
+    # FastMCP can wrap the handler's ToolError in another ToolError.
+    # Only unwrap known wrappers, never expose arbitrary exception details.
+    for _ in range(3):
+        if not isinstance(cause, ToolError) or cause.__cause__ is None:
+            break
+        cause = cause.__cause__
+    if isinstance(exc, (IncompatibleBackendError, RequestError, ServiceStoppedError)):
+        cause = exc
     reason = getattr(cause, 'code', None) or type(exc).__name__
     if isinstance(cause, ValidationError):
         # Never echo opaque input_value or model repr from a validation failure.
         fields = ['.'.join(map(str, e['loc'])) + ' (' + e['type'] + ')'
                   for e in cause.errors(include_input=False, include_url=False, include_context=False)[:8]]
         reason, detail = 'invalid_arguments', 'Invalid tool arguments: ' + ', '.join(fields)
-    elif isinstance(cause, (RequestError, ServiceStoppedError)):
+    elif isinstance(cause, (IncompatibleBackendError, RequestError, ServiceStoppedError)):
         detail = cause
     elif isinstance(exc, (ToolError, UsageError, PermissionError)):
         detail = exc
@@ -202,6 +210,8 @@ def tool_error(exc, configuration, receipt):
     value = dict(state='error', reason=reason, message=message(detail, (configuration.token,)), **receipt)
     if isinstance(cause, RequestError) and cause.trace_id:
         value['trace_id'] = cause.trace_id
+    if isinstance(cause, (IncompatibleBackendError, ServiceStoppedError)):
+        value.update(request_sent=False, next='doctor --no-start --editor')
     if receipt.get('job_id'):
         value['next'] = 'Read this job again. Do not resubmit the operation.'
     return value

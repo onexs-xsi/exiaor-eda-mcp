@@ -43,6 +43,7 @@ class Service:
         self.pending = {}
         self.progress = {}
         self.unsettled_writes = {}
+        self.stopping = False
         self.locks = {}
         self.mutation_locks = {}
         self.host_settle_until = {}
@@ -286,6 +287,8 @@ class Service:
             return await self._dispatch_scoped(operation, p)
 
     async def _dispatch_scoped(self, operation: str, p: dict):
+        if self.stopping and operation not in ('status', 'dashboard.state', 'stop'):
+            raise RuntimeError('后台正在停止，未接收新任务。')
         self._assert_operation_enabled(operation, p)
         if operation in ('status', 'dashboard.state', 'update.status', 'workspace.discover') or (
                 p.get('session') and p['session'] not in self.extensions):

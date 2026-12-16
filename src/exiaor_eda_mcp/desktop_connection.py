@@ -55,15 +55,18 @@ async def _dashboard(settings, *, client=None, autostart=False, upgrade_legacy=F
                 'backend_legacy': True, 'paths': {'data_directory': str(selected.directory)}}
 
 
-async def _stop(settings, *, client=None):
+async def _stop(settings, *, client=None, require_idle=False):
     selected = _selected(settings)
     try:
         status = await request(selected, 'status', {}, client=client, autostart=False)
     except OSError:
+        if require_idle and selected.service_id:
+            raise RuntimeError('已核对的后台已退出。请重新诊断。') from None
         (selected.directory / 'backend-paused').touch()
         return selected
     selected = replace(selected, service_id=status.get('service_id') or selected.service_id)
-    result = await request(selected, 'stop', {}, client=client, autostart=False)
+    stop_options = {'require_idle': True} if require_idle else {}
+    result = await request(selected, 'stop', stop_options, client=client, autostart=False)
     if not isinstance(result, dict) or result.get('stopping') is not True:
         raise RuntimeError('后台未确认停止；没有启动其他版本。')
     (selected.directory / 'backend-paused').touch()
@@ -140,10 +143,10 @@ async def desktop_request(settings: Settings, operation: str, parameters: dict |
     if operation == 'backend.connect':
         return await _dashboard(settings, client=client, autostart=True, upgrade_legacy=True)
     if operation == 'backend.stop':
-        selected = await _stop(settings, client=client)
+        selected = await _stop(settings, client=client, require_idle=(parameters or {}).get('require_idle') is True)
         return _offline(selected)
     if operation in {'backend.restart', 'backend.switch'}:
-        await _stop(settings, client=client)
+        await _stop(settings, client=client, require_idle=(parameters or {}).get('require_idle') is True)
         return await _start(settings, client=client)
     if operation == 'backend.start':
         return await _start(settings, client=client)

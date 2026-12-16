@@ -9,6 +9,7 @@ from typing import Any
 
 from . import __version__
 from .rpc_router import RpcRoute
+from .backend_activity import activity
 
 SEMANTIC_SNAPSHOT = 'schematic.semantic_snapshot'
 
@@ -39,7 +40,7 @@ def _status(service: Any, _p: dict[str, Any]):
             'version': v.get('version'), 'last_seen': v['last_seen'],
             'unsettled_write': service.unsettled_writes.get(k),
         } for k, v in service.extensions.items()],
-        'pending_requests': len(service.pending),
+        'pending_requests': len(service.pending), 'activity': activity(service),
     }
 
 
@@ -50,6 +51,9 @@ def _stop(service: Any, _p: dict[str, Any]):
         raise ValueError('Service has active EDA requests; wait before stopping')
     if service.unsettled_writes:
         raise ValueError('原 EDA 连接仍有结果待核对，请在“协作与任务”核对对应请求后重启后台。')
+    if _p.get('require_idle') and any(activity(service).values()):
+        raise ValueError('后台任务、租约或待核对记录已变化，请先重新检查。')
+    service.stopping = True
     asyncio.get_running_loop().call_later(.1, service.stop_event.set)
     return {'stopping': True}
 

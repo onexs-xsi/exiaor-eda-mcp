@@ -164,11 +164,12 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 把 `$session`、`$project`、`$page`、`$job` 和 `$artifact` 换成实际返回的标识。会话列表中的 `id` 用于编辑工具，`jlc-sessions` 返回的官方窗口编号用于 `jlc-inspect`。去掉 `--current` 可以查询完整工程目录。
 
-- `doctor --no-start --editor` 只诊断，不启动或切换后台。检查 `diagnostics.issues`、后台构建、适配器摘要和在线窗口。版本号相同也可能来自不同构建。确认没有运行任务或待核对的写入后，才使用 `restart` 切换到当前构建。`stop` 暂停自动启动，`start` 恢复。`jlc-sessions --all` 可额外查看隐藏和已关闭窗口。
+- `doctor --no-start --editor` 只诊断，不启动或切换后台。检查 `diagnostics.issues`、后台构建、适配器摘要和在线窗口。版本号相同也可能来自不同构建。核对 `diagnostics.activity.idle` 和 `service_id` 后，可执行 `restart --if-service-id $id` 切换到当前构建。`stop --if-service-id $id` 暂停自动启动，`start` 恢复。服务被替换、存在任务、租约或待核对的写入时，命令会中止。旧后台仅能从工作台摘要核对在途操作和近期任务，停止前仍由后台再次检查。`jlc-sessions --all` 可额外查看隐藏和已关闭窗口。
 - 参数可用 `--json`、`--input 文件` 或 `--input -` 传入一个 UTF-8 JSON 对象，最多 8 MiB。例子中的 snapshot.json 可写成 `{"session":"窗口标识","project_id":"工程标识","document_id":"图页标识","include_semantics":false}`。同一标识只传一次。
 - 默认按父进程识别调用方。跨进程的脚本应始终使用同一 `--client 名称` 或设置固定的 `OTOOL_CLIENT_ID`。并发工作流使用不同名称。取得租约、预览、写入、取消和释放时保持同一身份。
 - `--output` 仅创建新文件。大结果含 `artifact_id` 时，`artifact` 可导出完整 JSON，返回的本地路径、字节数和 SHA-256 可用于核对。文件可能包含工程内容。
 - `call` 和 `job` 支持 `--wait 秒数`。`--progress` 将变化写入标准错误流，标准输出保留单个 JSON 结果。超时后用原编号继续观察。用 `job 编号 --steps` 查看步骤，`job 编号 --cancel` 请求在安全边界取消。取消不会回滚已发生的修改。
+- 连接能力不匹配时返回 `incompatible_backend`，手动停止后返回 `backend_stopped`。出现 `request_sent=false` 时可确认该请求还未发送。等待原任务期间发生错误时保留任务编号，用原编号核对，避免重放写入。
 - 退出码 0 表示调用正常返回，包括仅排队的回执。1 表示执行失败、中断或取消，2 表示参数、授权、连接或工具调用错误，3 表示结果需复核，4 表示等待超时。验收时核对 `execution_state`、`result_state`、`acceptance` 和具体读回证据。
 
 **连续调用**　运行 `& $eda pipe --client bench --input .\requests.jsonl --output .\results.jsonl --progress` 时，每行传一个 UTF-8 JSON 对象。省略输入和输出文件可使用标准流。每收到一行便执行一次并立即输出带 `id`、`line`、`exit_code` 和 `result` 的一行结果。以下两行可用于只读查询。

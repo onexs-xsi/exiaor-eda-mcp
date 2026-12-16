@@ -156,7 +156,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='connection', annotations=control, structured_output=True)
     async def eda_document_close(session: str, project_id: str, document_id: str, save_before_close: bool = True, exclusive_editor_control: StrictBool = False, allow_project_save_all: StrictBool = False) -> dict[str, Any]:
-        """Save and close one already-open schematic/PCB tab. Default Save All scope is one schematic. Explicit user authorization permits allow_project_save_all=True for all opened SCH/PCB in this exact project, with complete backups and source verification; foreign/library editors remain refused. All public close calls require exclusive_editor_control=True and this client's live exact-document lease: the caller confirms no manual editing from submission through return. The host has no atomic save/close or UI lock; the flag and lease do not provide one. Source checks detect observed drift only. Never opens a closed page or retries an uncertain close; reopen/readback is separate. Requires runtime 0.1.75+."""
+        """Save and close one already-open schematic/PCB tab. Default Save All scope is one schematic. Explicit user authorization permits allow_project_save_all=True for all opened SCH/PCB in this exact project, with complete backups and source verification; foreign/library editors remain refused. All public close calls require exclusive_editor_control=True and this client's live exact-document lease: the caller confirms no manual editing from submission through return. The host has no atomic save/close or UI lock; the flag and lease do not provide one. Source checks detect observed drift only. Never opens a closed page or retries an uncertain close; reopen/readback is separate."""
         parameters = dict(session=session, project_id=project_id, document_id=document_id,
                           save_before_close=save_before_close)
         if exclusive_editor_control is True:
@@ -210,7 +210,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='api', annotations=read, structured_output=True)
     async def eda_api_capabilities(session: str, paths: list[str] | None = None, document_id: str = '') -> dict[str, Any]:
-        """Check presence of up to 100 documented methods without executing them. Distinguishes native methods and public adapters; presence is not a behavior test. Omit paths for common geometry/DRC/layout probes. Requires runtime 0.1.13."""
+        """Check presence of up to 100 documented methods without executing them. Distinguishes native methods and public adapters; presence is not a behavior test. Omit paths for common geometry/DRC/layout probes."""
         parameters = {'session': session, 'document_id': document_id}
         if paths is not None:
             parameters['paths'] = paths
@@ -219,7 +219,7 @@ def register(registrar, settings, request):
     @registrar.tool(domain='api', annotations=write, structured_output=True)
     async def eda_api_call(session: str, path: str, args: list, document_id: str = '', allow_write: bool = False,
                            local_artwork_baseline: str | None = None) -> dict[str, Any]:
-        """Call a documented EDA API. Changes need explicit document and allow_write. PCB command-group rollback returns a verification state and native acknowledgement. Inspect the record delta and backup before any explicit restore. local_artwork_baseline is only for runtime >=0.1.176 reconciliation of an inspected dirty instance-footprint editor: supply its captured original source and current expected source in args; validates additions/protected content, saves without replaying the setter. Other library writes remain prohibited."""
+        """Call a documented EDA API. Changes need explicit document and allow_write. PCB command-group rollback returns a verification state and native acknowledgement. Inspect the record delta and backup before any explicit restore. local_artwork_baseline is only for reconciliation of an inspected dirty instance-footprint editor: supply its captured original source and current expected source in args; validates additions/protected content, saves without replaying the setter. Other library writes remain prohibited."""
         parameters = {'session': session, 'path': path, 'args': args, 'document_id': document_id, 'allow_write': allow_write}
         if local_artwork_baseline is not None:
             parameters['local_artwork_baseline'] = local_artwork_baseline
@@ -230,7 +230,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='recovery', annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True), structured_output=True)
     async def eda_recover_progress(session: str, project_id: str, document_id: str) -> dict[str, Any]:
-        """Clear a stale native progress bar only when its explicit schematic/PCB is already active and EDA is idle. Requires runtime >=0.1.35. Audits source before/after and reports cleared only when the native action confirms success and content is unchanged. Never switches/closes documents, clears a loading mask, retries or restarts EDA. Inspect rejected/failed/verification_failed results and audit artifact."""
+        """Clear a stale native progress bar only when its explicit schematic/PCB is already active and EDA is idle. Audits source before/after and reports cleared only when the native action confirms success and content is unchanged. Never switches/closes documents, clears a loading mask, retries or restarts EDA. Inspect rejected/failed/verification_failed results and audit artifact."""
         return await request(settings, 'ui.recover_progress', dict(session=session, project_id=project_id, document_id=document_id))
 
     @registrar.tool(domain='recovery', annotations=create, structured_output=True)

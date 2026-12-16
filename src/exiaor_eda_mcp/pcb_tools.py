@@ -29,7 +29,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='pcb', annotations=write, structured_output=True)
     async def pcb_copper_apply(session: str, project_id: str, document_id: str, plan_id: str) -> dict[str, Any]:
-        """Create planned pours on an unchanged board, rebuild copper, save and run native DRC. Runtime 0.1.12 or newer required for V3 automatic rebuild."""
+        """Create planned pours on an unchanged board, rebuild copper, save and run native DRC. Check the native copper rebuild result before accepting the output."""
         return await request(settings, 'job.submit', {'operation': 'pcb.copper_apply', 'parameters': dict(session=session, project_id=project_id, document_id=document_id, kind='pcb', plan_id=plan_id)})
 
     @registrar.tool(domain='pcb', annotations=read, structured_output=True)

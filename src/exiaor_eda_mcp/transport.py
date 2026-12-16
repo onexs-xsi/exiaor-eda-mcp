@@ -37,13 +37,23 @@ class AuthenticationError(RuntimeError):
     """Handshake failed before any operation was sent; safe to rediscover."""
 
 
+class IncompatibleBackendError(RuntimeError):
+    """Handshake capability check failed before an operation was sent."""
+
+    code = 'incompatible_backend'
+
+
 class ServiceStoppedError(RuntimeError):
     """The user explicitly paused automatic backend startup."""
+
+    code = 'backend_stopped'
 
 
 async def request(s: Settings, operation: str, parameters: dict | None = None, *, autostart=True, client: dict | None = None, response_budget_bytes=None):
     try:
-        socket = await connect(s.url + '/control', max_size=32 * 1024 * 1024, open_timeout=2, proxy=None)
+        # On Windows the loopback refusal can take just over two seconds.
+        # Preserve a distinct timeout for a listening but unresponsive service.
+        socket = await connect(s.url + '/control', max_size=32 * 1024 * 1024, open_timeout=3 if os.name == 'nt' else 2, proxy=None)
     except OSError:
         if not autostart:
             raise
@@ -75,14 +85,14 @@ async def request(s: Settings, operation: str, parameters: dict | None = None, *
         if s.service_id is not None and hello.get('service_id') != s.service_id:
             raise AuthenticationError('本机后台已更换，请刷新连接信息')
         if response_budget_bytes is not None and not (hello.get('features') or {}).get('bounded_responses'):
-            raise RuntimeError('后台不支持大响应引用协议。请更新后台到包含 bounded_responses 能力的构建并刷新 MCP；本次操作尚未发送。')
+            raise IncompatibleBackendError('后台不支持大响应引用协议。请更新后台到包含 bounded_responses 能力的构建并刷新 MCP；本次操作尚未发送。')
         # A development checkout can share a version number and profile with
         # an older running build. Gate each control socket before sending work.
         cli = (hello.get('features') or {}).get('editor_transport') == 'official-cli'
         maintenance = operation in ('dashboard.state', 'stop') or (
             operation == 'status' and not (parameters or {}).get('refresh_cli'))
         if not cli and not maintenance:
-            raise RuntimeError('当前后台不支持官方 CLI 直连。请在工作台切换后台并刷新 MCP，本次操作尚未发送。')
+            raise IncompatibleBackendError('当前后台不支持官方 CLI 直连。请在工作台切换后台并刷新 MCP，本次操作尚未发送。')
         key = uuid4().hex
         envelope = {'id': key, 'operation': operation, 'parameters': parameters or {}}
         from .mcp_logging import CURRENT_TOOL

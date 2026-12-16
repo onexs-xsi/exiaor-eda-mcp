@@ -52,7 +52,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='library', annotations=read, structured_output=True)
     async def library_model_import_plan(session: str, library_uuid: str, path: str, name: str, source: str, sha256: str) -> dict[str, Any]:
-        """Plan a personal-library import from an explicit absolute .step/.stp file or ZIP containing one flat STEP file. Input <=20 MiB; ZIP member <=24 MiB. Verifies SHA-256, size, format, provenance and duplicate name without writing. Runtime >=0.1.71."""
+        """Plan a personal-library import from an explicit absolute .step/.stp file or ZIP containing one flat STEP file. Input <=20 MiB; ZIP member <=24 MiB. Verifies SHA-256, size, format, provenance and duplicate name without writing."""
         return await request(settings, 'library.model_import_plan', dict(session=session, library_uuid=library_uuid,
                              path=path, name=name, source=source, sha256=sha256))
 
@@ -66,7 +66,7 @@ def register(registrar, settings, request):
                                          model_ref: LibraryReference | None = None, transform: Annotated[list[Finite], Field(min_length=9, max_length=9)] | None = None,
                                          properties: ProcurementProperties | None = None, classification: list[str] | None = None,
                                          model_name: str | None = None, copy_model: bool = True) -> dict[str, Any]:
-        """Plan a scoped personal-device update with fresh metadata/export backup. Optional model_ref={uuid,libraryUuid} is copied locally if foreign unless copy_model=False explicitly reuses the existing reference; transform has 9 native values (size XYZ in mil, rotation Z/X/Y degrees, offset XYZ in mil), including native zero Z sentinel. Model fit needs explicit source evidence. properties allows manufacturer/manufacturerId/supplier/supplierId/Datasheet only. Preserves symbol, footprint, name and category. No writes; runtime >=0.1.53."""
+        """Plan a scoped personal-device update with fresh metadata/export backup. Optional model_ref={uuid,libraryUuid} is copied locally if foreign unless copy_model=False explicitly reuses the existing reference; transform has 9 native values (size XYZ in mil, rotation Z/X/Y degrees, offset XYZ in mil), including native zero Z sentinel. Model fit needs explicit source evidence. properties allows manufacturer/manufacturerId/supplier/supplierId/Datasheet only. Preserves symbol, footprint, name and category. No writes."""
         args = dict(session=session, library_uuid=library_uuid, uuid=uuid, source=source)
         args.update({k: v for k, v in dict(model_ref=payload(model_ref) if model_ref else None, transform=transform, properties=payload(properties) if properties else None,
                     classification=classification, model_name=model_name, copy_model=copy_model).items() if v is not None})
@@ -81,7 +81,7 @@ def register(registrar, settings, request):
     async def library_device_footprint_plan(session: str, library_uuid: str, uuid: str, source: str,
                                             footprint_ref: LibraryReference, description: str | None = None,
                                             footprint_description: str | None = None) -> dict[str, Any]:
-        """Plan an exact personal-device default-footprint rebind with fresh source/metadata/export backups. footprint_ref must resolve in the same personal library. Validates all pin/pad mappings, retaining repeated same-number pads. Optional descriptions change metadata only; geometry, symbol and project instances remain untouched. No writes; runtime >=0.1.144."""
+        """Plan an exact personal-device default-footprint rebind with fresh source/metadata/export backups. footprint_ref must resolve in the same personal library. Validates all pin/pad mappings, retaining repeated same-number pads. Optional descriptions change metadata only; geometry, symbol and project instances remain untouched. No writes."""
         args = dict(session=session, library_uuid=library_uuid, uuid=uuid, source=source, footprint_ref=payload(footprint_ref))
         args.update({k: v for k, v in dict(description=description, footprint_description=footprint_description).items() if v is not None})
         return await request(settings, 'library.device_footprint_plan', args)
@@ -93,12 +93,12 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='library', annotations=read, structured_output=True)
     async def library_merge_plan(session: str, library_uuid: str, source_names: list[str], target_name: str = 'otool_eda') -> dict[str, Any]:
-        """Preview exact case-sensitive personal-library group merge for devices, symbols and footprints. Preserves children and asset identity. Requires runtime >=0.1.50. No writes."""
+        """Preview exact case-sensitive personal-library group merge for devices, symbols and footprints. Preserves children and asset identity. No writes."""
         return await request(settings, 'library.merge_plan', dict(session=session, library_uuid=library_uuid, source_names=source_names, target_name=target_name))
 
     @registrar.tool(domain='library', annotations=read, structured_output=True)
     async def library_device_delete_plan(session: str, library_uuid: str, uuid: str, name: str) -> dict[str, Any]:
-        """Back up and plan deletion of exactly one named EXIAOR-created personal device. Requires its completed local creation receipt, exact name/library/UUID and native creation marker. Keeps associated symbols, footprints, models and project copies. No native writes; runtime >=0.1.85. Use only when the user requests this device's deletion."""
+        """Back up and plan deletion of exactly one named EXIAOR-created personal device. Requires its completed local creation receipt, exact name/library/UUID and native creation marker. Keeps associated symbols, footprints, models and project copies. No native writes. Use only when the user requests this device's deletion."""
         return await request(settings, 'library.device_delete_plan', dict(session=session, library_uuid=library_uuid, uuid=uuid, name=name))
 
     @registrar.tool(domain='library', annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True), structured_output=True)
@@ -134,7 +134,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='library', annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True), structured_output=True)
     async def library_remove_test_assets(session: str, plan_id: str) -> dict[str, Any]:
-        """Delete only an OTool_Test_ plan's recorded owned library assets and explicitly recorded authorized test-project copies. Returns a job. Back up exports, reject live references, delete devices before dependencies, and verify absence. Never deletes reused assets/classifications or repeats an uncertain deletion. Remove test schematic/PCB instances first; project copies require the authorized project active and no other EDA session on it. Rerun only reconciles the durable receipt. Inspect deleted/delete_partial and backup artifacts. Requires runtime >=0.1.28."""
+        """Delete only an OTool_Test_ plan's recorded owned library assets and explicitly recorded authorized test-project copies. Returns a job. Back up exports, reject live references, delete devices before dependencies, and verify absence. Never deletes reused assets/classifications or repeats an uncertain deletion. Remove test schematic/PCB instances first; project copies require the authorized project active and no other EDA session on it. Rerun only reconciles the durable receipt. Inspect deleted/delete_partial and backup artifacts."""
         return await request(settings, 'job.submit', {'operation': 'library.remove_test_assets', 'parameters': {'session': session, 'plan_id': plan_id}})
 
     @registrar.tool(domain='library', annotations=read, structured_output=True)

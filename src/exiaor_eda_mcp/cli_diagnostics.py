@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from . import __version__
-from . import jlc_cli
+from . import backend_activity, jlc_cli
 from .build_info import runtime_build_info
 from .cli_host import adapter_source
 from .transport import request, ServiceStoppedError
@@ -45,6 +45,12 @@ async def diagnose(configuration, *, autostart, editor):
         transport = (status.get('editor') or {}).get('transport')
         checks['backend'] = {'state': 'running', 'transport': transport, 'version': status.get('version'),
                              'build_id': actual.get('build_id'), 'cli_host_sha256': status.get('cli_host_sha256')}
+        if status.get('service_id') and status.get('pid'):
+            try:
+                checks['activity'] = await backend_activity.review(configuration, status, request)
+            except (OSError, RuntimeError, ValueError):
+                checks['activity'] = {'idle': None}
+                problem('unknown_activity', '无法核对后台任务，请重新诊断。')
         if transport != 'official-cli':
             problem('incompatible_backend', '当前后台不支持官方 CLI 直连。等待任务结束后，使用当前构建的 restart 切换后台。')
         elif (status.get('version') != __version__ or
@@ -81,7 +87,11 @@ async def _manage(configuration, command, args):
     if command == 'restart' and _adapter()['state'] != 'ready':
         raise RuntimeError('适配器未就绪，保留当前后台。请先运行 doctor --no-start --editor。')
     # Desktop and console share service-ID binding, active-work checks, pause and exit polling.
-    await desktop_request(configuration, 'backend.' + command)
+    if command in ('restart', 'stop'):
+        selected = await backend_activity.bind_idle(configuration, args.if_service_id, request)
+        await desktop_request(selected, 'backend.' + command, {'require_idle': True})
+    else:
+        await desktop_request(configuration, 'backend.' + command)
     if command == 'stop':
         return {'stopped': True}
     return await diagnose(configuration, autostart=False, editor=False)
@@ -95,7 +105,11 @@ def maintenance_command(argv, configuration):
     if command == 'doctor':
         parser.add_argument('--no-start', action='store_true', help='Do not start a missing backend')
         parser.add_argument('--editor', action='store_true', help='Also verify the host adapter and official windows')
+    if command in ('restart', 'stop'):
+        parser.add_argument('--if-service-id', help='Stop only the idle service ID reported by doctor')
     args = parser.parse_args(argv[1:])
+    if command in ('restart', 'stop') and args.if_service_id is not None and not args.if_service_id.strip():
+        parser.error('--if-service-id requires the nonempty service_id from doctor')
     if command != 'stop' and not identity(configuration.directory):
         print(json.dumps({'state': 'error', 'reason': 'not_authorized',
                           'message': '未授权。请先在工作台查看使用统计说明并确认授权。'}, ensure_ascii=False), file=sys.stderr)
@@ -103,7 +117,7 @@ def maintenance_command(argv, configuration):
     try:
         result = asyncio.run(_manage(configuration, command, args))
     except Exception as exc:
-        print(json.dumps({'state': 'error', 'reason': type(exc).__name__,
+        print(json.dumps({'state': 'error', 'reason': getattr(exc, 'code', None) or type(exc).__name__,
                           'message': message(exc, (configuration.token,))}, ensure_ascii=False))
         return 2
     print(json.dumps(result, ensure_ascii=False))
