@@ -572,3 +572,49 @@ async def test_internal_netlist_refuses_foreign_dirty_tab_before_native_generati
     with pytest.raises(ValueError, match='Save All'):
         await Workflows(host).netlist(TARGET)
     assert not any(path.endswith('getNetlistFile') for path, _ in host.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mixed', [False, True])
+async def test_standalone_schematic_export_verifies_all_parent_links(host, mixed):
+    host.boards[0]['schematic']['parentBoardName'] = None
+    if mixed:
+        host.boards.append({'name':'extra', 'schematic': dict(
+            uuid='attached', parentProjectUuid='project', parentBoardName='extra',
+            page=[dict(page('wired'), parentSchematicUuid='attached')])})
+    original = host.call
+
+    async def standalone(session, action, params):
+        value = await original(session, action, params)
+        return value[1:] if params.get('path') == 'dmt_Board.getAllBoardsInfo' else value
+
+    host.call = standalone
+    host.file = host.file_payload('netlist.enet', native_netlist())
+    result = await documents().export_schematic(Workflows(host), dict(
+        TARGET, artifact_type='netlist', scope='schematic', format='JLCEDA'))
+    assert result['scope']['netlist_verification']['component_identities_match']
+    assert sum(path == 'dmt_Schematic.getAllSchematicsInfo' for path, _ in host.calls) >= 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['other-project','board-link','no-link','orphan','repeated','cloned-page',
+                                  'contradiction','missing','invalid'])
+async def test_standalone_inventory_does_not_mask_ambiguous_boards_or_page_ids(case):
+    from exiaor_eda_mcp.page_workflows import schematic_inventory
+    entry = dict(uuid='sch', parentProjectUuid='project', parentBoardName=None, page=[page()])
+    boards, rows = [], [entry]
+    if case == 'other-project': entry['parentProjectUuid'] = 'other'
+    if case == 'board-link': entry['parentBoardName'] = 'board'
+    if case == 'no-link': entry.pop('parentBoardName')
+    if case == 'orphan': entry['page'][0]['parentSchematicUuid'] = 'other'
+    if case == 'repeated': rows.append(deepcopy(entry))
+    if case == 'cloned-page': rows.append(dict(entry, uuid='other', page=[dict(page(), parentSchematicUuid='other')]))
+    if case == 'contradiction': boards.append({'schematic':dict(entry, uuid='other')})
+    if case == 'missing': rows.clear()
+    if case == 'invalid': boards.append({'schematic':[]})
+
+    async def api(path):
+        return boards if path == 'dmt_Board.getAllBoardsInfo' else rows
+
+    with pytest.raises(ValueError):
+        await schematic_inventory(None, TARGET, api)

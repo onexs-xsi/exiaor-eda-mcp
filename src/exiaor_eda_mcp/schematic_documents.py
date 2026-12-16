@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-from .page_workflows import display_page_name, selected_schematic, verify_added_page
+from .page_workflows import display_page_name, schematic_inventory, selected_schematic, verify_added_page
 from .document_source import content_fingerprint
 from .store import fingerprint
 
@@ -187,7 +187,7 @@ def _decode_file(value, format, scope, page_count):
 
 async def _metadata(w, p, api=None):
     api = api or (lambda path, args=None: w.api(p, path, args))
-    boards = await api('dmt_Board.getAllBoardsInfo')
+    boards = await schematic_inventory(w, p, api)
     brief = selected_schematic(boards, p.get('project_id'), p.get('schematic_id'), p.get('document_id'))
     detail = await api('dmt_Schematic.getSchematicInfo', [p['schematic_id']])
     if (not isinstance(detail, dict) or detail.get('uuid') != p['schematic_id']

@@ -2,7 +2,7 @@
 from collections import defaultdict
 import re
 
-from .page_workflows import selected_schematic
+from .page_workflows import schematic_inventory, selected_schematic
 from .store import fingerprint
 
 
@@ -128,7 +128,7 @@ def query_index(index, refs=None, nets=None, offset=0, limit=10, include_pins=Fa
 
 async def capture_index(w, p):
     await w.check_target(p)
-    boards = await w.api(p, 'dmt_Board.getAllBoardsInfo')
+    boards = await schematic_inventory(w, p)
     schematic = selected_schematic(boards, p['project_id'], p['schematic_id'], p['document_id'])
     page_ids = [page['uuid'] for page in schematic['page']]
     max_pages = p.get('max_pages', 20)
@@ -151,7 +151,7 @@ async def capture_index(w, p):
             await w.service.activate_target(p['session'], p['project_id'], page_id)
             if (await w.capture({**p, 'document_id': page_id}))['fingerprint'] != snapshot['fingerprint']:
                 raise ValueError('Page changed during project indexing; retry on stable pages')
-        if (await w.api({**p, 'document_id': page_ids[-1]}, 'dmt_Board.getAllBoardsInfo')) != boards:
+        if (await schematic_inventory(w, {**p, 'document_id': page_ids[-1]})) != boards:
             raise ValueError('Page inventory changed during project indexing')
         last = await w.netlist({**p, 'document_id': page_ids[-1]})
         if fingerprint(last['components']) != fingerprint(snapshots[-1].get('project_netlist', {}).get('components')):

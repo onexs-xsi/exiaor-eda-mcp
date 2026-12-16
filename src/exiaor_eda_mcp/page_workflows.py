@@ -3,13 +3,63 @@ import asyncio
 from copy import deepcopy
 
 
+async def schematic_inventory(w, p, api=None):
+    """Preserve native boards and explicitly mark standalone schematic entries.
+
+    V4 returns [] for a schematic-only project. A missing board link is not
+    evidence of page ownership. Require the full project schematic inventory
+    and its native parent links before considering a standalone entry.
+    """
+    api = api or (lambda path: w.api(p, path))
+    boards = await api('dmt_Board.getAllBoardsInfo')
+    if not isinstance(boards, list) or any(
+            not isinstance(row, dict) or (row.get('schematic') is not None
+            and not isinstance(row['schematic'], dict)) for row in boards):
+        raise ValueError('Invalid board inventory')
+    bound = [row['schematic'] for row in boards if row.get('schematic')]
+    ids = [sch.get('uuid') for sch in bound]
+    if any(not isinstance(key, str) or not key for key in ids) or len(set(ids)) != len(ids):
+        raise ValueError('Ambiguous board schematic inventory')
+    selected = p.get('schematic_id')
+    if not selected or selected in ids:
+        return boards
+    project = p.get('project_id')
+    rows = await api('dmt_Schematic.getAllSchematicsInfo')
+    if (not project or not isinstance(rows, list) or not rows
+            or any(not isinstance(sch, dict) or not isinstance(sch.get('uuid'), str)
+                   or not sch['uuid'] or sch.get('parentProjectUuid') != project for sch in rows)
+            or len({sch['uuid'] for sch in rows}) != len(rows)):
+        raise ValueError('Ambiguous standalone schematic ownership')
+    by_id = {sch['uuid']: sch for sch in rows}
+    result = list(boards)
+    if (selected not in by_id or not set(ids) <= by_id.keys()
+            or any(sch.get('parentProjectUuid') != project for sch in bound)):
+        raise ValueError('Schematic does not belong to the selected project')
+    seen = set()
+    for key, row in by_id.items():
+        pages = row.get('page')
+        if not isinstance(pages, list):
+            raise ValueError('Incomplete standalone page inventory')
+        for page in pages:
+            if (not isinstance(page, dict) or not isinstance(page.get('uuid'), str)
+                    or not page['uuid'] or page['uuid'] in seen
+                    or page.get('parentSchematicUuid') != key):
+                raise ValueError('Ambiguous standalone page ownership')
+            seen.add(page['uuid'])
+        if key not in ids:
+            if 'parentBoardName' not in row or row['parentBoardName'] not in (None, ''):
+                raise ValueError('Missing expected schematic board link')
+            result.append({'standalone': True, 'schematic': row})
+    return result
+
+
 def selected_schematic(boards, project, schematic, reference):
     if not project or not schematic or not reference or not isinstance(boards, list):
         raise ValueError('Explicit project, schematic and reference document are required')
     hits = [b.get('schematic') for b in boards if (b.get('schematic') or {}).get('uuid') == schematic]
     if len(hits) != 1 or hits[0].get('parentProjectUuid') != project:
         raise ValueError('Schematic does not belong to the selected project')
-    if not any(p.get('uuid') == reference for p in hits[0].get('page', [])):
+    if sum(p.get('uuid') == reference for p in hits[0].get('page', [])) != 1:
         raise ValueError('Reference page does not belong to the selected schematic')
     return hits[0]
 
@@ -47,7 +97,7 @@ def ordered_page_items(schematic, page_ids):
 async def reorder_pages(workflows,p):
     """Reorder existing pages only, from fresh host metadata; never replay writes."""
     await workflows.check_target(p)
-    before_boards=await workflows.api(p,'dmt_Board.getAllBoardsInfo')
+    before_boards=await schematic_inventory(workflows, p)
     selected_schematic(before_boards,p.get('project_id'),p.get('schematic_id'),p.get('document_id'))
     before=await workflows.api(p,'dmt_Schematic.getSchematicInfo',[p['schematic_id']])
     if not isinstance(before,dict) or before.get('uuid')!=p['schematic_id'] or before.get('parentProjectUuid')!=p['project_id']:
@@ -64,14 +114,14 @@ async def reorder_pages(workflows,p):
     attempted=False
     try:
         await workflows.check_target(p)
-        if await workflows.api(p,'dmt_Schematic.getSchematicInfo',[p['schematic_id']])!=before or await workflows.api(p,'dmt_Board.getAllBoardsInfo')!=before_boards:
+        if await workflows.api(p,'dmt_Schematic.getSchematicInfo',[p['schematic_id']])!=before or await schematic_inventory(workflows, p)!=before_boards:
             raise ValueError('Project metadata changed before page reorder')
         attempted=True
         accepted=await workflows.api(p,'dmt_Schematic.reorderSchematicPages',[p['schematic_id'],ordered])
         result['host_accepted']=accepted
         for attempt in range(21):
             after=await workflows.api(p,'dmt_Schematic.getSchematicInfo',[p['schematic_id']])
-            after_boards=await workflows.api(p,'dmt_Board.getAllBoardsInfo')
+            after_boards=await schematic_inventory(workflows, p)
             if after==expected and after_boards==expected_boards:break
             if attempt==20:raise ValueError('Page reorder metadata differs from the exact expected permutation')
             await asyncio.sleep(.1)
@@ -101,7 +151,7 @@ async def create_page(workflows, p):
         result = await workflows.service.call(p['session'], 'api.call', {'path': path, 'args': args or [], 'document_id': '', 'project_id': p['project_id']})
         await project()
         return result
-    before = await workflows.api(p, 'dmt_Board.getAllBoardsInfo')
+    before = await schematic_inventory(workflows, p)
     schematic = selected_schematic(before, p.get('project_id'), p.get('schematic_id'), p.get('document_id'))
     if any(page.get('name') == name for page in schematic.get('page', [])):
         raise ValueError('This page name already exists; inspect/reuse it instead of creating a duplicate')
@@ -119,7 +169,7 @@ async def create_page(workflows, p):
     mutation_attempted = False
     try:
         await workflows.check_target(p)
-        if await workflows.api(p, 'dmt_Board.getAllBoardsInfo') != before:
+        if await schematic_inventory(workflows, p) != before:
             raise ValueError('Project changed before page creation')
         # Only this single documented page operation is exposed; raw management writes remain prohibited.
         mutation_attempted = True
@@ -129,7 +179,7 @@ async def create_page(workflows, p):
         result.update(state='partial', created_document_id=new_id)
         observed = None
         for attempt in range(31):
-            observed = await management('dmt_Board.getAllBoardsInfo')
+            observed = await schematic_inventory(workflows, p, management)
             try:
                 page = verify_added_page(before, observed, p['schematic_id'], new_id)
                 break
@@ -144,7 +194,7 @@ async def create_page(workflows, p):
             if accepted is not True:
                 raise ValueError('Host did not confirm naming the created page')
             for attempt in range(31):
-                observed = await management('dmt_Board.getAllBoardsInfo')
+                observed = await schematic_inventory(workflows, p, management)
                 page = verify_added_page(before, observed, p['schematic_id'], new_id)
                 detail = next((v for v in await detailed_pages() if v.get('uuid') == new_id), None)
                 if detail is not None and display_page_name(detail) == name:
