@@ -59,7 +59,7 @@ def _verified_patch(service, p):
     return result
 
 
-async def verify(service, p, *, annotate=False, transform=False):
+async def verify(service, p, *, annotate=False, transform=False, graphics=False):
     job = p.get('_job_id')
     if not job:
         raise ValueError('Submit schematic.save_reopen_verify as a persistent job')
@@ -71,7 +71,7 @@ async def verify(service, p, *, annotate=False, transform=False):
     progress = {}
     scope = p['_reviewed_scope']
     siblings = {}
-    if scope and (annotate or transform):
+    if scope and (annotate or transform or graphics):
         raise ValueError('Edits require the only editable page')
 
     def checkpoint(stage):
@@ -122,7 +122,7 @@ async def verify(service, p, *, annotate=False, transform=False):
     checkpoint('preflight')
     from .schematic_persistence_review import window_key
     service.jobs.update(job, save_window_digest=window_key(service, p))
-    if (annotate or transform) and 'text_patch_job_id' in p:
+    if (annotate or transform or graphics) and 'text_patch_job_id' in p:
         raise ValueError('Cannot combine an annotation edit and a TEXT patch receipt')
     edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None
     group, opened = await exact_scope()
@@ -138,7 +138,12 @@ async def verify(service, p, *, annotate=False, transform=False):
     parts = component_digest(native)
     if len(source_ids) != len(native) or set(source_ids) != {row['PrimitiveId'] for row in native}:
         raise ValueError('Native components do not cover the edited schematic source')
-    if transform:
+    if graphics:
+        from . import schematic_graphics_job
+        edited, embedded, graphics_details, operations = await schematic_graphics_job.apply(
+            w, p, edited, native, group, checkpoint, exact_scope, progress)
+        expected = edited['fingerprint']
+    elif transform:
         from . import schematic_pose_job
         edited, native, embedded, transformed = await schematic_pose_job.apply(
             w, p, edited, native, group, checkpoint, exact_scope, progress)
@@ -194,6 +199,8 @@ async def verify(service, p, *, annotate=False, transform=False):
             await embedded_devices.recheck(w, p, reopened['source'], embedded)
         if scope:
             await schematic_save_scope.visit(w, p, siblings, checkpoint)
+        if graphics:
+            await schematic_graphics_job.readback(w, p, operations)
         if annotate:
             await schematic_annotations.readback(w, p, steps)
         if await exact_scope() != (group, opened):
@@ -205,6 +212,8 @@ async def verify(service, p, *, annotate=False, transform=False):
                       expected_fingerprint=expected, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
+        if graphics:
+            result.update(graphics_details, graphics_verified=len(operations))
         if transform:
             result.update(transformed)
         if scope:

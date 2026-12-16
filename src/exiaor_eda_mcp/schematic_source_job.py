@@ -1,0 +1,89 @@
+"""Common preflight and single-dispatch handoff for reviewed schematic source changes."""
+import re
+
+from . import embedded_devices, schematic_persistence_job, source_handoff
+from .document_persistence import _current_save_scope
+from .document_source import content_fingerprint, parse_source
+from .schematic_persistence_review import window_key
+
+
+def _identity(service, p):
+    key = window_key(service, p)
+    owner = p.get('_client', {}).get('id')
+    if not key or not owner:
+        raise ValueError('An identified client and live official CLI session are required')
+    return dict(window=key, owner=owner, project_id=p['project_id'], document_id=p['document_id'])
+
+
+def load(service, p, workflow):
+    key = p.get('plan_id')
+    if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{32}', key):
+        raise ValueError('Use a reviewed plan_id')
+    if service.store.operation_receipt(workflow + ':' + key):
+        raise ValueError('This edit was already attempted. Inspect its job and backup before further edits')
+    plan = service.store.get(key)
+    if (plan.get('workflow') != workflow or plan.get('identity') != _identity(service, p)
+            or p.get('expected_fingerprint', plan['fingerprint']) != plan['fingerprint']):
+        raise ValueError('Edit preview belongs to another window, client, page or fingerprint')
+    return plan
+
+
+def prepare(service, p, workflow):
+    plan = load(service, p, workflow)
+    if any(k in p for k in ('changes', 'scope_id', 'sibling_fingerprints', 'text_patch_job_id')):
+        raise ValueError('Use only the reviewed plan and its exact active page')
+    return schematic_persistence_job.prepare(service, {**p, 'expected_fingerprint': plan['fingerprint']})
+
+
+async def inspect(w, p):
+    p = {**p, 'kind': 'sch'}
+    identity = _identity(w.service, p)
+    doc = p['document_id']
+    group, opened = await _current_save_scope(w, p)
+    if not group or opened != [(doc, f"{doc}@{p['project_id']}")]:
+        raise ValueError('Edit preview requires the only editable schematic page')
+    before = await w.capture(p)
+    if p.get('expected_fingerprint', before['fingerprint']) != before['fingerprint']:
+        raise ValueError('Schematic changed before preview')
+    components = await w.api(p, 'sch_PrimitiveComponent.getAll')
+    proof, pins, wires = await embedded_devices.measure(w, p, before['source'], components)
+    return p, identity, group, opened, before, components, proof, pins, wires
+
+
+async def check_preview(w, p, identity, group, opened, before):
+    if (identity != _identity(w.service, p) or await _current_save_scope(w, p) != (group, opened)
+            or (await w.capture(p))['fingerprint'] != before['fingerprint']):
+        raise ValueError('Window, source or save scope changed during preview')
+
+
+async def write(w, p, before, group, checkpoint, exact_scope, progress, source, workflow, stage, *, normalize=None):
+    backup = await w.backup(p)
+    job, doc = p['_job_id'], p['document_id']
+    progress.update(edit_backup_id=backup['backup_id'], plan_id=p['plan_id'])
+    w.service.jobs.update(job, **progress)
+    if (backup['fingerprint'] != before['fingerprint']
+            or await exact_scope() != (group, [(doc, f"{doc}@{p['project_id']}")])):
+        raise ValueError('Target or scope changed during edit backup')
+    live = await w.capture(p)
+    if (live['fingerprint'] != before['fingerprint']
+            or source_handoff.display_repairs(before['source'], live['source'])):
+        raise ValueError('Schematic changed during edit preflight')
+    await w.check_target(p)
+    checkpoint('writing_' + stage)
+    receipt = workflow + ':' + p['plan_id']
+    w.store.operation_receipt(receipt, dict(job_id=job, state='attempting', **progress))
+    if await w.api(p, 'sys_FileManager.setDocumentSource', [source]) is not True:
+        raise ValueError('Source edit was not acknowledged. Inspect the document and backup before further edits')
+    progress['source_acknowledged'] = True
+    checkpoint('checking_' + stage)
+    await w.check_target(p)
+    after = await w.capture(p)
+    progress['readback_artifact_id'] = w.store.save('schematic-' + stage + '-readback', after)
+    checkpoint('checking_' + stage + '_source')
+    if normalize:
+        source = normalize(source, after['source'])
+    effective, defaults = source_handoff._wire_defaults(source, after['source'])
+    if (source_handoff.display_repairs(effective, after['source'])
+            or content_fingerprint(parse_source(effective, after['document'], 'sch')) != after['fingerprint']):
+        raise ValueError('Unexpected source change after edit')
+    return after, defaults, receipt

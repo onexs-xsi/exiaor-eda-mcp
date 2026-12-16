@@ -341,6 +341,21 @@ async def _preview_save_scope(service, p):
     return await preview(service, p)
 
 
+async def _preview_graphics(service, p):
+    from .schematic_graphics_job import preview
+    return await preview(service, p)
+
+
+def _prepare_graphics(service, p):
+    from .schematic_graphics_job import prepare
+    return prepare(service, p)
+
+
+async def _apply_graphics(service, p):
+    from .schematic_persistence_job import verify
+    return await verify(service, p, graphics=True)
+
+
 def _prepare_annotations(service, p):
     from .schematic_annotations import validate
     validate(p.get('changes'))
@@ -364,6 +379,10 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('documents.close', _documents_close, scope='project', skip_auto_activate=True),
         RpcRoute('schematic.save_scope', _preview_save_scope, scope='project', is_read=True,
                  skip_auto_activate=True, explicit_project=True),
+        RpcRoute('schematic.graphics_plan', _preview_graphics, scope='project', is_read=True, skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, bounded_plan_operation='schematic.graphics_plan'),
+        RpcRoute('schematic.graphics_apply', _apply_graphics, scope='project', skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, prepare_job=_prepare_graphics),
         RpcRoute('schematic.annotation_apply', _apply_annotations, scope='project', skip_auto_activate=True,
                  explicit_project=True, job_capable=True, prepare_job=_prepare_annotations),
         RpcRoute('schematic.save_reopen_verify', _verify_save_reopen, scope='project', skip_auto_activate=True,

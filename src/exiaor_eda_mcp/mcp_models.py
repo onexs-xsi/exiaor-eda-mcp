@@ -66,6 +66,28 @@ class ComponentPlacement(LibraryReference):
     addIntoBom: bool | None = None
     addIntoPcb: bool | None = None
 
+class GraphicEdit(Contract):
+    action: Literal['create', 'update', 'delete']
+    kind: Literal['rectangle', 'circle', 'arc', 'polyline', 'text']
+    primitive_id: Identifier | None = None
+    x: Finite | None = Field(default=None, description='10mil. Rectangle top left, circle center or text anchor.')
+    y: Finite | None = None
+    width: Finite | None = None
+    height: Finite | None = None
+    radius: Finite | None = Field(default=None, description='Circle radius or rectangle corner radius.')
+    points: list[Annotated[list[Finite], Field(min_length=2, max_length=2)]] | None = Field(
+        default=None, min_length=2, max_length=512, description='Polyline vertices or arc start, reference and end.')
+    color: str | None = Field(default=None, pattern=r'^#[0-9a-fA-F]{6}$')
+    fill: str | None = Field(default=None, pattern=r'^(#[0-9a-fA-F]{6}|none)$')
+    line_width: Finite | None = None
+    text: str | None = Field(default=None, min_length=1, max_length=4096)
+    font_size: Finite | None = None
+    bold: bool | None = None
+    italic: bool | None = None
+    underline: bool | None = None
+    rotation: Finite | None = None
+
+
 class ComponentTransform(Contract):
     primitive_id: Identifier
     x: Finite | None = Field(default=None, description='Native schematic 10mil units.')

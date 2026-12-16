@@ -6,7 +6,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations, TextContent, ImageContent
 
 from .review_models import ReviewConstraints
-from .mcp_models import ComponentTransform, payload
+from .mcp_models import ComponentTransform, GraphicEdit, payload
 
 
 def register(registrar, settings, request):
@@ -15,6 +15,26 @@ def register(registrar, settings, request):
     create = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
 
     # --- schematic ---
+
+    @registrar.tool(domain='layout', annotations=read, structured_output=True)
+    async def schematic_graphics_plan(session: str, project_id: str, document_id: str,
+                                      changes: Annotated[list[GraphicEdit], Field(min_length=1, max_length=100)],
+                                      expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
+                                      as_job: StrictBool = False) -> dict[str, Any]:
+        """Preview create/update/delete of independent schematic graphics on the only editable tab. Native API 10mil coordinates. For create supply x,y and width,height for rectangle, x,y,radius for circle, points for arc or polyline, x,y,text for text. Updates/deletes require primitive_id and kind. One edit per graphic. Lines are drawings without electrical connectivity. Review every change before applying. Use as_job for slow pages."""
+        params = dict(session=session, project_id=project_id, document_id=document_id, as_job=as_job,
+                      changes=[payload(item) for item in changes])
+        if expected_fingerprint is not None:
+            params['expected_fingerprint'] = expected_fingerprint
+        return await request(settings, 'schematic.graphics_plan', params)
+
+    @registrar.tool(domain='layout', annotations=write, structured_output=True)
+    async def schematic_graphics_apply(session: str, project_id: str, document_id: str, plan_id: str,
+                                       exclusive_editor_control: StrictBool = False) -> dict[str, Any]:
+        """Apply one reviewed graphics plan to the exact unchanged page, save, close and reopen. Keep the document lease and confirm no manual edits with exclusive_editor_control=true. Read job status, persistence_verified, graphics_verified and edit_backup_id. Never replay an uncertain write."""
+        return await request(settings, 'job.submit', dict(operation='schematic.graphics_apply',
+                            parameters=dict(session=session, project_id=project_id, document_id=document_id,
+                                            plan_id=plan_id, exclusive_editor_control=exclusive_editor_control)))
 
     @registrar.tool(domain='schematic', annotations=read, structured_output=True)
     async def schematic_native_plan(session: str, project_id: str, document_id: str, mode: Literal['routing', 'layout', 'layout_and_routing'] = 'routing') -> dict[str, Any]:

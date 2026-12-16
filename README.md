@@ -164,6 +164,17 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 **选中与定位**　`selection` 只读当前活动页，`--mouse` 可同时取鼠标位置。`--wait-change 30` 最多等待 30 秒，按选中编号轮询，不能保证捕捉两次采样间的瞬时变化。修改选择时，用 `eda_select` 传入刚读到的 `expected_primitive_ids` 及目标 `primitive_ids`，空数组表示清空。需要定位时加 `zoom=true`。先核对返回的 `selected_verified` 和 `zoomed`。原生操作分多步执行，期间请勿切页或手动变更选择。
 
+**批量图形编辑**　`schematic_graphics_plan` 一次预览 1 至 100 条独立图形操作。坐标为原生 API 的 10 mil 单位。矩形用左上角和宽高，圆用圆心和半径，圆弧依次给起点、弧上参考点和终点，折线给顶点列表。折线没有电气连接。下面是 `changes` 示例。
+
+```json
+[
+  {"action":"create","kind":"rectangle","x":20,"y":320,"width":90,"height":50,"radius":4,"line_width":2},
+  {"action":"create","kind":"text","x":30,"y":300,"text":"测量区","font_size":14,"bold":true}
+]
+```
+
+修改或删除时提供原 `kind` 及 `primitive_id`，分别使用 `update` 或 `delete`。检查预览中的 `before` 和 `after`。在有效租约下确认独占编辑，使用同一调用方和 `plan_id` 调用 `schematic_graphics_apply`。核对 `graphics_verified`、`pins_and_wires_unchanged`、`persistence_verified` 和图面。任务保留编辑前与保存前的两份备份。
+
 **带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。无法判定连接或包含总线时停止。
 
 ## 系统架构
