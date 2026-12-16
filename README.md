@@ -120,6 +120,10 @@ args = ["serve"]
 
 租约无法锁住人工操作。任务中断时请查看 `progress`、`backup_id` 和实际图页，避免重复提交。该检查覆盖当前窗口内的图页重开，电气检查和图面复核需要单独进行。
 
+**带内嵌器件的文字编辑**　对已保存的本地目录工程，`schematic_text_patch` 会从当前 CLI 窗口定位图页，核对随页保存的器件、符号、子部件和引脚。遇到空库 ID 时，只有工程定义、活动页和原生器件读回能相互印证才允许写入。缺少本地定义、身份冲突或无法确认引脚时会停止。
+
+确认文字任务的步骤结果为 `patched` 后，获取新的图页指纹。将该任务的 `job_id` 作为 `text_patch_job_id` 一并传给 `schematic_save_reopen_verify`。后者会核对同一调用方的编辑回执，并比较内嵌器件、引脚和导线。验收时同时检查 `edit_receipt_verified` 和 `persistence_verified`。结果中的 `edit_backup_id` 对应编辑前的原始内容，`backup_id` 对应保存前的编辑内容。
+
 ## 系统架构
 
 ```mermaid

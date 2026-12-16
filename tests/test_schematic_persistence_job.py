@@ -175,3 +175,47 @@ async def test_failed_verification_has_no_automatic_write_retry(service, failure
         assert service.store.get(status['backup_id'])['fingerprint'] == EXPECTED
     if count == 3:
         assert status['progress']['closed'] and status['progress']['persisted']
+
+
+def completed_edit(service, fault):
+    key = 'a' * 32
+    backup = service.store.save('document-backup', dict(
+        document=DOC, fingerprint='old' if fault != 'backup' else 'different', source='original'))
+    proof = {'pin_digest': 'different'} if fault == 'pins' else None
+    edit = dict(document=DOC, state='patched', current_state_verified=True, native_accepted=True,
+                backup_id=backup, expected_fingerprint='old', effective_target_fingerprint=EXPECTED,
+                fingerprint='stale' if fault == 'stale' else EXPECTED, embedded_devices=proof,
+                source_handoff=dict(embedded_devices=proof, complete_source_verified=fault != 'handoff'))
+    artifact = service.store.save('workflow-step-result', edit)
+    value = dict(**TARGET, id=key, operation='workflow.run', state='finished',
+                 result=dict(state='completed'), owner=OWNER)
+    if fault == 'session':
+        value['session'] = 'other-window'
+    if fault == 'owner':
+        value['owner'] = {'id':'someone-else'}
+    if fault == 'partial':
+        value['result']['state'] = 'needs_review'
+    service.store.job(key, value)
+    service.store.job_step(key, 0, dict(id='text_patch', operation='document.text_patch',
+                                      state='completed', result_state='patched', result_artifact_id=artifact))
+    return key, backup
+
+
+@pytest.mark.parametrize('fault', ['owner', 'stale', 'session', 'partial', 'backup', 'pins', 'handoff'])
+async def test_wrong_edit_receipt_or_pin_proof_cannot_authorize_a_save(service, fault):
+    key, _ = completed_edit(service, fault)
+    status = await submit(service, text_patch_job_id=key)
+    assert status['state'] == 'failed' and status['requires_attention']
+    assert service.call.writes == []
+    if fault == 'pins':
+        assert 'pin or wire evidence changed' in status['error']
+
+
+async def test_save_proves_the_exact_edit_receipt_and_both_backups(service):
+    key, backup = completed_edit(service, None)
+    status = await submit(service, text_patch_job_id=key)
+    assert status['state'] == 'finished', status.get('error')
+    result = status['result']
+    assert result['edit_receipt_verified'] and result['text_patch_job_id'] == key
+    assert result['edit_backup_id'] == backup != result['backup_id']
+    assert service.call.writes == ['save', 'close', 'open']

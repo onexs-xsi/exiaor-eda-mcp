@@ -41,7 +41,9 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
 5. To check persistence of an edited local schematic, keep only that editable tab open.
    Hold eda_document_claim through completion and prevent manual edits. Use the post-edit
    schematic_snapshot(include_semantics=False) fingerprint with schematic_save_reopen_verify.
-   Inspect engineering_job_status and require result.persistence_verified=true."""
+   After a patched schematic_text_patch step, also pass its job_id as text_patch_job_id.
+   Inspect engineering_job_status for result.persistence_verified and, for linked edits,
+   result.edit_receipt_verified. Embedded device checks require saved local definitions."""
 
 INSTRUCTIONS = '''EXIAOR controls JLCEDA Pro from Codex. Read otool_guidance(topic="cli") for source selection.
 Use eprj3_check or eprj3_review for a saved local folder project. For the active schematic, use jlceda_cli_sessions then jlceda_cli_inspect.

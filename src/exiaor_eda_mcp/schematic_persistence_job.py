@@ -27,6 +27,37 @@ def _binding(service, p):
     return peer['instance_id'], lease['lease_id']
 
 
+def _verified_patch(service, p):
+    """Resolve a completed edit from the backend, never from caller-supplied evidence."""
+    key = p.get('text_patch_job_id')
+    if not isinstance(key, str) or not re.fullmatch('[a-f0-9]{32}', key):
+        raise ValueError('Use the job_id returned by schematic_text_patch')
+    status = service.jobs.status(key)
+    steps = status.get('steps', [])
+    if (status.get('operation') != 'workflow.run' or status.get('state') != 'finished'
+            or status.get('result_state') != 'completed' or status.get('requires_attention') is not False
+            or status.get('owner', {}).get('id') != p['_client']['id']
+            or any(status.get(field) != p[field] for field in ('session', 'project_id', 'document_id'))
+            or len(steps) != 1 or steps[0].get('operation') != 'document.text_patch'
+            or steps[0].get('state') != 'completed' or steps[0].get('result_state') != 'patched'):
+        raise ValueError('A completed TEXT edit from this client and exact page is required')
+    result = service.store.get(steps[0]['result_artifact_id'])
+    doc = result.get('document', {})
+    handoff = result.get('source_handoff', {})
+    if (result.get('state') != 'patched' or result.get('current_state_verified') is not True
+            or result.get('native_accepted') is not True or handoff.get('complete_source_verified') is not True
+            or doc.get('id') != p['document_id'] or doc.get('project_id') != p['project_id']
+            or result.get('fingerprint') != p['expected_fingerprint']
+            or result.get('effective_target_fingerprint') != p['expected_fingerprint']
+            or result.get('embedded_devices') != handoff.get('embedded_devices')):
+        raise ValueError('The TEXT edit receipt does not match the reviewed page fingerprint')
+    original = service.store.get(result['backup_id'])
+    if (original.get('document') != doc or original.get('fingerprint') != result.get('expected_fingerprint')
+            or not original.get('source')):
+        raise ValueError('Unable to verify the original TEXT edit backup')
+    return result
+
+
 async def verify(service, p):
     job = p.get('_job_id')
     if not job:
@@ -79,6 +110,7 @@ async def verify(service, p):
         return result
 
     checkpoint('preflight')
+    edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None
     group, opened = await exact_scope()
     state = await w.api(p, 'sch_SourceDocument.getPersistState', [{'projectId': project}])
     if (not isinstance(state, dict) or state.get('ok') is not True
@@ -93,6 +125,8 @@ async def verify(service, p):
     if len(source_ids) != len(native) or set(source_ids) != {row['PrimitiveId'] for row in native}:
         raise ValueError('Native components do not cover the edited schematic source')
     embedded = await embedded_devices.capture(w, p, edited['source'], native)
+    if edit and edit.get('embedded_devices') != embedded:
+        raise ValueError('Embedded device, pin or wire evidence changed since the TEXT edit')
     backup = await w.backup(p)
     progress['backup_id'] = backup['backup_id']
     service.jobs.update(job, backup_id=backup['backup_id'])
@@ -131,6 +165,9 @@ async def verify(service, p):
                       expected_fingerprint=expected, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
+        if edit:
+            result.update(text_patch_job_id=p['text_patch_job_id'], edit_backup_id=edit['backup_id'],
+                          edit_receipt_verified=True)
         return {**result, 'artifact_id': w.store.save('schematic-save-reopen', result)}
     finally:
         service.workspaces.pop(session, None)
