@@ -1,0 +1,133 @@
+"""Prove project-local device bindings against the active CLI window and its saved sheet."""
+import asyncio
+import hashlib
+import json
+import re
+
+from . import eprj3
+from .document_refresh import _plain
+from .schematic_reopen import component_digest
+from .store import fingerprint
+from .text_patch import _object, source_records
+
+
+def candidates(components):
+    return [c for c in components if isinstance(c.get('Component'), dict)
+            and c['Component'].get('libraryUuid') == '' and c['Component'].get('uuid')
+            and c.get('ComponentType') == 'part']
+
+
+def _require(condition, label):
+    if not condition:
+        raise ValueError(f'Embedded device verification failed: {label}')
+
+
+def _attributes(rows, owners):
+    result = {key: {} for key in owners}
+    for attr in rows:
+        key, owner = attr.get('key'), attr.get('parentId')
+        if owner in result and key in ('Device', 'Symbol', 'Unique ID', 'Designator'):
+            _require(key not in result[owner], 'duplicate identity attribute')
+            result[owner][key] = attr.get('value')
+    return result
+
+
+def _saved(index, group, doc):
+    report = eprj3.inspect_eprj3(index)
+    pages = [page for page in report['pages'] if (page['id'], page['schematic']) == (doc, group)]
+    _require(report['state'] == 'complete' and len(pages) == 1, 'ambiguous or incomplete local project')
+    page = pages[0]
+    data = eprj3.read_sheet(index.parent / page['file'])
+    _require(hashlib.sha256(data).hexdigest() == page['sha256'], 'sheet changed during inspection')
+    return eprj3._documents(data)
+
+
+def _unique(rows, field, label):
+    _require(isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get(field), str)
+                                         and row[field] for row in rows), label)
+    result = {row[field]: row for row in rows}
+    _require(len(result) == len(rows), label)
+    return result
+
+
+def verify_bindings(docs, doc, source, components, pin_rows, wires):
+    """Use IDs as keys. A name match or a missing library ID alone proves nothing."""
+    records = source_records(source)
+    heads = [r['properties'] for r in records if r['key'][0] == 'DOCHEAD']
+    _require(len(heads) == 1 and heads[0].get('uuid') == doc and heads[0].get('docType') == 'SCH_PAGE',
+             'unexpected live page')
+    live = {r['key'][1]: r['properties'] for r in records if r['key'][0] == 'COMPONENT'}
+    device_rows = candidates(components)
+    ids = {c['PrimitiveId'] for c in device_rows}
+    _require(ids and len(ids) == len(device_rows) and set(live) == _unique(
+        components, 'PrimitiveId', 'native component identities').keys(), 'component coverage')
+    disk = docs['SCH_PAGE'][doc]
+    saved = _attributes(disk['ATTR'].values(), ids)
+    attrs = _attributes((r['properties'] for r in records if r['key'][0] == 'ATTR'), ids)
+    templates = eprj3._pin_templates(docs['SYMBOL'])
+    seen_uids, bindings = set(), {}
+    for c in device_rows:
+        pid, device, symbol = c['PrimitiveId'], c['Component'], c.get('Symbol')
+        _require(isinstance(symbol, dict) and symbol.get('libraryUuid') == '', 'symbol provenance')
+        for ref in (device, symbol):
+            _require(isinstance(ref.get('uuid'), str) and re.fullmatch('(?:[a-f0-9]{16}|[a-f0-9]{32})', ref['uuid'])
+                     and isinstance(ref.get('name'), str) and ref['name'].strip(), 'native UUID or title')
+        part, uid, ref = c.get('SubPartName'), c.get('UniqueId'), c.get('Designator')
+        _require(all(isinstance(v, str) and v.strip() for v in (part, uid, ref))
+                 and uid not in seen_uids, 'missing or duplicate instance identity')
+        seen_uids.add(uid)
+        identity = {'Device': device['uuid'], 'Symbol': symbol['uuid'], 'Unique ID': uid, 'Designator': ref}
+        _require(saved[pid] == attrs[pid] == identity, 'disk, source and native attributes disagree')
+        _require(disk['COMPONENT'].get(pid, {}).get('partId') == live[pid].get('partId') == part,
+                 'component subpart mismatch')
+        definition = eprj3._meta(docs['DEVICE'].get(device['uuid'], {}))
+        shape = eprj3._meta(docs['SYMBOL'].get(symbol['uuid'], {}))
+        _require(definition.get('title') == device['name'] and shape.get('title') == symbol['name']
+                 and definition.get('source') == shape.get('source') == '' and shape.get('docType') == 2
+                 and isinstance(definition.get('attributes'), dict)
+                 and definition['attributes'].get('Symbol') == symbol['uuid'], 'device to symbol link')
+        cache = live[pid].get('attrs')
+        _require(isinstance(cache, dict) and 'DeviceName' in cache, 'missing device cache field')
+        if cache['DeviceName'] is not None:
+            _require(isinstance(cache['DeviceName'], str) and json.loads(cache['DeviceName'], object_pairs_hook=_object)
+                     == dict(uuid=device['uuid'], name=device['name'], source=''), 'conflicting device cache')
+        pins = _unique(pin_rows.get(pid), 'PrimitiveId', 'native pins')
+        template = templates.get((symbol['uuid'], part))
+        _require(template and len(pins) == len(template), 'pin coverage')
+        for pin in template:
+            actual = pins.get(pid + '-' + pin['id'])
+            _require(actual and pin['number'] and (actual.get('PinNumber'), actual.get('PinName'))
+                     == (pin['number'], pin['name']), 'independent pin identity')
+        bindings[pid] = dict(identity=identity, part=part, pins=sorted(pins))
+    native_wires = _unique(wires, 'PrimitiveId', 'wire identities')
+    _require(native_wires.keys() == {r['key'][1] for r in records if r['key'][0] == 'WIRE'}, 'wire coverage')
+    for r in records:
+        attr = r['properties']
+        if r['key'][0] == 'ATTR' and attr.get('key') == 'NET' and attr.get('parentId') in native_wires:
+            _require(native_wires[attr['parentId']].get('Net') == attr.get('value'), 'wire network name')
+    return dict(embedded_ids=sorted(ids), binding_digest=fingerprint(bindings),
+                component_digest=component_digest(components), wire_count=len(wires),
+                wire_digest=fingerprint(_plain(native_wires)),
+                pin_count=sum(len(row) for row in pin_rows.values()),
+                pin_digest=fingerprint({k: _plain(_unique(v, 'PrimitiveId', 'native pins'))
+                                        for k, v in pin_rows.items()}))
+
+
+async def capture(w, p, source, components):
+    """Cross-check saved DEVICE/SYMBOL and actual native pin and wire objects."""
+    if not candidates(components):
+        return None
+    service = w.service
+    index = await service.cli_host.active_index(p)
+    group = await w.api(p, 'dmt_Schematic.getCurrentSchematicInfo')
+    doc = p['document_id']
+    _require(isinstance(group, dict) and group.get('parentProjectUuid') == p['project_id']
+             and group.get('uuid') and isinstance(group.get('page'), list)
+             and sum(row.get('uuid') == doc for row in group['page']) == 1, 'active schematic ownership')
+    docs = await asyncio.to_thread(_saved, index, group['uuid'], doc)
+    parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') == 'part']
+    pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in parts])
+    wires = await w.api(p, 'sch_PrimitiveWire.getAll')
+    proof = verify_bindings(docs, doc, source, components, dict(zip(parts, pins, strict=True)), wires)
+    _require(index == await service.cli_host.active_index(p), 'local project changed')
+    return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}

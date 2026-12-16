@@ -60,6 +60,25 @@ READ = dict(document_id='page', path='sch_SelectControl.getAllSelectedPrimitives
 WRITE = dict(document_id='page', path='sch_SelectControl.clearSelected', args=[])
 
 
+async def test_active_index_uses_only_the_visible_window_and_its_exact_tab(editor, tmp_path):
+    svc, fake = editor
+    path = tmp_path / 'current.eprj3'
+    path.write_text('{}')
+    fake.rows[0]['path'] = str(path)
+    fake.document['tab_id'] = 'page@project'
+    target = dict(session='live', document_id='page', project_id='project', path='ignored')
+    assert await svc.cli_host.active_index(target) == path
+    for change in (dict(document_id='other'), dict(project_id='other'), dict(session='hidden')):
+        with pytest.raises(ValueError):
+            await svc.cli_host.active_index({**target, **change})
+    fake.rows[0]['path'] = 'relative.eprj3'
+    with pytest.raises(ValueError, match='local CLI'):
+        await svc.cli_host.active_index(target)
+    fake.rows[0].update(path=str(path), renderId=99)
+    with pytest.raises(ValueError, match='original CLI'):
+        await svc.cli_host.active_index(target)
+
+
 async def test_visible_only_and_durable_receipt(editor):
     svc, fake = editor
     state = await svc.dispatch('status', {})

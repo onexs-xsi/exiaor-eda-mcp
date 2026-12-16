@@ -90,6 +90,26 @@ class EditorClient(PrivateClient):
         _require(isinstance(value, dict) and 'document' in value)
         return _document(value['document'])
 
+    def active_index(self, sid, render, project, document):
+        """Resolve only a folder index reported by the exact live CLI window."""
+        from .eprj3 import resolve_project_file
+
+        if self.windows().get(sid) != render:
+            raise ValueError('The original CLI window is unavailable')
+        current = self.current(sid)
+        if current != dict(id=document, project_id=project, type=1, tab_id=f'{document}@{project}'):
+            raise ValueError('The active CLI schematic changed')
+        rows = self._call('session.list', {})
+        _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows))
+        matches = [r for r in rows if str(r.get('sessionId')) == sid]
+        if (len(matches) != 1 or matches[0].get('status') != 'alive'
+                or matches[0].get('renderId') != render):
+            raise ValueError('The CLI window changed during project lookup')
+        path = matches[0].get('path')
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            raise ValueError('A local CLI folder project is required for embedded devices')
+        return resolve_project_file(path)
+
     def execute(self, sid, render, scope, request, project, tab, timeout, guard):
         # Re-list for every dispatch. An ID alone must never authorize a reused window.
         if self.windows().get(sid) != render:
@@ -211,6 +231,24 @@ class CliHost:
             if windows:
                 from .check_recovery import schedule
                 schedule(svc)
+
+    async def active_index(self, p):
+        """Internal provenance check. Callers cannot supply a filesystem path."""
+        svc, sid = self.service, p['session']
+        peer = svc.extensions.get(sid)
+        if self._offline or not peer or peer.get('transport') != 'official-cli':
+            raise ValueError('Embedded devices require the original CLI window')
+        render = peer['render_id']
+
+        def lookup(client):
+            if svc.authorized and not svc.authorized():
+                raise ValueError('CLI access is no longer authorized')
+            return client.active_index(sid, render, p['project_id'], p['document_id'])
+
+        index = await asyncio.to_thread(self._run, time.monotonic() + 15, lookup)
+        if svc.extensions.get(sid) is not peer or peer['render_id'] != render:
+            raise ValueError('The original CLI window was replaced')
+        return index
 
     async def call(self, sid, peer, request, timeout, project):
         svc = self.service

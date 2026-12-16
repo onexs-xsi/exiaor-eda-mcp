@@ -1,0 +1,100 @@
+import json
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from exiaor_eda_mcp import embedded_devices as devices, eprj3
+from exiaor_eda_mcp.source_handoff import _replace, _text
+from exiaor_eda_mcp.text_patch import source_records
+
+
+@pytest.fixture
+def sheet(tmp_path):
+    script = Path(__file__).resolve().parents[1] / 'examples' / 'create_demo_project.py'
+    index = runpy.run_path(str(script))['create_demo_project'](tmp_path / 'sample')
+    page, = eprj3.inspect_eprj3(index)['pages']
+    docs = devices._saved(index, page['schematic'], page['id'])
+    raw = (index.parent / page['file']).read_text(encoding='utf-8').splitlines()
+    start = next(i for i, line in enumerate(raw) if '"docType":"SCH_PAGE"' in line)
+    rows = source_records('\n'.join(raw[start:]))
+    parts, pins = [], {}
+    for c in page['components']:
+        obj = docs['SCH_PAGE'][page['id']]['COMPONENT'][c['id']]
+        parts.append(dict(PrimitiveId=c['id'], ComponentType='part', UniqueId=c['id'],
+                          Designator=c['ref'], SubPartName=obj['partId'],
+                          Component=dict(uuid=c['device'], name=c['name'], libraryUuid=''),
+                          Symbol=dict(uuid=c['symbol'], name=c['name'], libraryUuid='')))
+        pin, = c['pins']
+        pins[c['id']] = [dict(PrimitiveId=c['id'] + '-' + pin['id'], PinNumber=pin['number'],
+                              PinName=pin['name'], X=obj['x'], Y=obj['y'], NoConnected=False)]
+    wire, = page['wires']
+    wires = [dict(PrimitiveId=wire['id'], Net=wire['net'], Line=[200, 100, 360, 100])]
+    return SimpleNamespace(index=index, page=page, docs=docs, rows=rows, parts=parts, pins=pins, wires=wires)
+
+
+def verify(s):
+    for row in s.rows:
+        _replace(row)
+    return devices.verify_bindings(s.docs, s.page['id'], _text(s.rows), s.parts, s.pins, s.wires)
+
+
+def test_local_definition_and_independent_native_pins_identify_same_named_devices(sheet):
+    proof = verify(sheet)
+    assert proof['embedded_ids'] == sorted(sheet.pins)
+    assert proof['pin_count'] == 2 and proof['wire_count'] == 1
+    assert str(sheet.index) not in json.dumps(proof)
+    sheet.parts.reverse()
+    sheet.parts[0]['$handle'] = 'another object'
+    assert verify(sheet) == proof
+    sheet.pins[sheet.parts[0]['PrimitiveId']][0]['NoConnected'] = True
+    assert verify(sheet)['pin_digest'] != proof['pin_digest']
+
+
+@pytest.mark.parametrize('case', [
+    'library', 'device', 'symbol', 'part', 'uid', 'binding', 'external', 'pin', 'number',
+    'net', 'incomplete', 'cache', 'empty', 'conflict', 'attribute', 'title', 'missing', 'ambiguous',
+])
+def test_refuse_incomplete_or_contradictory_embedded_identity(sheet, case):
+    c = sheet.parts[0]
+    dev = sheet.docs['DEVICE'][c['Component']['uuid']]['META']['META']
+    pin = sheet.pins[c['PrimitiveId']][0]
+    comp = next(r['properties'] for r in sheet.rows if r['key'] == ('COMPONENT', c['PrimitiveId']))
+    attr = next(r['properties'] for r in sheet.rows if r['properties'].get('key') == 'Device')
+    if case == 'library': c['Symbol']['libraryUuid'] = 'external'
+    if case == 'device': c['Component']['uuid'] = 'f'*16
+    if case == 'symbol': c['Symbol']['uuid'] = 'e'*16
+    if case == 'part': c['SubPartName'] = 'wrong-part'
+    if case == 'uid': c['UniqueId'] = sheet.parts[1]['UniqueId']
+    if case == 'binding': dev['attributes']['Symbol'] = 'different'
+    if case == 'external': dev['source'] = 'external'
+    if case == 'pin': pin['PrimitiveId'] = 'other-pin'
+    if case == 'number': pin['PinNumber'] = '2'
+    if case == 'net': sheet.wires[0]['Net'] = 'other'
+    if case == 'incomplete': sheet.wires.clear()
+    if case == 'cache': comp['attrs']['DeviceName'] = '{"name":"Demo test point"}'
+    if case == 'empty': attr['value'] = ''
+    if case == 'conflict': attr['value'] = 'f'*16
+    if case == 'attribute': sheet.rows.append({'key':('ATTR','extra'), 'header_text':'{"type":"ATTR","id":"extra"}', 'properties':attr})
+    if case == 'title': dev['title'] = 'namesake'
+    if case == 'missing': sheet.docs['DEVICE'].clear()
+    if case == 'ambiguous': sheet.parts.append(c)
+    with pytest.raises(ValueError):
+        verify(sheet)
+
+
+async def test_project_path_is_bound_across_the_independent_reads(sheet):
+    lookup = AsyncMock(side_effect=[sheet.index, sheet.index.with_name('other.eprj3')])
+    w = SimpleNamespace(service=SimpleNamespace(cli_host=SimpleNamespace(active_index=lookup)),
+                        api_reads=AsyncMock(return_value=list(sheet.pins.values())),
+                        api=AsyncMock(side_effect=[dict(parentProjectUuid='p', uuid=sheet.page['schematic'],
+                                                        page=[dict(uuid=sheet.page['id'])]), sheet.wires]))
+    with pytest.raises(ValueError, match='project changed'):
+        await devices.capture(w, dict(project_id='p', document_id=sheet.page['id']), _text(sheet.rows), sheet.parts)
+
+
+def test_saved_sheet_must_belong_to_active_schematic(sheet):
+    with pytest.raises(ValueError, match='incomplete local project'):
+        devices._saved(sheet.index, 'wrong', sheet.page['id'])
