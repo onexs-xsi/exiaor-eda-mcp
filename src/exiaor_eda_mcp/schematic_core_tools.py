@@ -47,6 +47,15 @@ def register(registrar, settings, request):
             parameters['as_job'] = True
         return await request(settings, 'snapshot', parameters)
 
+    @registrar.tool(domain='schematic', annotations=write, structured_output=True)
+    async def schematic_save_reopen_verify(session: str, project_id: str, document_id: str,
+                                           expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
+                                           exclusive_editor_control: StrictBool = False) -> dict[str, Any]:
+        """Back up, save, close and reopen the active local schematic as a persistent job. Requires the only editable page, this client's eda_document_claim lease, and its edited schematic_snapshot(include_semantics=False) fingerprint. Pass exclusive_editor_control=True only if no manual editing will occur until the job ends. Keep the lease alive. No atomic UI lock. Poll engineering_job_status and require result.persistence_verified=True. Never repeat uncertain writes. This checks the reopened tab and native model, without restarting the application."""
+        return await request(settings, 'job.submit', {'operation': 'schematic.save_reopen_verify', 'parameters': dict(
+            session=session, project_id=project_id, document_id=document_id,
+            expected_fingerprint=expected_fingerprint, exclusive_editor_control=exclusive_editor_control)})
+
     @registrar.tool(domain='schematic', annotations=create, structured_output=True)
     async def netlabel_place(session: str, project_id: str, document_id: str, placements: list[dict[str, Any]]) -> dict[str, Any]:
         """Place real network ports through a persistent job, at x/y or component_id+pin_number. Each item needs net; direction IN/OUT/BI defaults to power IN, signal/ground BI. Only explicit style='flag' creates a flag. Signal ports require scope='boundary'; physical wires remain. Inspect job steps and native source/type/angle proof. Fonts default/minimum to 0.1 inch; saving is not close/reopen proof."""

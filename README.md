@@ -112,6 +112,14 @@ args = ["serve"]
 
 读取未保存的修改时，请指定编辑器中的活动页。执行选择集或编辑操作前，用 `eda_sessions` 和 `eda_documents` 明确窗口、工程和图纸。如果后台提示当前构建不支持直连，在「连接设置」切换后台后重载 MCP。
 
+**验证原理图编辑是否保存**　适用于本地目录工程。请让目标原理图保持活动，确保它是窗口中唯一可编辑的图页。原生保存会影响其他已打开的可编辑页，因此工具遇到这种情况会停止。
+
+1. 用 `eda_document_claim` 取得目标页租约，编辑前备份。核对编辑结果后，用 `schematic_snapshot(include_semantics=False)` 取得编辑后的 `fingerprint`。
+2. 确认任务结束前无人手动编辑，向 `schematic_save_reopen_verify` 传入同一 `session`、`project_id`、`document_id`、编辑后的 `expected_fingerprint` 和 `exclusive_editor_control=True`。工具会备份当前内容、保存、等待落盘、确认标签消失，再重开同一页。
+3. 用返回的 `job_id` 查询 `engineering_job_status`，保持租约有效。只有 `result.persistence_verified=True` 才表示重开后的页面指纹和器件读回通过。结束后用 `eda_document_release` 释放租约。
+
+租约无法锁住人工操作。任务中断时请查看 `progress`、`backup_id` 和实际图页，避免重复提交。该检查覆盖当前窗口内的图页重开，电气检查和图面复核需要单独进行。
+
 ## 系统架构
 
 ```mermaid

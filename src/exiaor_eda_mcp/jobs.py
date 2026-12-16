@@ -102,6 +102,9 @@ class Jobs:
             acceptance = 'not_fully_verified'
         elif state in ('captured', 'inventoried') and result.get('current_state_verified') is True:
             acceptance = 'verified_readback'
+        elif (state == 'verified' and result.get('persistence_verified') is True
+              and result.get('reopened') is True and result.get('current_state_verified') is True):
+            acceptance = 'verified_persistence'
         elif verified_change:
             acceptance = 'verified_change'
         else:
@@ -148,13 +151,13 @@ class Jobs:
         peer = {} if local else self.service.extensions.get(session)
         if not local and (not peer or peer.get('updating') or peer.get('retiring')):
             raise ValueError('Select a connected session that is not updating')
+        owner = normalize_client(client if client is not None else parameters.get('_client'))
         router = getattr(self.service, 'rpc_router', None)
         if not local and router is not None:
-            parameters = router.prepare_job_params(self.service, operation, parameters)
+            parameters = router.prepare_job_params(self.service, operation, {**parameters, '_client': owner})
         if len(self.tasks) >= 4:
             raise ValueError('At most four queued/running jobs are supported')
         key = uuid4().hex
-        owner = normalize_client(client if client is not None else parameters.get('_client'))
         telemetry = getattr(self.service,'telemetry',None)
         submission = dict(telemetry.current.get() or {}) if telemetry else {}
         trace_fields = {k:submission[k] for k in ('trace_id','tool_name','tool_call_id') if submission.get(k)}

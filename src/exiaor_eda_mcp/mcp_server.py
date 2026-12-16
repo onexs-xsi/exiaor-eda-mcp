@@ -37,7 +37,11 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
 4. For live actions and selection use eda_sessions then eda_documents. Choose an explicit visible
    session, project and document. Never choose a target by title.
    If a target is missing or ambiguous, stop. Never silently substitute disk for live state, switch
-   windows or retry an uncertain operation through another channel."""
+   windows or retry an uncertain operation through another channel.
+5. To check persistence of an edited local schematic, keep only that editable tab open.
+   Hold eda_document_claim through completion and prevent manual edits. Use the post-edit
+   schematic_snapshot(include_semantics=False) fingerprint with schematic_save_reopen_verify.
+   Inspect engineering_job_status and require result.persistence_verified=true."""
 
 INSTRUCTIONS = '''EXIAOR controls JLCEDA Pro from Codex. Read otool_guidance(topic="cli") for source selection.
 Use eprj3_check or eprj3_review for a saved local folder project. For the active schematic, use jlceda_cli_sessions then jlceda_cli_inspect.
@@ -72,7 +76,7 @@ Use api_catalog/api_search for official signatures and eda_api_capabilities to c
 Presence does not prove behavior or permissions. API calls may have side effects; pass document_id and allow_write explicitly for changes.
 On the current V4 host, Attribute.modify fontSize is in inches; Attribute getters return 10mil drawing units. Style/refinement tools convert at these boundaries.
 Schematic component attributes, network names and free text default to and have a minimum of 0.1 inch (10 drawing units); positive smaller requests are clamped, larger sizes retained. New instances normalize inherited labels. Position/content-only edits preserve existing fonts; no automatic whole-page migration. This policy excludes symbol pin text and PCB silk. Raw API callers must supply correct units and verify the result themselves.
-Use schematic_text_patch for free TEXT changes; V3 raw Text.modify/delete can affect memory without persistence. Verify saving/reopening.
+Use schematic_text_patch for free TEXT changes; V3 raw Text.modify/delete can affect memory without persistence. For one edited local page, hold its lease and use schematic_save_reopen_verify with a fresh geometry-only snapshot fingerprint. Inspect the job's persistence_verified flag before claiming persistence.
 An unconfirmed_native_effect is an audit lead, not proof of its actual page. Inspect the exact primitive with fresh reads; never replay it.
 Use artifact_read for details instead of putting complete large projects into context. Diagnostics go to service logs, never MCP stdout.'''
 

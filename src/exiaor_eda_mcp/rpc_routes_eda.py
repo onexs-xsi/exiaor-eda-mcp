@@ -300,12 +300,24 @@ def _sch_handler(operation: str):
     return _run
 
 
+def _prepare_save_reopen(service, p):
+    from .schematic_persistence_job import prepare
+    return prepare(service, p)
+
+
+async def _verify_save_reopen(service, p):
+    from .schematic_persistence_job import verify
+    return await verify(service, p)
+
+
 def build_routes() -> tuple[RpcRoute, ...]:
     return (
         # Documents & pages
         RpcRoute('documents.list', _documents_list, scope='session', is_read=True, skip_auto_activate=True, allow_host_block=True),
         RpcRoute('documents.activate', lambda svc, p: svc.activate_target(p['session'], svc.target_project(p['session'], p), p['document_id'], explicit=True), scope='document', skip_auto_activate=True),
         RpcRoute('documents.close', _documents_close, scope='project', skip_auto_activate=True),
+        RpcRoute('schematic.save_reopen_verify', _verify_save_reopen, scope='project', skip_auto_activate=True,
+                 explicit_project=True, job_capable=True, prepare_job=_prepare_save_reopen),
         RpcRoute('documents.page_create', _page_create, scope='document', job_capable=True),
         RpcRoute('documents.page_reorder', _page_reorder, scope='document', job_capable=True),
         # API capabilities & raw API call

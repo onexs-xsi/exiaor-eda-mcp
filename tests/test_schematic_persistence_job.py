@@ -1,0 +1,177 @@
+"""Exercise job ownership, editor boundaries and persistence with a synthetic CLI peer."""
+import json
+
+import pytest
+
+from exiaor_eda_mcp.config import Settings
+from exiaor_eda_mcp.document_source import content_fingerprint, parse_source
+from exiaor_eda_mcp.mcp_server import create_server
+from exiaor_eda_mcp.service import Service
+
+
+OWNER = {'id': 'tester'}
+TARGET = dict(session='host', project_id='project', document_id='a')
+DOC = dict(id='a', type=1, project_id='project', tab_id='a@project')
+SOURCE = ('{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"a"}|'
+          '{"type":"COMPONENT","id":"c"}||{"x":0,"y":0}|'
+          '{"type":"TEXT","id":"t"}||{"value":"edited"}|')
+EXPECTED = content_fingerprint(parse_source(SOURCE, DOC, 'sch'))
+PARAMS = dict(**TARGET, expected_fingerprint=EXPECTED, exclusive_editor_control=True)
+OP = 'schematic.save_reopen_verify'
+
+
+class Native:
+    def __init__(self, service):
+        self.service = service
+        self.writes = []
+        self.reads = 0
+        self.failure = None
+        self.open = True
+        self.reopened = False
+        self.clock = 0
+        service.coordinator._clock = lambda: self.clock
+
+    async def __call__(self, session, action, p, **kwargs):
+        assert session == 'host'
+        assert self.service.coordinator.current()['document_id'] is None
+        fail = self.failure
+        if action == 'documents.list':
+            tabs = [dict(tab_id='home', type=-1, split_screen_id='main')]
+            if self.open:
+                tabs.append(dict(tab_id='a@project', type=1, project_id='project',
+                                 document_id='a', split_screen_id='main'))
+            if fail == 'sibling':
+                tabs.append(dict(tab_id='b@project', type=1, project_id='project',
+                                 document_id='b', split_screen_id='main'))
+            return dict(current=DOC if self.open else None, tabs=tabs, warnings=[])
+        if action == 'documents.activate':
+            assert not self.open
+            self.writes.append('open')
+            if fail == 'open':
+                raise TimeoutError('Unknown reopen outcome')
+            self.reopened = self.open = True
+            return {'current': DOC}
+        if action == 'schematic.native':
+            if p['mode'] == 'canvas':
+                return dict(document=DOC, canvas=dict(state='ready'))
+            assert p['mode'] == 'persist' and p['doc_ids'] == ['a']
+            if fail == 'expired':
+                self.clock += 1000
+            if fail == 'window':
+                self.service.extensions[session]['instance_id'] = 'replacement'
+            state = fail if fail in ('cloud', 'unconfirmed') else 'persisted'
+            return dict(document=DOC, persistence={'state': state})
+        assert action == 'api.call'
+        path = p['path']
+        if path == 'dmt_SelectControl.getCurrentDocumentInfo':
+            if not self.open or fail == 'closed':
+                return None
+            return dict(uuid='a', parentProjectUuid='project', documentType=3 if fail == 'pcb' else 1,
+                        tabId='a@project')
+        if path == 'dmt_Schematic.getCurrentSchematicInfo':
+            return dict(uuid='sch', parentProjectUuid='project', page=[{'uuid':'a'}, {'uuid':'b'}])
+        if path == 'dmt_EditorControl.getTabsBySplitScreenId':
+            tabs = [dict(tabId='home', data={'doctype':-1})]
+            for doc in ['a', 'b'] if fail == 'sibling' else ['a']:
+                tabs.append(dict(tabId=doc+'@project', data={
+                    'doctype':1, 'pid':'project', 'data-model-sheet-uuid':doc, 'data-schematic-uuid':'sch'}))
+            return dict(projection=p['result_projection'], tabs=tabs)
+        if path == 'sch_SourceDocument.getPersistState':
+            return dict(ok=True, value={'isFolder': fail != 'remote'})
+        if path == 'sys_FileManager.getDocumentSource':
+            self.reads += 1
+            changed = (fail == 'backup' and self.reads == 2 or fail == 'pre_save' and self.reads == 3
+                       or fail == 'post_save' and self.writes or fail == 'reopened' and self.reopened)
+            return SOURCE.replace('edited', 'other') if changed else SOURCE
+        if path == 'sch_PrimitiveComponent.getAllPrimitiveId':
+            return [] if fail == 'missing_native' else ['c']
+        if path == 'sch_PrimitiveComponent.get':
+            return [dict(PrimitiveId='c', ComponentType='part',
+                         X=1 if fail == 'native' and self.reopened else 0)]
+        if path == 'sch_Document.save':
+            self.writes.append('save')
+            if fail == 'cancel':
+                self.service.jobs.cancel(self.service.coordinator.current()['job_id'])
+            return fail != 'save'
+        assert path == 'dmt_EditorControl.closeDocument' and p['args'] == ['a@project']
+        self.writes.append('close')
+        self.open = fail == 'close'
+        return not self.open
+
+
+@pytest.fixture
+def service(tmp_path):
+    svc = Service(Settings(tmp_path, 0, 'test'))
+    svc.extensions['host'] = dict(version='0.3.13', transport='official-cli', instance_id='window',
+                                  delivery_protocol=1, document=DOC.copy())
+    svc.call = Native(svc)
+    yield svc
+    svc.store.db.close()
+
+
+async def submit(service, **extra):
+    await service.coordinator.claim('host', 'project', 'a', OWNER, 300)
+    receipt = await service.dispatch('job.submit', dict(
+        _client=OWNER, operation=OP, parameters={**PARAMS, **extra}))
+    key = receipt['job_id']
+    await service.jobs.tasks[key]
+    return service.jobs.status(key)
+
+
+async def test_mcp_save_reopen_uses_a_persistent_job_and_returns_a_verifiable_backup(service):
+    async def request(settings, op, parameters, **kwargs):
+        return await service.dispatch(op, {**parameters, '_client': OWNER})
+    server = create_server(service.settings, request_handler=request)
+    lease = await service.coordinator.claim('host', 'project', 'a', OWNER, 300)
+    response = await server.call_tool('schematic_save_reopen_verify', PARAMS)
+    key = response.structured_content['job_id']
+    await service.jobs.tasks[key]
+    status = service.jobs.status(key)
+    assert status['state'] == 'finished', status.get('error')
+    result = status['result']
+    assert result['lease_id'] == lease['lease_id'] and result['state'] == 'verified'
+    assert result['closed'] and result['reopened'] and result['native_persistence']['state'] == 'persisted'
+    assert result['persistence_verified'] and status['acceptance'] == 'verified_persistence'
+    assert service.store.get(result['artifact_id'])['fingerprint'] == EXPECTED
+    assert service.store.get(result['backup_id'])['source'] == SOURCE
+    assert SOURCE not in json.dumps(status) and 'edited' not in json.dumps(result)
+    assert service.call.writes == ['save', 'close', 'open']
+
+
+@pytest.mark.parametrize('change', [
+    dict(exclusive_editor_control=1), dict(exclusive_editor_control=False),
+    dict(expected_fingerprint='wrong'), dict(project_id=''), dict(allow_project_save_all=True),
+])
+async def test_invalid_inputs_refused_before_scheduling(service, change):
+    with pytest.raises(ValueError):
+        await submit(service, **change)
+    assert not service.jobs.tasks and not service.call.writes
+
+
+async def test_submission_and_execution_require_the_exact_lease_and_durable_job(service):
+    for owner in (None, {'id':'somebody-else'}):
+        if owner:
+            await service.coordinator.claim('host', 'project', 'a', owner)
+        with pytest.raises(ValueError, match='lease'):
+            service.jobs.submit(OP, PARAMS, client=OWNER)
+    with pytest.raises(ValueError, match='persistent job'):
+        await service._dispatch(OP, PARAMS)
+    assert not service.jobs.tasks and not service.call.writes
+
+
+@pytest.mark.parametrize(('failure', 'count'), [
+    ('stale', 0), ('closed', 0), ('pcb', 0), ('sibling', 0), ('remote', 0),
+    ('missing_native', 0), ('backup', 0), ('pre_save', 0), ('save', 1), ('unconfirmed', 1), ('cloud', 1),
+    ('expired', 1), ('window', 1), ('post_save', 1), ('cancel', 1), ('close', 2),
+    ('open', 3), ('reopened', 3), ('native', 3),
+])
+async def test_failed_verification_has_no_automatic_write_retry(service, failure, count):
+    service.call.failure = failure
+    status = await submit(service, expected_fingerprint='0'*64 if failure == 'stale' else EXPECTED)
+    assert status['state'] == ('cancelled' if failure == 'cancel' else 'failed'), status
+    assert status['requires_attention'] and 'result' not in status
+    assert service.call.writes == ['save', 'close', 'open'][:count], status.get('error')
+    if count:
+        assert service.store.get(status['backup_id'])['fingerprint'] == EXPECTED
+    if count == 3:
+        assert status['progress']['closed'] and status['progress']['persisted']
