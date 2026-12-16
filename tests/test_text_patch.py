@@ -36,6 +36,29 @@ def snapshot(source):
     return value
 
 
+def test_batch_styles_are_explicit_and_do_not_modify_other_records():
+    patched, receipt = prepare_text_patch(sample(), 'page', [
+        dict(primitive_id='first', bold=True, italic=False, content='A', fontSize=12),
+        dict(primitive_id='untouched', underline=True, x=0, y=15),
+    ], ['second'])
+    rows = {row['key']: row for row in source_records(patched)}
+    assert receipt == dict(updated_ids=['first', 'untouched'], deleted_ids=['second'])
+    assert ('TEXT', 'second') not in rows
+    for row in source_records(sample()):
+        if row['key'][0] != 'TEXT':
+            assert rows[row['key']]['raw'] == row['raw']
+    first = rows['TEXT', 'first']['properties']
+    assert first['fontWeight'] is True and first['italic'] is False and 'underline' not in first
+    assert type(first['fontSize']) is int and first['fontSize'] == 12 and first['value'] == 'A'
+    assert rows['TEXT', 'untouched']['properties'] == dict(x=0, y=-15, value='Keep this', arbitrary=True, underline=True)
+
+
+@pytest.mark.parametrize('k,v', [('bold', 1), ('italic', 'false'), ('underline', None), ('fontWeight', True)])
+def test_styles_reject_implicit_conversions(k, v):
+    with pytest.raises(ValueError):
+        prepare_text_patch(sample(), 'page', [{'primitive_id': 'first', k: v}], [])
+
+
 class Workflows:
     def __init__(self, tmp_path):
         self.store = Store(tmp_path)

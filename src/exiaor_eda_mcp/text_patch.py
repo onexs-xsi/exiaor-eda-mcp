@@ -11,6 +11,7 @@ from .schematic_fonts import font_units
 
 _MAX_SOURCE = 4 * 1024 * 1024
 _MAX_TARGETS = 500
+_STYLES = {'bold': 'fontWeight', 'italic': 'italic', 'underline': 'underline'}
 
 
 def _object(pairs):
@@ -93,14 +94,21 @@ def prepare_text_patch(source, document_id, updates, delete_ids):
             raise ValueError('Targets must be existing TEXT records, never attributes or components')
         targets.add(identity)
     for change in updates:
-        if (not isinstance(change, dict) or set(change) - {'primitive_id', 'content', 'x', 'y', 'fontSize'}
+        if (not isinstance(change, dict) or set(change) - {'primitive_id', 'content', 'x', 'y', 'fontSize', *_STYLES}
                 or len(change) < 2):
-            raise ValueError('TEXT updates support only primitive_id with content/x/y/fontSize')
+            raise ValueError('TEXT updates support only primitive_id with content/x/y/fontSize/bold/italic/underline')
         identity = change.get('primitive_id')
         select(identity)
         props = deepcopy(by_id[identity]['properties'])
+        for field, key in _STYLES.items():
+            if field in change:
+                if type(change[field]) is not bool:
+                    raise ValueError(f'TEXT {field} must be a boolean')
+                props[key] = change[field]
         if 'fontSize' in change:
-            props['fontSize'] = font_units(change['fontSize'])
+            size = font_units(change['fontSize'])
+            # Native source writes 12.0 as 12, just like integral coordinates.
+            props['fontSize'] = int(size) if size.is_integer() else size
         if 'content' in change:
             value = change['content']
             if not isinstance(value, str) or len(value) > 32_768:
