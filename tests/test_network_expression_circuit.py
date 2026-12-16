@@ -102,7 +102,7 @@ def wire_request(**extra):
     return {"assembly_id":"assembly","wires":[{"net":"N","points":[[0,0],[30,0]]}],**extra}
 
 
-def test_deduplication_checks_real_net_records_instead_of_the_last_sibling_cache():
+def test_deduplication_keeps_primary_net_and_verifies_each_sibling():
     host=CircuitHost()
     host.records.extend([
         {'type':'WIRE','id':'wire','properties':{'zIndex':1}},
@@ -113,9 +113,13 @@ def test_deduplication_checks_real_net_records_instead_of_the_last_sibling_cache
     next(r['properties'] for r in host.records if r.get('id')=='last')['value']=''
     after=host.snapshot()
     assert next(r for r in before['records'] if r.get('id')=='wire')['attributes']['NET']=='N'
-    assert next(r for r in after['records'] if r.get('id')=='wire')['attributes']['NET']==''
+    assert next(r for r in after['records'] if r.get('id')=='wire')['attributes']['NET']=='N'
+    assert {r['id']:r['properties']['value'] for r in after['records'] if r['type']=='ATTR'}=={'first':'N','last':''}
     wanted={'last':{'value':'','style':{'valueVisible':False,'keyVisible':False}}}
     _verify_finalized_wire_source(before,after,wanted)
+    # The derived NET is identical even if the requested duplicate was never cleared.
+    with pytest.raises(ValueError,match='Wire NET last value differs'):
+        _verify_finalized_wire_source(before,before,wanted)
     next(r['properties'] for r in host.records if r.get('id')=='first')['value']='WRONG'
     with pytest.raises(ValueError,match='unrequested source field'):
         _verify_finalized_wire_source(before,host.snapshot(),wanted)

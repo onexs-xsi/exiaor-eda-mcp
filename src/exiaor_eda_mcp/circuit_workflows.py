@@ -479,9 +479,8 @@ def _verify_finalized_wire_source(before, after, requested):
     for key,left in old.items():
         expected=deepcopy(left);actual=deepcopy(new[key])
         if key[0]=='WIRE' and key[1] in requested_owners:
-            # parse_source adds a convenience map taking the last NET sibling.
-            # Dedupe can make that derived mirror empty while an earlier sibling
-            # retains the verified net. The actual ATTR records below remain exact.
+            # The derived NET can retain the primary name when a sibling is cleared.
+            # Verify the original ATTR records individually, including empty values.
             expected.get('attributes',{}).pop('NET',None)
             actual.get('attributes',{}).pop('NET',None)
         if key[0]=='ATTR' and key[1] in requested:
