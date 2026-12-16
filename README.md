@@ -245,9 +245,10 @@ $saved | Select-Object state, acceptance, output, receipt_sha256
 ```
 
 - 省略 `--input` 会返回器件、标注、图形、引脚和线网清单。`--input -` 从标准输入读取一个 UTF-8 JSON 对象。执行时会重新核对输入、源路径、工程指纹、图页、预览、编辑器和程序构建。移动工程或更换程序后请重新预览。
-- `operation` 可以是 `graphics`、`annotation`、`transform`、`wire` 或 `remove`。前三种分别使用 `schematic_graphics_plan`、`schematic_annotation_plan`、`schematic_component_transform_plan` 的 `changes`。器件变换还可指定 `routing`。用 `schema 工具名` 查看字段。
-- `wire` 使用 `schematic_wire_plan` 的 `changes`，连接、删除、改名需在执行时加 `--allow-connectivity-change`。`remove` 使用 `primitive_ids`，执行时加 `--allow-remove`。一次只执行一类操作。连续编辑时将上次返回的 `output` 作为下一次的 `--source`。
+- `operation` 可以是 `graphics`、`annotation`、`transform`、`wire` 或 `remove`。前三种分别使用 `schematic_graphics_plan`、`schematic_annotation_plan`、`schematic_component_transform_plan` 的 `changes`。器件变换还可指定 `routing`。用 `schema 工具名` 查看字段。修改位号时会先检查各页上的当前位号和新位号是否唯一，再由编辑器核对器件和属性的归属。
+- `wire` 使用 `schematic_wire_plan` 的 `changes`，连接、删除、改名需在执行时加 `--allow-connectivity-change`。`remove` 使用 `primitive_ids`，执行时加 `--allow-remove`。一次只执行一类操作。连续编辑时将上次返回的 `output` 作为下一次的 `--source`，并在预览和执行时传入 `--expected-source-fingerprint $saved.output_fingerprint`。如果索引或任一图页已改变，程序会在打开隐藏窗口前停止。
 - 保存、关闭、重开、稳定读回和其余图页核对全部通过后，才导出可打开的 `review.eprj3`、配套的 `sch/` 和 `receipt.json`。隐藏窗口退出前后及交付暂存时会比对目标页字节摘要，回执的 `verified_page_sha256` 对应实际输出图页。验收看 `acceptance=verified_persistence`。电气规则、整板同步和制造网表需要单独检查。
+- 若出现 `net_display_review`，请检查对应的 `plan.net_visibility_differences` 和 `readback.net_visibility_differences`。其中 `plan` 和 `readback` 分别统计预览、重开时发现的显示差异数，同一标签可能在两次检查中都出现。宿主可能显示文件里隐藏的网络名，导图前请核对显示效果。
 
 ### 在 MCP 或批处理里编辑副本
 
@@ -259,7 +260,7 @@ $request | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 .\preview.json
 & $eda call eprj3_edit --input .\preview.json
 ```
 
-若返回 `response_mode=artifact`，先用 `artifact_slice` 分页审阅 `artifact_id` 对应的完整计划。确认后在同一请求中增加 `review_token` 和工程外的新目录 `output_dir`。涉及删除器件或改变连通性时，按操作明确设置 `allow_remove` 或 `allow_connectivity_change` 为 `true`。使用 `pipe` 时把整个请求对象放在 `arguments`，工具名为 `eprj3_edit`。请等待隐藏窗口关闭，单次调用超时建议设为 660 秒。
+若返回 `response_mode=artifact`，先用 `artifact_slice` 分页审阅 `artifact_id` 对应的完整计划。确认后在同一请求中增加 `review_token` 和工程外的新目录 `output_dir`。涉及删除器件或改变连通性时，按操作明确设置 `allow_remove` 或 `allow_connectivity_change` 为 `true`。接续上一次编辑时，建议将返回的 `output_fingerprint` 填入 `expected_source_fingerprint`。使用 `pipe` 时把整个请求对象放在 `arguments`，工具名为 `eprj3_edit`。请等待隐藏窗口关闭，单次调用超时建议设为 660 秒。
 
 ### 复核已经导出的副本
 

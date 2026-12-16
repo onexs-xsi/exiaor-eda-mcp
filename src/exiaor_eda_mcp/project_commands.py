@@ -16,6 +16,7 @@ def project_command(argv, profile):
     if argv[0] == 'eprj3-edit':
         parser.description = 'Inspect or edit a private schematic copy. Never modifies the input project.'
         parser.add_argument('--source', type=Path, required=True, help='Folder or .eprj3 project file')
+        parser.add_argument('--expected-source-fingerprint', help='Require this saved project fingerprint before opening')
         parser.add_argument('--document-id', required=True, help='Page ID from eprj3-check')
         parser.add_argument('--input', help='JSON file or - for stdin. Omit to inventory pins, wires and graphics')
         parser.add_argument('--apply', metavar='REVIEW_TOKEN', help='Recheck and apply the exact preview')
@@ -59,7 +60,8 @@ def project_command(argv, profile):
                     request = _read_json(stream.read(INPUT_LIMIT+1))
             result = edit(profile, args.source, args.document_id, data=request, token=args.apply,
                           output=args.output_dir, allow_remove=args.allow_remove,
-                          allow_connectivity=args.allow_connectivity_change)
+                          allow_connectivity=args.allow_connectivity_change,
+                          expected_source_fingerprint=args.expected_source_fingerprint)
         elif argv[0] == 'eprj3-verify':
             from .project_edit import verify
             result = verify(args.source, args.copy, args.expected_receipt_sha256)

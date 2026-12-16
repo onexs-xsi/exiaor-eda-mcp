@@ -108,3 +108,96 @@ def test_staged_receipt_must_pass_before_export(demo, tmp_path, copy_host, monke
     with pytest.raises(ValueError, match='Receipt SHA-256 mismatch'):
         edit.edit(profile, demo, page['id'], data=GRAPHIC, token='a'*64, output=tmp_path/'rejected')
     assert not (tmp_path/'rejected').exists()
+
+
+def test_followup_pins_previous_output_before_open(exported, demo, copy_host, capsys):
+    folder, result = exported
+    profile, page, calls = copy_host
+    cmd = ['eprj3-edit', '--source', str(folder), '--document-id', page['id'],
+           '--expected-source-fingerprint', result['output_fingerprint']]
+    sheet = folder / page['file']
+    sheet.write_bytes(sheet.read_bytes()+b'\n')
+    assert project_command(cmd, profile) == 2
+    assert 'Source fingerprint mismatch' in json.loads(capsys.readouterr().out)['message']
+    assert calls == ['open', 'write', 'closed']
+
+
+async def test_editor_matches_input_fingerprint_on_every_request(demo, copy_host):
+    from mcp.server.mcpserver.exceptions import ToolError
+    profile, page, calls = copy_host
+    server = create_server(Settings(profile, 18767, 'offline'))
+    server.bind_authorization()
+    args = dict(source=str(demo), document_id=page['id'], edit=GRAPHIC,
+                expected_source_fingerprint=edit._inspect(demo)['fingerprint'])
+    plan = (await server.call_tool('eprj3_edit', args)).structured_content
+    assert plan['source_fingerprint'] == args['expected_source_fingerprint']
+    assert plan['state'] == 'planned'
+    args.update(review_token=plan['review_token'], output_dir=str(profile.parent/'unused'),
+                expected_source_fingerprint='0'*64)
+    with pytest.raises(ToolError, match='Source fingerprint mismatch'):
+        await server.call_tool('eprj3_edit', args)
+    assert calls == ['open', 'closed'] and not (profile.parent/'unused').exists()
+
+
+def test_visibility_review_counts_survive_receipt_and_large_results(demo, tmp_path, copy_host, monkeypatch):
+    from exiaor_eda_mcp import project_tools
+    profile, page, calls = copy_host
+    previous = edit.project_edit_session.run
+    async def run(*args):
+        result = await previous(*args)
+        result['plan'] = dict(net_visibility_differences=[{'net': 'RETURN'}], data='x'*50000)
+        if 'readback' in result:
+            result['readback']['net_visibility_differences'] = [{'net': 'RETURN'}, {'net':'SIGNAL'}]
+        return result
+    monkeypatch.setattr(edit.project_edit_session, 'run', run)
+    args = profile, edit.edit, profile, demo, page['id']
+    preview = project_tools._bounded(*args, data=GRAPHIC)
+    assert preview['net_display_review'] == {'plan':1}
+    packed = project_tools._bounded(*args, data=GRAPHIC, token=preview['review_token'], output=tmp_path/'out')
+    assert packed['response_mode'] == 'artifact' and packed['source_fingerprint'] == preview['source_fingerprint']
+    assert packed['net_display_review'] == {'plan':1, 'readback':2}
+    report = edit.verify(demo, packed['output'], packed['receipt_sha256'])
+    assert report['output_fingerprint'] == packed['output_fingerprint']
+    assert report['net_display_review'] == packed['net_display_review']
+    assert calls.count('write') == 1
+
+
+async def test_verify_reports_expected_errors_without_disclosing_private_exceptions(
+        exported, demo, copy_host, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+    profile, _, _ = copy_host
+    folder, _ = exported
+    server = create_server(Settings(profile, 18767, 'offline'))
+    server.bind_authorization()
+    args = dict(source=str(demo), copy=str(folder), expected_receipt_sha256='0'*64)
+    with pytest.raises(ToolError, match='Receipt SHA-256 mismatch'):
+        await server.call_tool('eprj3_verify', args)
+
+    def unexpected(*args):
+        raise ValueError('secret project data')
+    monkeypatch.setattr(edit, 'verify', unexpected)
+    with pytest.raises(ToolError) as exc:
+        await server.call_tool('eprj3_verify', args)
+    assert 'secret project data' not in str(exc.value)
+
+
+@pytest.mark.parametrize('existing, proposed, blocked', [
+    ('tp2', 'TP22', True), ('Tp22', 'TP22', True), ('TP12', 'TP22', False)])
+def test_annotation_preflight_checks_old_and_new_designators_before_open(
+        demo, copy_host, monkeypatch, existing, proposed, blocked):
+    profile, page, calls = copy_host
+    owner = next(c['id'] for c in page['components'] if c['ref']=='TP2')
+    change = dict(primitive_id='label', parent_id=owner, key='Designator', value=proposed)
+    request = dict(operation='annotation', changes=[change])
+    original = edit._inspect(demo)
+    original['pages'].append(dict(id='sibling', components=[dict(id=owner, ref=existing)]))
+    if blocked:
+        monkeypatch.setattr(edit, '_inspect', lambda _: original)
+        with pytest.raises(edit.CopyError, match='unique across all pages'):
+            edit.edit(profile, demo, page['id'], data=request)
+        assert not calls
+    else:
+        from exiaor_eda_mcp.schematic_annotations import check_saved_designators
+        check_saved_designators(original, page['id'], request['changes'])
+        assert edit.edit(profile, demo, page['id'], data=request)['state'] == 'planned'
+        assert calls == ['open', 'closed']

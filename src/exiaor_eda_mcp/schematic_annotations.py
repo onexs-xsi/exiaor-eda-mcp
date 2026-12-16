@@ -98,9 +98,28 @@ def _check_refs(index, group, doc, native, renames, cache=None):
     if report['state'] != 'complete' or sum((p['schematic'], p['id']) == (group, doc)
                                            for p in report['pages']) != 1:
         raise ValueError('Cannot establish complete local designator coverage')
-    existing = [(page['id'], c['id'], c['ref'].casefold())
-                for page in report['pages'] for c in page['components']]
-    _check_conflicts(existing, doc, native, renames)
+    _check_conflicts(_saved_refs(report), doc, native, renames)
+
+
+def _saved_refs(report):
+    return [(page['id'], c['id'], c['ref'].casefold())
+            for page in report['pages'] for c in page['components']]
+
+
+def check_saved_designators(report, doc, changes):
+    """Preflight copy renames before opening EDA. Repeat with native evidence during the job."""
+    requested = [c for c in changes if c['key'] == 'Designator' and 'value' in c]
+    if not requested:
+        return
+    existing = _saved_refs(report)
+    local = {owner: ref for page, owner, ref in existing if page == doc}
+    renames = {}
+    for change in requested:
+        owner = change['parent_id']
+        if owner not in local or owner in renames:
+            raise ValueError('Expected one saved component per designator change')
+        renames[owner] = (local[owner], change['value'])
+    _check_conflicts(existing, doc, [], renames)
 
 
 def _check_conflicts(existing, doc, native, renames, *, updated=False):

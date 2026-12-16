@@ -12,11 +12,15 @@ OPERATIONS = {'graphics': 'schematic.graphics', 'wire': 'schematic.wire',
               'annotation': 'schematic.annotation'}
 
 
+class CopyError(ValueError):
+    """A fixed, client-facing explanation without project content, paths or CLI diagnostics."""
+
+
 def reviewed(request, preview, stored, base, adapter):
     if (preview.get('state') != 'planned' or preview.get('sibling_ids') != []
             or preview.get('verification') != 'folder' or not stored.get('target_fingerprint')
             or preview.get('fingerprint') != stored['fingerprint']):
-        raise ValueError('Expected a single-page plan with complete folder evidence')
+        raise CopyError('Expected a single-page plan with complete folder evidence')
     # IDs of windows and artifacts are unique to the disposable service.
     # Keep the complete user-facing edit, source and target digests instead.
     plan = {k: v for k, v in preview.items() if k not in ('plan_id', 'job_id')}
@@ -27,11 +31,11 @@ def reviewed(request, preview, stored, base, adapter):
 
 def authorize(result, operation, token, allow_remove, allow_connectivity):
     if result['review_token'] != token:
-        raise ValueError('Review token mismatch. Check the current source, client version and fresh preview')
+        raise CopyError('Review token mismatch. Check the current source, client version and fresh preview')
     if operation == 'remove' and not allow_remove:
-        raise ValueError('Removal requires --allow-remove after reviewing the listed parts')
+        raise CopyError('Removal requires --allow-remove after reviewing the listed parts')
     if result['plan'].get('connectivity_change') and not allow_connectivity:
-        raise ValueError('Connection or network changes require --allow-connectivity-change')
+        raise CopyError('Connection or network changes require --allow-connectivity-change')
 
 
 def verified(status, page, group):
@@ -40,7 +44,7 @@ def verified(status, page, group):
             or data.get('persistence_verified') is not True or data.get('current_state_verified') is not True
             or data.get('closed') is not True or data.get('reopened') is not True
             or data.get('document_id') != page or data.get('schematic_id') != group):
-        raise ValueError('The copy did not pass native save, close and reopen checks')
+        raise CopyError('The copy did not pass native save, close and reopen checks')
     keys = ('fingerprint', 'expected_fingerprint', 'persistence_verified', 'closed', 'reopened',
             'current_state_verified', 'terminal_contacts_preserved', 'terminal_contacts_verified',
             'parts_and_pins_unchanged', 'components_and_pins_unchanged', 'connectivity_changed',
@@ -71,12 +75,12 @@ async def _inventory(service, client, target):
     from .text_patch import source_records
     result = (await _job(service, client, 'schematic.wire_inventory', target))['result']
     if not result['disk_identity_verified']:
-        raise ValueError('This copy lacks independent disk verification')
+        raise CopyError('This copy lacks independent disk verification')
     w = service.workflows
     parts = await w.api(target,'sch_PrimitiveComponent.getAll')
     current = await w.capture(target)
     if current['fingerprint'] != result['fingerprint']:
-        raise ValueError('Page changed while reading the copy')
+        raise CopyError('Page changed while reading the copy')
     types = {record: name for name,(record,_) in TYPES.items()}
     graphics, labels = [], []
     for row in source_records(current['source']):
@@ -117,7 +121,7 @@ async def run(window, root, authorized, deadline, base, project, tab, request, t
         if (set(service.extensions) != {window.session_id} or peer.get('render_id') != window.render_id
                 or peer.get('document') != dict(id=doc, project_id=project, tab_id=tab, type=1)
                 or peer.get('eda_version') != base['eda_version']):
-            raise ValueError('Official CLI cannot confirm the private target')
+            raise CopyError('Official CLI cannot confirm the private target')
         if not request:
             return await _inventory(service, client, target)
         operation = request['operation']

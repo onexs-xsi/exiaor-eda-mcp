@@ -9,6 +9,8 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
    For a new schematic-only output use eprj3_edit with source and document_id from eprj3_check.
    Omit edit for inventory, add one edit for preview. Inspect the full plan (artifact_slice if needed).
    After approval send that same edit with review_token and a new output_dir outside the original.
+   Pin the last output_fingerprint via expected_source_fingerprint when editing a copy again. Inspect
+   net_display_review against net_visibility_differences in plan/readback. Visibility can differ on disk.
    Removal and net changes also need allow_remove or allow_connectivity_change. Retain the source.
    Check verified_persistence and keep receipt_sha256 separately. Use eprj3_verify on source and copy
    with expected_receipt_sha256 for a local disk comparison. If interrupted, inspect output before retrying.

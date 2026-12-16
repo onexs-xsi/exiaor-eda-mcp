@@ -125,11 +125,15 @@ def renderer(index, cancel, deadline, *, bind=False):
     checkpoint(cancel, deadline)
     install = cli._discover(cancel=cancel)
 
-    def command(*args):
-        return cli._command(list(args), installation=install)[1]
+    def command(stage, *args):
+        # Only include a fixed stage. The invocation may contain private paths, source or project IDs.
+        try:
+            return cli._command(list(args), installation=install)[1]
+        except JlcCliError as exc:
+            raise JlcCliError(f'{stage} · {exc}', exc.code) from None
 
     def sessions():
-        rows = command('session', 'list')
+        rows = command('隔离窗口清单', 'session', 'list')
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
             raise JlcCliError('无法确认宿主窗口清单。')
         mapping = {cli._id(row.get('sessionId')): row for row in rows}
@@ -141,7 +145,7 @@ def renderer(index, cancel, deadline, *, bind=False):
     checkpoint(cancel, deadline)
     # Never cancel the local client midway through an open or close acknowledgement.
     try:
-        receipt = command('open', '--headless', 'true', '--path', str(index))
+        receipt = command('打开隔离工程', 'open', '--headless', 'true', '--path', str(index))
     except JlcCliError:
         # A lost receipt can leave a renderer behind. Recover only a single
         # newly created CLI renderer of our unique, private absolute path.
@@ -169,7 +173,8 @@ def renderer(index, cancel, deadline, *, bind=False):
         checkpoint(cancel, deadline)
         owned()
         checkpoint(cancel, deadline)
-        reply = command('invoke', '--session', sid, '--code', script, '--args',
+        stage = {_TREE: '加载工程树', _GROUP: '复核原理图'}.get(script, '打开并检查图页')
+        reply = command(stage, 'invoke', '--session', sid, '--code', script, '--args',
                         json.dumps(params), '--timeout', '17000')
         checkpoint(cancel, deadline)
         if not isinstance(reply, dict):
@@ -186,7 +191,7 @@ def renderer(index, cancel, deadline, *, bind=False):
             yield install[1], invoke
     finally:
         owned()
-        closed = command('session', 'close', '--session', sid, '--destroy', 'true')
+        closed = command('关闭隔离窗口', 'session', 'close', '--session', sid, '--destroy', 'true')
         if (not isinstance(closed, dict) or closed.get('status') != 'closed'
                 or sessions().get(sid, {}).get('status', 'closed') != 'closed'):
             raise JlcCliError('隐藏窗口关闭未能确认，请检查官方会话清单。', 'close_uncertain')

@@ -129,12 +129,15 @@ def test_renderer_ownership(monkeypatch, tmp_path, case):
         return '1', {'status': 'closed'}
 
     monkeypatch.setattr(cli, '_command', command)
-    with pytest.raises(cli.JlcCliError):
+    with pytest.raises(cli.JlcCliError) as exc:
         with host.renderer(index, cancel, monotonic() + 10) as (_, invoke):
             row.update({'user': dict(origin='user'), 'render': dict(renderId=999),
                         'path': dict(path='elsewhere'), 'headless': dict(headless=False)}.get(case, {}))
             invoke(host._TREE)
     assert calls.count(['session', 'close']) == int(case in ('lost', 'cancel', 'invoke', 'close'))
+    if case == 'invoke':
+        assert str(exc.value) == '加载工程树 · timeout'
+        assert sum(x[0] == 'invoke' for x in calls) == 1
     if case not in ('invoke', 'close'):
         assert all(x[0] != 'invoke' for x in calls)
 

@@ -18,6 +18,8 @@ def _bounded(directory, function, *args, **kwargs):
         result = function(*args, **kwargs)
     except jlc_cli.JlcCliError as exc:
         raise ToolError(f"{exc.code} · {exc}") from None
+    except project_edit.CopyError as exc:
+        raise ToolError(str(exc)) from None
     if len(responses.serialized(result).encode('utf-8')) <= responses.DEFAULT_BUDGET:
         return result
     store = Store(directory)
@@ -29,7 +31,8 @@ def _bounded(directory, function, *args, **kwargs):
         if function is project_edit.edit:
             # Keep retrieval and handoff possible even when the plan exceeds the response budget.
             for key in ('document_id', 'review_token', 'output', 'output_fingerprint', 'verified_page_sha256',
-                        'source_unchanged', 'private_window_closed', 'receipt_sha256'):
+                        'source_unchanged', 'private_window_closed', 'receipt_sha256', 'source_fingerprint',
+                        'net_display_review'):
                 if key in result:
                     packed[key] = result[key]
         return packed
@@ -88,6 +91,7 @@ def register(registrar, settings, request):
         source: Annotated[str, Field(min_length=1, max_length=4096)],
         document_id: Annotated[str, Field(min_length=1, max_length=128)],
         edit: project_edit.EditRequest | None = None,
+        expected_source_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
         review_token: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
         output_dir: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
         allow_remove: StrictBool = False,
@@ -98,13 +102,16 @@ def register(registrar, settings, request):
         10mil units, Y up). Review the entire plan via artifact_slice if needed. Only after approval resend
         the same edit with review_token and a NEW output_dir outside the source. Explicitly approve removal
         or connectivity changes with the corresponding flag. Check verified_persistence, output and receipt.json.
+        For subsequent edits pass the last output as source and output_fingerprint as expected_source_fingerprint.
+        Inspect net_display_review counts against plan/readback net_visibility_differences if present.
         The original project stays untouched. No PCB, attachments, settings or unsaved changes are copied."""
         cancel = Event()
         try:
             return await asyncio.to_thread(
                 _bounded, settings.directory, project_edit.edit, settings.directory, source, document_id,
                 data=payload(edit) if edit is not None else None, token=review_token, output=output_dir,
-                allow_remove=allow_remove, allow_connectivity=allow_connectivity_change, cancel=cancel)
+                allow_remove=allow_remove, allow_connectivity=allow_connectivity_change, cancel=cancel,
+                expected_source_fingerprint=expected_source_fingerprint)
         finally:
             cancel.set()
 
@@ -118,4 +125,5 @@ def register(registrar, settings, request):
         """Compare the original saved source, exported schematic copy and its receipt.json without opening EDA.
         Pass the independent receipt_sha256 from eprj3_edit when available. A consistent result confirms
         file agreement only. It does not authenticate the author, rerun native checks or assess electrical rules."""
-        return await asyncio.to_thread(project_edit.verify, source, copy, expected_receipt_sha256)
+        return await asyncio.to_thread(_bounded, settings.directory, project_edit.verify, source, copy,
+                                       expected_receipt_sha256)
