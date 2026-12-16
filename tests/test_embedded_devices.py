@@ -218,3 +218,33 @@ async def test_text_write_verifies_complete_embedded_readback_without_retry(shee
             assert result['effective_target_fingerprint'] == result['fingerprint']
     finally:
         store.db.close()
+
+
+@pytest.mark.parametrize('fault', [None, 'device', 'library', 'symbol', 'part', 'uid', 'pin'])
+def test_mixed_library_parts_cannot_bypass_instance_checks(sheet, fault):
+    c = sheet.parts[1]
+    c['Component']['libraryUuid'] = 'library'
+    c['Symbol']['libraryUuid'] = 'library'
+    def evidence():
+        return devices.verify_bindings(sheet.docs, sheet.page['id'], _text(sheet.rows), sheet.parts,
+                                       sheet.pins, sheet.wires, track_all=True)
+    expected = evidence()
+    assert expected['embedded_ids'] == [sheet.parts[0]['PrimitiveId']] and expected['pin_count'] == 2
+    if fault == 'device':
+        c['Component']['uuid'] = 'f'*16
+    elif fault == 'library':
+        c['Component'].pop('libraryUuid')
+    elif fault == 'symbol':
+        c['Symbol']['uuid'] = 'c'*16
+    elif fault == 'uid':
+        c['UniqueId'] = sheet.parts[0]['UniqueId']
+    elif fault == 'part':
+        c['SubPartName'] = 'other-unit'
+    elif fault == 'pin':
+        sheet.pins[c['PrimitiveId']].clear()
+    else:
+        sheet.pins[c['PrimitiveId']][0]['PinNumber'] = '22'
+        assert evidence()['pin_digest'] != expected['pin_digest']
+        return
+    with pytest.raises(ValueError):
+        evidence()

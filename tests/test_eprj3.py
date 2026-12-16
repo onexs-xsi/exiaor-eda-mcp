@@ -227,3 +227,35 @@ def test_refuses_linked_ancestors_and_sheet_folders(project):
             linked.rmdir()
         else:
             linked.unlink()
+
+
+def test_job_cache_always_reads_bytes_and_index_and_never_trusts_mutable_results(project, monkeypatch):
+    index, page = project
+    parse, calls = eprj3._page, []
+    def track(*args):
+        calls.append(args[1])
+        return parse(*args)
+    monkeypatch.setattr(eprj3, '_page', track)
+    cache = eprj3.PageCache()
+    first = eprj3.inspect_eprj3(index, cache=cache)
+    first['pages'][0]['components'][0]['ref'] = 'tampered'
+    second = eprj3.inspect_eprj3(index, cache=cache)
+    assert len(calls) == 1 and second['pages'][0]['components'][0]['ref'] == 'U1'
+    stat = page.stat()
+    page.write_bytes(page.read_bytes().replace(b'U1', b'U2'))
+    os.utime(page, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    changed = eprj3.inspect_eprj3(index, cache=cache)
+    assert len(calls) == 2 and changed['fingerprint'] != first['fingerprint']
+    assert changed['pages'][0]['components'][0]['ref'] == 'U2' and len(cache.pages) == 1
+    index.write_bytes(index.read_bytes().replace(b'ADC', b'XXX'))
+    assert eprj3.inspect_eprj3(index, cache=cache)['state'] == 'incomplete'
+    assert not cache.pages
+
+
+def test_cached_pages_cannot_bypass_pin_limits(project, monkeypatch):
+    index, _ = project
+    cache = eprj3.PageCache()
+    assert eprj3.inspect_eprj3(index, cache=cache)['state'] == 'complete'
+    monkeypatch.setattr(eprj3, '_MAX_PINS', 0)
+    with pytest.raises(ValueError, match='pin count'):
+        eprj3.inspect_eprj3(index, cache=cache)

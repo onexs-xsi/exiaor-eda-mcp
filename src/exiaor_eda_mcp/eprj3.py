@@ -5,6 +5,7 @@ record meanings come from the client's `doc format` descriptions. This is a
 structural inventory, not an ERC, a netlist generator or a project writer.
 """
 from collections import defaultdict
+from copy import deepcopy
 import hashlib
 import io
 import math
@@ -348,16 +349,23 @@ def _page(data, relative, warnings, pin_limit):
     }
 
 
-def inspect_eprj3(path: str | Path) -> dict:
+class PageCache:
+    """One serial verification job. Keep only the last complete scan's parsed pages."""
+
+    def __init__(self):
+        self.pages = {}
+
+
+def inspect_eprj3(path: str | Path, *, cache=None) -> dict:
     """Fingerprint the index and schematic sources. Return no absolute paths."""
     index = resolve_project_file(path)
     try:
-        return _inspect(index)
+        return _inspect(index, cache if isinstance(cache, PageCache) else None)
     except (OSError, UnicodeError, OverflowError, RecursionError) as exc:
         raise ValueError('无法解析工程，请检查 UTF-8 编码、内容及文件权限') from exc
 
 
-def _inspect(index):
+def _inspect(index, cache=None):
     raw = _read(index, _INDEX_BYTES)
     metadata = _object(raw, '工程索引')
     if metadata.get('format') != 'folder':
@@ -372,18 +380,28 @@ def _inspect(index):
         warnings.append('工程索引引用的板子不存在')
     digest = hashlib.sha256(index.name.encode() + b'\0' + hashlib.sha256(raw).digest())
     remaining = _TOTAL_BYTES - len(raw)
+    scanned = {}
     counts = dict.fromkeys(_COUNTS, 0)
     for path in _sheet_files(index.parent):
         relative = path.relative_to(index.parent).as_posix()
         data = _read(path, min(remaining, _SHEET_BYTES))
         remaining -= len(data)
-        digest.update(relative.encode() + b'\0' + hashlib.sha256(data).digest())
+        content_hash = hashlib.sha256(data).digest()
+        digest.update(relative.encode() + b'\0' + content_hash)
+        # Always re-read the index, paths and bounded bytes. Only parsing is reusable.
+        key = (path, content_hash)
+        page = cache.pages.get(key) if cache is not None else None
         try:
-            page = _page(data, relative, warnings, _MAX_PINS - counts['pins'])
+            if page is None:
+                page = _page(data, relative, warnings, _MAX_PINS - counts['pins'])
+            elif counts['pins'] + page['counts']['pins'] > _MAX_PINS:
+                raise ValueError('Project pin count exceeds the inspection limit')
         except ValueError as exc:
             raise ValueError(f'{relative} · {exc}') from exc
         if page is None:
             continue
+        if cache is not None:
+            scanned[key] = page
         uid = page['id']
         if uid in seen:
             raise ValueError('工程中存在重复的图页 UUID')
@@ -393,7 +411,7 @@ def _inspect(index):
         if (not entry or not group or entry['schematic'] != page['schematic']
                 or group['name'] != path.parent.name or entry['name'] != page['name']):
             warnings.append(f'{relative} 的图页或原理图与工程索引不一致')
-        pages.append(page)
+        pages.append(deepcopy(page) if cache is not None else page)
         for key in _COUNTS:
             counts[key] += page['counts'][key]
         if counts['components'] + counts['wires'] + counts['net_labels'] > _MAX_OBJECTS:
@@ -402,6 +420,8 @@ def _inspect(index):
         warnings.append('未找到可读取的原理图页')
     if missing := len(sheets.keys() - seen):
         warnings.append(f'工程索引中有 {missing} 张原理图页缺少对应文件')
+    if cache is not None:
+        cache.pages = {} if warnings else scanned
     counts.update(boards=len(boards), schematics=len(schematics), pcbs=len(pcbs), pages=len(pages))
     return {
         'state': 'incomplete' if warnings else 'complete', 'project': index.stem,

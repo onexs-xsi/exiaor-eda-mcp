@@ -32,8 +32,8 @@ def _attributes(rows, owners):
     return result
 
 
-def _saved(index, group, doc):
-    report = eprj3.inspect_eprj3(index)
+def _saved(index, group, doc, cache=None):
+    report = eprj3.inspect_eprj3(index, cache=cache)
     pages = [page for page in report['pages'] if (page['id'], page['schematic']) == (doc, group)]
     _require(report['state'] == 'complete' and len(pages) == 1, 'ambiguous or incomplete local project')
     page = pages[0]
@@ -62,13 +62,20 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
     ids = {c['PrimitiveId'] for c in device_rows}
     _require((ids or track_all) and live.keys() == native.keys(), 'component coverage')
     disk = docs['SCH_PAGE'][doc]
-    saved = _attributes(disk['ATTR'].values(), ids)
-    attrs = _attributes((r['properties'] for r in records if r['key'][0] == 'ATTR'), ids)
+    tracked = {k for k, c in native.items() if c.get('ComponentType') == 'part'}
+    saved = _attributes(disk['ATTR'].values(), tracked)
+    attrs = _attributes((r['properties'] for r in records if r['key'][0] == 'ATTR'), tracked)
     templates = eprj3._pin_templates(docs['SYMBOL'])
     seen_uids, bindings = set(), {}
-    for c in device_rows:
-        pid, device, symbol = c['PrimitiveId'], c['Component'], c.get('Symbol')
-        _require(isinstance(symbol, dict) and symbol.get('libraryUuid') == '', 'symbol provenance')
+    for pid in sorted(tracked):
+        c = native[pid]
+        device, symbol = c.get('Component'), c.get('Symbol')
+        _require(isinstance(device, dict) and isinstance(symbol, dict), f'missing component reference on {pid}')
+        if pid in ids:
+            _require(symbol.get('libraryUuid') == '', 'symbol provenance')
+        else:
+            _require(all(isinstance(ref.get('libraryUuid'), str) and ref['libraryUuid'].strip()
+                         for ref in (device, symbol)), f'unknown library provenance on {pid}')
         for ref in (device, symbol):
             _require(isinstance(ref.get('uuid'), str) and re.fullmatch('(?:[a-f0-9]{16}|[a-f0-9]{32})', ref['uuid'])
                      and isinstance(ref.get('name'), str) and ref['name'].strip(), 'native UUID or title')
@@ -87,6 +94,12 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
         _require(saved[pid] == original and attrs[pid] == identity, 'disk, source and native attributes disagree')
         _require(disk['COMPONENT'].get(pid, {}).get('partId') == live[pid].get('partId') == part,
                  'component subpart mismatch')
+        if pid not in ids:
+            # Library parts still require full disk/source/native instance agreement.
+            pins = _unique(pin_rows.get(pid), 'PrimitiveId', f'native pins on {pid}')
+            _require(pins and all(pin.get('PinNumber') for pin in pins.values()), f'missing library pins on {pid}')
+            bindings[pid] = dict(identity=identity, part=part, pins=sorted(pins))
+            continue
         definition = eprj3._meta(docs['DEVICE'].get(device['uuid'], {}))
         shape = eprj3._meta(docs['SYMBOL'].get(symbol['uuid'], {}))
         _require(definition.get('title') == device['name'] and shape.get('title') == symbol['name']
@@ -137,18 +150,20 @@ async def capture(w, p, source, components, *, renames=None, track_all=False):
     _require(isinstance(group, dict) and group.get('parentProjectUuid') == p['project_id']
              and group.get('uuid') and isinstance(group.get('page'), list)
              and sum(row.get('uuid') == doc for row in group['page']) == 1, 'active schematic ownership')
-    docs = await asyncio.to_thread(_saved, index, group['uuid'], doc)
+    docs = await asyncio.to_thread(_saved, index, group['uuid'], doc, p.get('_page_cache'))
     parts = [c['PrimitiveId'] for c in components if c.get('ComponentType') == 'part']
     pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in parts])
     wires = await w.api(p, 'sch_PrimitiveWire.getAll')
     proof = verify_bindings(docs, doc, source, components, dict(zip(parts, pins, strict=True)), wires,
                             renames=renames, track_all=track_all)
     _require(index == await service.cli_host.active_index(p), 'local project changed')
+    if track_all:
+        proof['all_parts_verified'] = True
     return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}
 
 
 async def recheck(w, p, source, expected, components=None):
     if components is None:
         components = await w.api(p, 'sch_PrimitiveComponent.getAll')
-    actual = await capture(w, p, source, components, track_all=expected.get('embedded_ids') == [])
+    actual = await capture(w, p, source, components, track_all=expected.get('all_parts_verified') is True)
     _require(actual == expected, 'component, pin, wire or project changed')

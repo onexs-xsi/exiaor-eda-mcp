@@ -88,8 +88,8 @@ def plan(snapshot, native, changes):
     return steps, renames, component_digest(list(parts.values()))
 
 
-def _check_refs(index, group, doc, native, renames):
-    report = eprj3.inspect_eprj3(index)
+def _check_refs(index, group, doc, native, renames, cache=None):
+    report = eprj3.inspect_eprj3(index, cache=cache)
     if report['state'] != 'complete' or sum((p['schematic'], p['id']) == (group, doc)
                                            for p in report['pages']) != 1:
         raise ValueError('Cannot establish complete local designator coverage')
@@ -122,7 +122,7 @@ async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress
     job, doc = p['_job_id'], p['document_id']
     index = await w.service.cli_host.active_index(p)
     if renames:
-        await asyncio.to_thread(_check_refs, index, group, doc, native, renames)
+        await asyncio.to_thread(_check_refs, index, group, doc, native, renames, p.get('_page_cache'))
     for step in steps:
         _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], step['before'])
     original = await w.backup(p)
@@ -154,7 +154,7 @@ async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress
     if component_digest(actual) != wanted_parts or await w.service.cli_host.active_index(p) != index:
         raise ValueError('Unexpected component or project change after annotation update')
     if renames:
-        await asyncio.to_thread(_check_refs, index, group, doc, native, renames)
+        await asyncio.to_thread(_check_refs, index, group, doc, native, renames, p.get('_page_cache'))
     progress.pop('annotation_id')
     progress.pop('next_fingerprint')
     return observed, actual, renames, steps

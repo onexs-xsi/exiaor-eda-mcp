@@ -1,7 +1,7 @@
 """Save one reviewed local schematic and verify a fresh read under the same lease."""
 import re
 
-from . import embedded_devices, schematic_save_scope
+from . import embedded_devices, eprj3, schematic_save_scope
 from .document_close_control import require_exclusive_editor_control
 from .document_persistence import _current_save_scope, wait_saved_scope
 from .schematic_reopen import component_digest, reopen_saved
@@ -63,7 +63,7 @@ async def verify(service, p, *, annotate=False):
     job = p.get('_job_id')
     if not job:
         raise ValueError('Submit schematic.save_reopen_verify as a persistent job')
-    p = {**p, 'kind': 'sch'}
+    p = {**p, 'kind': 'sch', '_page_cache': eprj3.PageCache()}
     w = service.workflows
     session, project, doc = p['session'], p['project_id'], p['document_id']
     expected = p['expected_fingerprint']

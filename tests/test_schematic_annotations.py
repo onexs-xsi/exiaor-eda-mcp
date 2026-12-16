@@ -51,7 +51,7 @@ def test_plan_tracks_each_whole_page_and_native_part_change():
 
 @pytest.mark.parametrize('other', ['r3', 'R1'])
 def test_shared_or_colliding_designator_across_pages(monkeypatch, other):
-    monkeypatch.setattr(annotations.eprj3, 'inspect_eprj3', lambda path: dict(state='complete', pages=[
+    monkeypatch.setattr(annotations.eprj3, 'inspect_eprj3', lambda path, **kw: dict(state='complete', pages=[
         dict(schematic='s', id='a', components=[dict(id='c', ref='R1')]),
         dict(schematic='s', id='b', components=[dict(id='c', ref=other)]),
     ]))

@@ -112,15 +112,25 @@ args = ["serve"]
 
 读取未保存的修改时，请指定编辑器中的活动页。执行选择集或编辑操作前，用 `eda_sessions` 和 `eda_documents` 明确窗口、工程和图纸。如果后台提示当前构建不支持直连，在「连接设置」切换后台后重载 MCP。
 
-**验证原理图编辑是否保存**　适用于本地目录工程。请让目标原理图保持活动，确保它是窗口中唯一可编辑的图页。原生保存会影响其他已打开的可编辑页，因此工具遇到这种情况会停止。
+**验证原理图编辑是否保存**　适用于本地目录工程。请让目标原理图保持活动。默认只允许窗口中有一张可编辑图页。可先用 `schematic_save_scope` 只读查看原生保存会涉及的图页与冲突，它不会切换标签。
 
 1. 用 `eda_document_claim` 取得目标页租约，编辑前备份。核对编辑结果后，用 `schematic_snapshot(include_semantics=False)` 取得编辑后的 `fingerprint`。
 2. 确认任务结束前无人手动编辑，向 `schematic_save_reopen_verify` 传入同一 `session`、`project_id`、`document_id`、编辑后的 `expected_fingerprint` 和 `exclusive_editor_control=True`。工具会备份当前内容、保存、等待落盘、确认标签消失，再重开同一页。
 3. 用返回的 `job_id` 查询 `engineering_job_status`，保持租约有效。只有 `result.persistence_verified=True` 才表示重开后的页面指纹和器件读回通过。结束后用 `eda_document_release` 释放租约。
 
-租约无法锁住人工操作。任务中断时请查看 `progress`、`backup_id` 和实际图页，避免重复提交。该检查覆盖当前窗口内的图页重开，电气检查和图面复核需要单独进行。
+租约无法锁住人工操作。任务中断时，用原会话和调用方执行 `engineering_resume_plan(session=..., job_id=...)`，查看 `schematic_observation`、原任务进度和备份。它仅检查当前活动页，不会自动重放写入。当前内容匹配也不能证明已完成落盘和重开。该检查覆盖当前窗口内的图页重开，电气检查和图面复核需要单独进行。
+
+**同一原理图多页保存**　原生保存可能将其他打开页的未保存内容一起写入。预览有冲突时应停止。如果确实需要保存列出的所有页面，逐页取得租约与非语义快照，确认每页内容，再切回目标页。在上面的保存请求中增加 `allow_schematic_save_all=True`、预览返回的 `scope_id` 及 `sibling_fingerprints`。后者以每个非目标图页的 ID 为键，以该页已核对的指纹为值。任务会切换到已打开的标签，逐页备份，保存后只关闭重开目标页。检查 `siblings_verified` 与 `persistence_verified`，完成后释放全部租约。
+
+**编辑器件标注**　保持唯一可编辑页，取得租约和编辑前的非语义快照。用 `artifact_slice(artifact_id=snapshot_id, path=["attr"])` 查阅已有属性。向 `schematic_annotation_apply` 传入同一会话、工程、图页、编辑前指纹、独占编辑确认以及 `changes`。每项的 `primitive_id` 为属性的 `id`，`parent_id` 和 `key` 分别取自该记录的 `properties.parentId` 和 `properties.key`。
+
+- 普通器件的 `Designator`、`Name` 可修改 `value`、`x`、`y`、`keyVisible`、`valueVisible`。位号需要唯一，不支持共享位号改名，不会自动同步 PCB。
+- 导线的 `NET` 只能用 API 坐标 `x`、`y` 移动。部分宿主重开后会重新显示隐藏的导线网名。
+- 一次可指定 1 至 32 条属性。任务顺序执行，每次修改后核对整页，全部通过后自动保存和重开。检查 `annotations_verified`、`pins_and_wires_unchanged` 和 `persistence_verified`。中途失败可能已有部分修改，请保留现场并查看 `edit_backup_id`。
 
 **带内嵌器件的文字编辑**　对已保存的本地目录工程，`schematic_text_patch` 会从当前 CLI 窗口定位图页，核对随页保存的器件、符号、子部件和引脚。遇到空库 ID 时，只有工程定义、活动页和原生器件读回能相互印证才允许写入。缺少本地定义、身份冲突或无法确认引脚时会停止。
+
+同一批次的 `updates` 可按文字 ID 修改内容、位置、字号和布尔样式 `bold`、`italic`、`underline`，`delete_ids` 可列出要删除的其他自由文字。两组 ID 合计最多 500 个且不可重复。
 
 确认文字任务的步骤结果为 `patched` 后，获取新的图页指纹。将该任务的 `job_id` 作为 `text_patch_job_id` 一并传给 `schematic_save_reopen_verify`。后者会核对同一调用方的编辑回执，并比较内嵌器件、引脚和导线。验收时同时检查 `edit_receipt_verified` 和 `persistence_verified`。结果中的 `edit_backup_id` 对应编辑前的原始内容，`backup_id` 对应保存前的编辑内容。
 
