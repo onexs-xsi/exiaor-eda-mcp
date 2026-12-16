@@ -134,6 +134,33 @@ args = ["serve"]
 
 确认文字任务的步骤结果为 `patched` 后，获取新的图页指纹。将该任务的 `job_id` 作为 `text_patch_job_id` 一并传给 `schematic_save_reopen_verify`。后者会核对同一调用方的编辑回执，并比较内嵌器件、引脚和导线。验收时同时检查 `edit_receipt_verified` 和 `persistence_verified`。结果中的 `edit_backup_id` 对应编辑前的原始内容，`backup_id` 对应保存前的编辑内容。
 
+## 从终端调用工具
+
+在 PowerShell 中使用源码环境的 `.venv\Scripts\exiaor-eda-mcp.exe`。使用同一构建的 Windows 包时，将下例第一行改成 `$eda = '.\OTool-EDA-CLI.exe'`。先在工作台确认授权。工具目录和参数来自当前可见的 MCP 工具，查询这两项无需启动编辑器。
+
+```powershell
+$eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
+& $eda tools --domain layout
+& $eda schema schematic_component_transform_plan
+& $eda sessions
+& $eda documents --session $session --current
+& $eda call schematic_save_scope --session $session --project-id $project --document-id $page
+& $eda call schematic_snapshot --input .\snapshot.json --output .\result.json
+& $eda jobs --all --state running
+& $eda job $job --wait 60 --progress
+& $eda artifact $artifact
+```
+
+把 `$session`、`$project`、`$page`、`$job` 和 `$artifact` 换成实际返回的标识。会话列表中的 `id` 用于编辑工具，`jlc-sessions` 返回的官方窗口编号用于 `jlc-inspect`。去掉 `--current` 可以查询完整工程目录。
+
+- 参数可用 `--json`、`--input 文件` 或 `--input -` 传入一个 UTF-8 JSON 对象，最多 8 MiB。例子中的 snapshot.json 可写成 `{"session":"窗口标识","project_id":"工程标识","document_id":"图页标识","include_semantics":false}`。同一标识只传一次。
+- 默认按父进程识别调用方。跨进程的脚本应始终使用同一 `--client 名称` 或设置固定的 `OTOOL_CLIENT_ID`。并发工作流使用不同名称。取得租约、预览、写入、取消和释放时保持同一身份。
+- `--output` 仅创建新文件。大结果含 `artifact_id` 时，`artifact` 可导出完整 JSON，返回的本地路径、字节数和 SHA-256 可用于核对。文件可能包含工程内容。
+- `call` 和 `job` 支持 `--wait 秒数`。`--progress` 将变化写入标准错误流，标准输出保留单个 JSON 结果。超时后用原编号继续观察。用 `job 编号 --steps` 查看步骤，`job 编号 --cancel` 请求在安全边界取消。取消不会回滚已发生的修改。
+- 退出码 0 表示调用正常返回，包括仅排队的回执。1 表示执行失败、中断或取消，2 表示参数、授权、连接或工具调用错误，3 表示结果需复核，4 表示等待超时。验收时核对 `execution_state`、`result_state`、`acceptance` 和具体读回证据。
+
+**带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。无法判定连接或包含总线时停止。
+
 ## 系统架构
 
 ```mermaid
@@ -238,8 +265,6 @@ MCP 对应工具为 `eprj3_check`、`eprj3_review`、`jlceda_cli_sessions` 和 `
 MCP 调用 `eprj3_review(source, report_dir, formats)`，只复核时可省略后两项。导出必须指定工程外的新目录。请仅使用可信、已授权的本地工程。复核重新建立临时原理图索引，只复制列入清单的图页，不携带 PCB 和工程设置。编辑器会双向同步，所以只在一次性副本上调用原生导出。每次最多 16 页，隐藏窗口任务限时 100 秒，单次图页或原理图的导出合计上限 6 MiB，总计上限 48 MiB。取消时等本次宿主调用返回，核对归属后关闭窗口。
 
 在 `report.html` 中按相对路径核对同名图页。PDF、SVG、PNG 按页生成，BOM CSV 和 JLCEDA 网表按原理图生成。网表的工程 ID 属于副本，只有勾选转入 PCB 的器件才会列入，示例的两个测试点默认均不转入。报告比较器件标识、位号、引脚编号和名称、导线标识及已有导线网络名，不能代替 ERC。图页不完整、位号不明确、导出范围不符或图页被宿主重写时，请查看错误并先运行 `eprj3-check`。
-
-交叉核对活动图页时，给 `jlc-inspect` 同时传入 `--session`、`--project-id`、`--document-id` 和 `--plugin-session`。MCP 工具 `jlceda_cli_inspect` 对应增加 `plugin_session`。只比较这两路读到的指定活动页正文，略去每次生成的 DOCHEAD。检查 `records_match`。该步骤不激活其他标签。
 
 在「诊断并查询会话」检查官方 CLI 和窗口状态。先核对 state 与 message，再按编号选择在线窗口。诊断不会拉起后台或打开工程。
 

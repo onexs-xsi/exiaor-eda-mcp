@@ -28,7 +28,7 @@ def process_birth(pid):
 PROCESS_BIRTH=process_birth(os.getpid())
 
 PRIVATE = re.compile(r'token|password|secret|authorization|api.?key', re.I)
-OBSERVERS = {'dashboard.state', 'logs', 'performance.read', 'storage.usage', 'artifact.slice',
+OBSERVERS = {'job.list', 'engineering_jobs', 'dashboard.state', 'logs', 'performance.read', 'storage.usage', 'artifact.slice',
              'observability.query', 'observability.trace', 'observability.events', 'observability.export',
              'performance_read', 'storage_usage', 'debug_logs', 'artifact_slice', 'activity_query'}
 QUIET_POLL_OPERATIONS = frozenset({'dashboard.state', 'logs'})

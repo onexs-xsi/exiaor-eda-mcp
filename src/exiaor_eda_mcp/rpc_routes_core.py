@@ -117,6 +117,11 @@ def _prepare_workflow_job(_service: Any, p: dict[str, Any]) -> dict[str, Any]:
     return validate(p)
 
 
+async def _job_list(service: Any, p: dict[str, Any]):
+    from .job_directory import list_jobs
+    return await asyncio.to_thread(list_jobs, service.settings.directory, p)
+
+
 def _job_status(service: Any, p: dict[str, Any]):
     from .drc_workflows import schedule_late_pcb_drc
     from .schematic_snapshot_jobs import attach_host_receipt
@@ -244,6 +249,7 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('document.release', lambda svc, p: svc.coordinator.release(p['lease_id'], p.get('_client')), scope='local'),
         # Jobs & bounded workflow sequences
         RpcRoute('job.submit', lambda svc, p: svc.jobs.submit(p['operation'], p['parameters'], client=p.get('_client')), scope='local', blocked_during_shell_maintenance=True),
+        RpcRoute('job.list', _job_list, scope='local', is_read=True),
         RpcRoute('job.status', _job_status, scope='local', is_read=True),
         RpcRoute('job.cancel', lambda svc, p: svc.jobs.cancel(p['job_id'], client=p.get('_client')), scope='local'),
         RpcRoute('job.steps', lambda svc, p: svc.store.job_steps(p['job_id']), scope='local', is_read=True),

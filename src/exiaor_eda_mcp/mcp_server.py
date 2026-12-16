@@ -130,11 +130,14 @@ class FeatureGatedMCPServer(MCPServer):
         super().__init__(*args, **kwargs)
         self._feature_directory = feature_directory
 
-    def run(self, *args, **kwargs):
+    def bind_authorization(self):
         from .usage_reporting import identity
         self._active_grant = identity(self._feature_directory)
         if not self._active_grant:
             raise PermissionError('未授权，MCP 未启动。')
+
+    def run(self, *args, **kwargs):
+        self.bind_authorization()
         return super().run(*args, **kwargs)
 
     def _authorized(self):

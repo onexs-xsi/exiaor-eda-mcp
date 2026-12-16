@@ -23,6 +23,17 @@ def register(registrar, settings, request):
         return await request(settings, 'job.submit', {'operation': 'workflow.run', 'parameters': parameters})
 
     @registrar.tool(domain='jobs', annotations=read, structured_output=True)
+    async def engineering_jobs(state: Literal['', 'queued', 'running', 'cancelling', 'finished', 'failed',
+                                                'interrupted', 'cancelled'] = '',
+                               session: str = '', project_id: str = '', document_id: str = '',
+                               include_other_clients: StrictBool = False, before: str = '',
+                               limit: Annotated[int, Field(ge=1, le=50)] = 20) -> dict[str, Any]:
+        """Recover recent durable job IDs, newest first. Default is this caller. Use include_other_clients=true after a client restart, then read engineering_job_status for the full result. Pass next_before as before for the next page. No cancellation or retries."""
+        return await request(settings, 'job.list', dict(state=state, session=session, project_id=project_id,
+                             document_id=document_id, include_other_clients=include_other_clients,
+                             before=before, limit=limit))
+
+    @registrar.tool(domain='jobs', annotations=read, structured_output=True)
     async def engineering_job_steps(job_id: str) -> dict[str, Any]:
         """Read persisted step states, timings and result artifact IDs, including interrupted/partial work."""
         return await request(settings, 'job.steps', {'job_id': job_id})
@@ -79,6 +90,11 @@ def register(registrar, settings, request):
     async def document_restore(session: str, project_id: str, document_id: str, backup_id: str, expected_fingerprint: str, kind: str = 'sch') -> dict[str, Any]:
         """Restore backed-up document content only if the current content matches expected_fingerprint. Imported project library assets remain."""
         return await request(settings, 'document.restore', dict(session=session, project_id=project_id, document_id=document_id, backup_id=backup_id, expected_fingerprint=expected_fingerprint, kind=kind))
+
+    @registrar.tool(domain='data', annotations=create, structured_output=True)
+    async def artifact_export(artifact_id: Annotated[str, Field(min_length=1, max_length=256)]) -> dict[str, Any]:
+        """Export a full stored JSON artifact to a unique file under this local profile's exports directory. Returns its path, byte count and SHA-256. May include private project data. Does not modify any document."""
+        return await request(settings, 'artifact.export', {'id': artifact_id})
 
     @registrar.tool(domain='data', annotations=read, structured_output=True)
     async def artifact_read(artifact_id: str, section: str = '', offset: int = 0, limit: int = 50) -> dict[str, Any]:
@@ -138,7 +154,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='connection', annotations=control, structured_output=True)
     async def eda_document_claim(session: str, project_id: str, document_id: str, ttl_seconds: int = 120) -> dict[str, Any]:
-        """Reserve a document for this MCP process across several tool calls (TTL 1..3600 seconds). Refuses another owner or conflicting active/queued work. Renew and release with the returned lease_id. Running work remains protected even past TTL."""
+        """Reserve a document for this caller across several tool calls (TTL 1..3600 seconds). Refuses another owner or conflicting active/queued work. Renew and release with the returned lease_id. Running work remains protected even past TTL."""
         return await request(settings, 'document.claim', dict(session=session, project_id=project_id,
                                                             document_id=document_id, ttl_seconds=ttl_seconds))
 

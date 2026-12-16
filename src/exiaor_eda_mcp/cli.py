@@ -18,10 +18,15 @@ def main():
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')
     from .project_commands import COMMANDS, project_command
+    from .tool_commands import TOOL_COMMANDS, tool_command
+    if sys.argv[1:2] and sys.argv[1] in TOOL_COMMANDS:
+        raise SystemExit(tool_command(sys.argv[1:], settings()))
     if sys.argv[1:2] and sys.argv[1] in COMMANDS:
         raise SystemExit(project_command(sys.argv[1:], settings().directory))
-    parser = argparse.ArgumentParser(prog='exiaor-eda-mcp')
-    parser.add_argument('command', nargs='?', default='ui', choices=['ui', 'serve', 'service', 'doctor', 'check-update', 'telemetry', 'index-api', 'stop', 'restart', 'migrate-profile', 'configure-mcp', 'render-svg', *COMMANDS])
+    parser = argparse.ArgumentParser(prog='exiaor-eda-mcp',
+                                     epilog='Use tools to discover commands, schema TOOL for inputs, '
+                                            'call TOOL --input FILE to run one, and job ID --wait 60 for progress.')
+    parser.add_argument('command', nargs='?', default='ui', choices=['ui', 'serve', 'service', 'doctor', 'check-update', 'telemetry', 'index-api', 'stop', 'restart', 'migrate-profile', 'configure-mcp', 'render-svg', *COMMANDS, *TOOL_COMMANDS])
     parser.add_argument('--source', type=Path)
     parser.add_argument('--target', type=Path)
     parser.add_argument('--backup-profile', type=Path, action='append', default=[])
