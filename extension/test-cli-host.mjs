@@ -78,3 +78,23 @@ for (const type of [1, 3]) {
   assert.deepEqual((await selection('selection.set', {primitive_ids:[], expected_primitive_ids:['p']})).primitive_ids, []);
 }
 console.log('Selection OK: active tab, expected IDs, pointer, replace, zoom and clear.');
+
+current.documentType = 1;
+eda.sys_Environment = {getEditorCurrentVersion: () => '4.1.128'};
+eda.sch_PrimitiveComponent = {
+  async getAll() { const values = [{id:'one'}]; return values; },
+  async getPlaceholder() { return []; },
+};
+eda.dmt_Project = {getCurrentProjectInfo: async () => ({uuid:'project', friendlyName:'Test', data:[]})};
+eda.dmt_EditorControl.getSplitScreenTree = async () => ({id:'main', tabs:[{...current, title:'Test'}]});
+const probe = await selection('api.capabilities', {
+  paths:['sch_PrimitiveComponent.getAll', 'sch_PrimitiveComponent.getPlaceholder', 'sch_PrimitiveComponent.missing'],
+});
+assert.equal(probe.runtime_version, 'test');
+assert.equal(probe.methods[0].available, true);
+assert.equal(probe.methods[1].implementation, 'placeholder');
+assert.equal(probe.methods[2].available, false);
+const listing = await selection('documents.list', {include_projects:false});
+assert.equal(listing.current.id, 'page');
+assert.equal(listing.tabs.length, 1);
+console.log('Discovery OK: native capabilities and visible project tabs.');

@@ -1,13 +1,17 @@
-# EXIAOR EDA Link
+# EXIAOR 官方 CLI 适配器
 
-by **onexs**
+此目录提供工作台和后台使用的 TypeScript 图纸操作。入口为 `src/cli-host.ts`。命令只接受已登记的动作和结构化参数，由本机后台调用固定的适配器。进入图纸操作前确认工作台授权、官方客户端、窗口、工程、图页和标签身份。
 
-这是 exiaor-eda-mcp 的嘉立创 EDA 专业版扩展。它通过本机配对连接，把文档读取、编辑请求和操作回执传给工作台。
+从项目根目录执行以下命令。
 
-请先在工作台阅读并确认设备与使用统计授权。未授权时不启用后台，扩展只等待本机已授权的连接，不能执行工程操作。
+```powershell
+npm ci --prefix extension
+npm run typecheck --prefix extension
+npm run build --prefix extension
+node extension/test-build.mjs
+node extension/test-cli-host.mjs
+```
 
-首次导入扩展后，在工作台创建短码，在 EXIAOR 菜单的连接设置中完成配对。仅允许可信的本地后台连接。运行更新由兼容外壳接收并校验，校验和用于判断文件完整性。请勿把连接凭据放入工程或日志。
+默认构建将脚本写入本目录的 `dist/cli-host.js`，输出字节数和 SHA-256。源码服务与 Windows 包通过 `build-cli.mjs` 取得相同字节。脚本只供本机服务调用。入口不建立网络连接，不接收外部脚本文本。未确认写入请先查任务、备份和官方编辑器现场。
 
-检查连接时可以使用菜单中的只读自检。遇到写入结果不确定的情况，先查看工作台中的任务记录并核实图纸状态，避免重复执行。
-
-本扩展自有代码采用 GNU AGPLv3（AGPL-3.0-only）。完整条款见 LICENSE，随包哈希库许可见 licenses/noble-hashes-MIT.txt。
+自有代码采用 AGPL-3.0-only。第三方哈希库保留原许可证。
