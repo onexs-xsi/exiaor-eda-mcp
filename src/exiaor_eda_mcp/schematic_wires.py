@@ -164,10 +164,15 @@ def build(snapshot, components, pins, wires, proof, changes):
     _wire_model(snapshot, wires)
     existing = {wire['PrimitiveId']: wire for wire in wires}
     wanted = {key: _plain({k: v for k, v in wire.items() if k != 'Line'}) for key, wire in existing.items()}
+    changes = [payload(WireEdit.model_validate(change)) for change in changes]
+    if any(change['action'] == 'rename' for change in changes):
+        from . import schematic_net_rename
+        return schematic_net_rename.build(snapshot, rows, components, terms, existing, before, wanted, changes)
+    if any('new_net' in c for c in changes):
+        raise ValueError('new_net is only valid for a rename')
     expected = dict(before['pins'])
     operations, touched, reroutes, deleted, created = [], set(), [], set(), set()
     for change in changes:
-        change = payload(WireEdit.model_validate(change))
         key, action = change.get('primitive_id'), change['action']
         label = None
         if action == 'connect':
@@ -190,6 +195,7 @@ def build(snapshot, components, pins, wires, proof, changes):
             ends = _ends(lines)
             if action == 'delete':
                 if (set(change) != {'action', 'primitive_id', 'terminal_ids', 'net'} or change['net'] != net
+                        or len(change['terminal_ids']) > 2
                         or sorted(change['terminal_ids']) != before['pins'][key]):
                     raise ValueError('Deletion requires the exact wire name and all affected terminal IDs')
                 for row in group:

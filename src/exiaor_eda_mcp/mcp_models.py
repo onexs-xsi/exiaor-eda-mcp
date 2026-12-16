@@ -67,10 +67,11 @@ class ComponentPlacement(LibraryReference):
     addIntoPcb: bool | None = None
 
 class WireEdit(Contract):
-    action: Literal['reroute', 'connect', 'delete']
-    primitive_id: Identifier | None = Field(default=None, description='Existing wire group ID for reroute or delete.')
-    terminal_ids: list[Identifier] | None = Field(default=None, max_length=2, description='Exact pin primitive IDs for connect or delete.')
-    net: str | None = Field(default=None, max_length=128, description='Explicit new net for connect, or exact existing name for delete.')
+    action: Literal['reroute', 'connect', 'delete', 'rename']
+    primitive_id: Identifier | None = Field(default=None, description='Existing wire group ID for reroute, rename or delete.')
+    terminal_ids: list[Identifier] | None = Field(default=None, max_length=128, description='Two pin IDs for connect. All contacted pin IDs for delete or rename.')
+    net: str | None = Field(default=None, max_length=128, description='Explicit new net for connect, or exact existing name for delete or rename.')
+    new_net: str | None = Field(default=None, max_length=128, description='Fresh target name for a single-net rename.')
     points: list[Annotated[list[Finite], Field(min_length=2, max_length=2)]] | None = Field(
         default=None, min_length=2, max_length=128, description='Orthogonal path in native API 10mil units.')
     label: list[Finite] | None = Field(default=None, min_length=2, max_length=2, description='NET label point on the path.')

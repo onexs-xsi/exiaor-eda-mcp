@@ -48,7 +48,7 @@ def register(registrar, settings, request):
                                   expected_fingerprint: Annotated[str, Field(pattern='^[0-9a-f]{64}$')],
                                   changes: Annotated[list[WireEdit], Field(min_length=1, max_length=32)],
                                   as_job: StrictBool = False) -> dict[str, Any]:
-        """Review wire edits on one local schematic. Reroute by primitive_id and points, preserving original endpoints and contacts. Connect two isolated pins with exact terminal_ids, net and points. Delete with primitive_id, net and all terminal_ids. Orthogonal paths only. No new crossings or junctions. New names use uppercase ASCII. Named nets may join other pages. Review changes and terminal IDs."""
+        """Review wire edits on one local schematic. Reroute by primitive_id and points, preserving original endpoints and contacts. Connect two isolated pins with exact terminal_ids, net and points. Delete with primitive_id, net and all terminal_ids. For rename, specify each wire of one old net once with primitive_id, net, new_net and all terminal_ids including any connected port or flag. No merges or mixed operations. Orthogonal paths only. No new crossings or junctions. New names use uppercase ASCII. Named nets may join other pages. Review changes and terminal IDs."""
         return await request(settings, 'schematic.wire_plan', dict(session=session, project_id=project_id,
                             document_id=document_id, expected_fingerprint=expected_fingerprint,
                             changes=[payload(item) for item in changes], as_job=as_job))
@@ -57,7 +57,7 @@ def register(registrar, settings, request):
     async def schematic_wire_apply(session: str, project_id: str, document_id: str, plan_id: str,
                                    exclusive_editor_control: StrictBool = False,
                                    allow_connectivity_change: StrictBool = False) -> dict[str, Any]:
-        """Apply the exact reviewed wire plan under the active lease. Save, close and reopen the only editable local page. Connect/delete requires allow_connectivity_change=true. Inspect job state, persistence_verified, terminal_contacts_verified and the project netlist. Never replay an uncertain write."""
+        """Apply the exact reviewed wire plan under the active lease. Save, close and reopen the only editable local page. Connect/delete/rename requires allow_connectivity_change=true. Inspect job state, persistence_verified, terminal_contacts_verified and the project netlist. Never replay an uncertain write."""
         return await request(settings, 'job.submit', dict(operation='schematic.wire_apply',
                             parameters=dict(session=session, project_id=project_id, document_id=document_id,
                                             plan_id=plan_id, exclusive_editor_control=exclusive_editor_control,

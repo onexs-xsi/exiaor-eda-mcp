@@ -192,9 +192,10 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 | --- | --- |
 | `reroute` | 给原 `primitive_id` 和 `points`。保留端点、引脚接触、线间交点和网络名。可用 `label` 指定路径上的标签位置 |
 | `connect` | 给两个未接线且未标记 NC 的 `terminal_ids`、明确的 `net` 和经过这两个端点的 `points`。新名称中的 ASCII 字母转为大写 |
+| `rename` | 一次改一个网络。把本页同名的每组导线分别列出，提供 `primitive_id`、原 `net`、统一的 `new_net`、全部 `terminal_ids`。连到这些导线的网络端口、电源或地标记随同改名。拒绝合并和遗漏同名标记 |
 | `delete` | 给原 `primitive_id`、原 `net` 和完整的 `terminal_ids`。不会自动删除任何器件 |
 
-在单张可编辑图页和有效租约下，核对预览中的路径、网络和引脚。使用 `schematic_wire_apply` 提交计划，确认独占编辑，连接或删除还要设置 `allow_connectivity_change=true`。核对 `terminal_contacts_verified` 和 `persistence_verified`。这项检查只覆盖当前页。跨页同名网络可能连通，需要单独复核工程网表。总线、分支和不明交点不适用。
+在单张可编辑图页和有效租约下，核对预览中的路径、网络和引脚。使用 `schematic_wire_apply` 提交计划，确认独占编辑，连接、改名或删除还要设置 `allow_connectivity_change=true`。核对 `terminal_contacts_verified` 和 `persistence_verified`。改名还要核对 `renamed_marker_ids` 和 `network_names_on_disk_verified`。这项检查只覆盖当前页。跨页同名网络可能连通，需要单独复核工程网表。总线、分支和不明交点不适用。
 
 **放置后的首次保存**　`component_place` 成功后读取新指纹。将原放置任务编号作为 `placement_job_id` 传给 `schematic_save_reopen_verify`。保持调用方、窗口、工程和图页一致，检查重开后的器件与引脚、网络校验结果，并单独复核图面告警。请分开使用放置回执和文字修改回执。
 

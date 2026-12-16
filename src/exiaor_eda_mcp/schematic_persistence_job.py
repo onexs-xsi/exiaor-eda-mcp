@@ -151,7 +151,7 @@ async def verify(service, p, *, mutation=None):
             w, p, edited, native, group, checkpoint, exact_scope, progress)
     elif mutation == 'wires':
         from . import schematic_wire_job
-        edited, embedded, edit_details = await schematic_wire_job.apply(
+        edited, native, embedded, edit_details = await schematic_wire_job.apply(
             w, p, edited, native, group, checkpoint, exact_scope, progress)
     elif mutation == 'graphics':
         from . import schematic_graphics_job
@@ -207,8 +207,13 @@ async def verify(service, p, *, mutation=None):
     saved = await check_source()
     if embedded:
         await embedded_devices.recheck(w, p, saved['source'], embedded)
-    if mutation == 'remove':
-        await schematic_removal.check_disk(w, p, group, native, edit_details)
+    async def verify_disk():
+        if mutation == 'remove':
+            await schematic_removal.check_disk(w, p, group, native, edit_details)
+        elif mutation == 'wires':
+            await schematic_wire_job.check_disk(w, p, group, native, edit_details)
+
+    await verify_disk()
     if scope:
         await schematic_save_scope.visit(w, p, siblings, checkpoint)
     owners = schematic_reopen_defaults.attribute_owners(native) if embedded else {}
@@ -230,8 +235,7 @@ async def verify(service, p, *, mutation=None):
             await embedded_devices.recheck(w, p, reopened['source'], embedded)
         if scope:
             await schematic_save_scope.visit(w, p, siblings, checkpoint)
-        if mutation == 'remove':
-            await schematic_removal.check_disk(w, p, group, native, edit_details)
+        await verify_disk()
         if mutation == 'graphics':
             await schematic_graphics_job.readback(w, p, operations)
             edit_details['graphics_verified'] = len(operations)

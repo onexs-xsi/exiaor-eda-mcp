@@ -67,14 +67,44 @@ async def apply(w, p, before, components, group, checkpoint, exact_scope, progre
                                                   source, WORKFLOW, 'wires', components=components)
     current = await w.api(p, 'sch_PrimitiveComponent.getAll')
     result, pins, native = await embedded_devices.measure(w, p, after['source'], current)
-    if any(result[k] != v for k, v in proof.items() if k not in ('wire_digest', 'wire_count')):
-        raise ValueError('Wire edit changed a component, pin or project')
+    retained = {**proof, 'component_digest': wanted.get('component_digest', proof['component_digest'])}
+    if any(result[k] != v for k, v in retained.items() if k not in ('wire_digest', 'wire_count')):
+        raise ValueError('Wire edit changed a component, pin or project outside the reviewed network')
     geometry = wires.contacts(after, wires.terminals(current, pins))
     if (_wire_model(after, native) != wanted['wire_properties']
             or fingerprint(geometry['pins']) != wanted['contacts']):
         raise ValueError('Native wire readback differs from the reviewed net, style or contacts')
     details = dict(plan_id=p['plan_id'], original_fingerprint=plan['fingerprint'], edit_backup_id=progress['edit_backup_id'],
-                   empty_wire_attributes=defaults, components_and_pins_unchanged=True, wire_edits=ops,
+                   empty_wire_attributes=defaults, components_and_pins_unchanged=not wanted.get('marker_ids'),
+                   wire_edits=ops, renamed_marker_ids=wanted.get('marker_ids', []), parts_and_pins_unchanged=True,
                    connectivity_changed=wanted['connectivity_changed'], terminal_contacts_verified=True)
     w.store.operation_receipt(receipt, dict(job_id=p['_job_id'], state='read_back', **details))
-    return after, result, details
+    return after, current, result, details
+
+
+async def check_disk(w, p, group, parts, details):
+    if not details['wire_edits'] or details['wire_edits'][0]['action'] != 'rename':
+        return
+    index = await w.service.cli_host.active_index(p)
+    doc = p['document_id']
+    docs = await asyncio.to_thread(embedded_devices._saved, index, group, doc, p.get('_page_cache'))
+    page = docs['SCH_PAGE'][doc]
+    fields = {(op['primitive_id'], 'NET'): op['new_net'] for op in details['wire_edits']}
+    for part in parts:
+        key = part['PrimitiveId']
+        if key in details['renamed_marker_ids']:
+            fields[key, 'Name'] = part['Net']
+            if part['ComponentType'] == 'netflag':
+                fields[key, 'Global Net Name'] = part['Net']
+    seen = set()
+    for attr in page.get('ATTR', {}).values():
+        field = (attr.get('parentId'), attr.get('key'))
+        if field in fields:
+            if field in seen or attr.get('value') != fields[field]:
+                raise ValueError('Conflicting network names on disk')
+            seen.add(field)
+    if (seen != fields.keys() or index != await w.service.cli_host.active_index(p)
+            or any(op['primitive_id'] not in page['WIRE'] for op in details['wire_edits'])
+            or not set(details['renamed_marker_ids']) <= page['COMPONENT'].keys()):
+        raise ValueError('Missing renamed wire, marker or network attribute on disk')
+    details['network_names_on_disk_verified'] = True
