@@ -36,7 +36,7 @@ async def verify_stdio_backend_lifetime(bundle, folder):
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
-    environment = {**os.environ, 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'OTOOL_DATA_DIR': str(profile), 'OTOOL_PORT': str(port),
+    environment = {**os.environ, 'EXIAOR_CLI_OFFLINE':'1', 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'OTOOL_DATA_DIR': str(profile), 'OTOOL_PORT': str(port),
                    'USERPROFILE': str(profile / 'user'), 'LOCALAPPDATA': str(profile / 'local-appdata'),
                    'PYINSTALLER_RESET_ENVIRONMENT': '1',
                    'PYTHONHOME': str(profile / 'missing-python'), 'PYTHONPATH': str(profile / 'missing-python-path'),
@@ -53,6 +53,7 @@ async def verify_stdio_backend_lifetime(bundle, folder):
             status = result.structured_content
             pid = status['pid']
             version = status['version']
+            assert status['editor'] == {'transport': 'official-cli', 'state': 'offline'}
             assert status['sessions'] == []
             record = json.loads(registry.read_text(encoding='utf-8'))
             assert record['pid'] == pid and record['port'] == port
