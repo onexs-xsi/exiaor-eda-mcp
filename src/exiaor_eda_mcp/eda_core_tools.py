@@ -131,6 +131,23 @@ def register(registrar, settings, request):
             parameters['include_projects'] = False
         return await request(settings, 'documents.list', parameters)
 
+    @registrar.tool(domain='connection', annotations=read, structured_output=True)
+    async def eda_selection(session: str, project_id: str, document_id: str, details: StrictBool = False,
+                            mouse: StrictBool = False) -> dict[str, Any]:
+        """Read sorted selected primitive IDs in the current schematic or PCB tab without activating it. Optional native details for up to 200 objects, and optional pointer position (null outside canvas). Poll for changes. A sample does not prove that no intermediate events occurred."""
+        return await request(settings, 'selection.read', dict(session=session, project_id=project_id,
+                             document_id=document_id, details=details, mouse=mouse))
+
+    @registrar.tool(domain='connection', annotations=control, structured_output=True)
+    async def eda_select(session: str, project_id: str, document_id: str,
+                         expected_primitive_ids: Annotated[list[str], Field(max_length=20000)],
+                         primitive_ids: Annotated[list[str], Field(max_length=1000)],
+                         zoom: StrictBool = False) -> dict[str, Any]:
+        """Replace the active tab selection, or pass [] to clear. Read eda_selection first and supply those IDs as expected_primitive_ids. Does not switch tabs or change document contents. Optional zoom requires a nonempty selection. Inspect selected_verified and zoomed. No automatic retry."""
+        return await request(settings, 'selection.set', dict(session=session, project_id=project_id,
+                             document_id=document_id, expected_primitive_ids=expected_primitive_ids,
+                             primitive_ids=primitive_ids, zoom=zoom))
+
     @registrar.tool(domain='connection', annotations=control, structured_output=True)
     async def eda_document_activate(session: str, project_id: str, document_id: str) -> dict[str, Any]:
         """Open and activate an explicit project page inside the serialized host workflow. Other live tools also activate their target automatically. Activation does not edit circuit contents."""

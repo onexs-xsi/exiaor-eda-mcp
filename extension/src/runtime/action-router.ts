@@ -19,6 +19,7 @@ import {
   schematicNative,
   snapshot,
 } from './documents';
+import { selection } from './selection';
 import { libraryOperation } from './library-ops';
 import {
   addLocalNpth,
@@ -190,6 +191,8 @@ const DOCUMENT_SCOPED_ACTIONS: Record<string, ActionHandler> = {
     return clearCompletedProgress(ctx, p, false);
   },
   'api.call': handleApiCall,
+  'selection.read': selection,
+  'selection.set': selection,
   'netport.geometry': async (ctx, req) => {
     const p = req.parameters;
     const result = await preservingNetPortGeometry(ctx, p);
@@ -223,6 +226,7 @@ export const SUPPORTED_ACTIONS: readonly string[] = Object.freeze([
 ]);
 
 const READ_ONLY_ACTIONS = new Set([
+  'selection.read',
   'api.read_batch',
   'api.capabilities',
   'snapshot',

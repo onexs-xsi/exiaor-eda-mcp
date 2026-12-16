@@ -145,6 +145,7 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 & $eda schema schematic_component_transform_plan
 & $eda sessions
 & $eda documents --session $session --current
+& $eda selection --session $session --project-id $project --document-id $page --details
 & $eda call schematic_save_scope --session $session --project-id $project --document-id $page
 & $eda call schematic_snapshot --input .\snapshot.json --output .\result.json
 & $eda jobs --all --state running
@@ -160,6 +161,8 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 - `--output` 仅创建新文件。大结果含 `artifact_id` 时，`artifact` 可导出完整 JSON，返回的本地路径、字节数和 SHA-256 可用于核对。文件可能包含工程内容。
 - `call` 和 `job` 支持 `--wait 秒数`。`--progress` 将变化写入标准错误流，标准输出保留单个 JSON 结果。超时后用原编号继续观察。用 `job 编号 --steps` 查看步骤，`job 编号 --cancel` 请求在安全边界取消。取消不会回滚已发生的修改。
 - 退出码 0 表示调用正常返回，包括仅排队的回执。1 表示执行失败、中断或取消，2 表示参数、授权、连接或工具调用错误，3 表示结果需复核，4 表示等待超时。验收时核对 `execution_state`、`result_state`、`acceptance` 和具体读回证据。
+
+**选中与定位**　`selection` 只读当前活动页，`--mouse` 可同时取鼠标位置。`--wait-change 30` 最多等待 30 秒，按选中编号轮询，不能保证捕捉两次采样间的瞬时变化。修改选择时，用 `eda_select` 传入刚读到的 `expected_primitive_ids` 及目标 `primitive_ids`，空数组表示清空。需要定位时加 `zoom=true`。先核对返回的 `selected_verified` 和 `zoomed`。原生操作分多步执行，期间请勿切页或手动变更选择。
 
 **带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。无法判定连接或包含总线时停止。
 

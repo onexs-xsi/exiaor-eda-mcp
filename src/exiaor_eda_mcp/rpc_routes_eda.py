@@ -101,6 +101,32 @@ def _merge_projects(previous, result):
     return {**result, 'projects': list(projects.values())}
 
 
+async def _selection(service: Any, p: dict[str, Any], *, replace: bool):
+    for key in ('project_id', 'document_id', 'session'):
+        if not isinstance(p.get(key), str) or not p[key].strip():
+            raise ValueError('Selection requires a session, project and document')
+    peer = service.extensions[p['session']].get('document') or {}
+    if (peer.get('project_id') != p['project_id'] or peer.get('id') != p['document_id']
+            or not peer.get('tab_id') or peer.get('type') not in (1, 3)):
+        raise ValueError('Selection requires the active schematic or PCB. Refresh sessions before continuing.')
+    params = {key: p[key] for key in ('project_id', 'document_id')}
+    if replace:
+        for key, limit in (('primitive_ids', 1000), ('expected_primitive_ids', 20000)):
+            value = p.get(key)
+            if (not isinstance(value, list) or len(value) > limit
+                    or any(not isinstance(pid, str) or not pid.strip() or len(pid) > 512 for pid in value)
+                    or len(value) != len(set(value))):
+                raise ValueError('Expected distinct primitive IDs within the selection limit')
+            params[key] = value
+        if p.get('zoom') and not params['primitive_ids']:
+            raise ValueError('Cannot zoom to an empty selection')
+    for key in (('zoom',) if replace else ('details', 'mouse')):
+        if type(p.get(key, False)) is not bool:
+            raise ValueError('Expected boolean selection flags')
+        params[key] = p.get(key, False)
+    return await service.call(p['session'], 'selection.set' if replace else 'selection.read', params)
+
+
 async def _documents_list(service: Any, p: dict[str, Any]):
     if not p.get('session'):
         from . import dashboard
@@ -329,6 +355,10 @@ async def _apply_annotations(service, p):
 def build_routes() -> tuple[RpcRoute, ...]:
     return (
         # Documents & pages
+        RpcRoute('selection.read', lambda svc, p: _selection(svc, p, replace=False), scope='document',
+                 is_read=True, skip_auto_activate=True, explicit_project=True),
+        RpcRoute('selection.set', lambda svc, p: _selection(svc, p, replace=True), scope='document',
+                 skip_auto_activate=True, explicit_project=True),
         RpcRoute('documents.list', _documents_list, scope='session', is_read=True, skip_auto_activate=True, allow_host_block=True),
         RpcRoute('documents.activate', lambda svc, p: svc.activate_target(p['session'], svc.target_project(p['session'], p), p['document_id'], explicit=True), scope='document', skip_auto_activate=True),
         RpcRoute('documents.close', _documents_close, scope='project', skip_auto_activate=True),

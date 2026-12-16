@@ -66,6 +66,27 @@ async def _observe(server, value, key, seconds, progress):
                 'next': 'Check this job again. Observation ended without cancellation or resubmission.'}
 
 
+async def _selection_change(server, data, initial, seconds):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    current = initial
+    samples = 1
+    while True:
+        if not isinstance(current.get('primitive_ids'), list):
+            return {**current, 'observation': 'incomplete', 'requires_attention': True}
+        if current['document'] != initial['document']:
+            raise UsageError('Tab identity changed during observation')
+        if current['primitive_ids'] != initial['primitive_ids']:
+            return {**current, 'samples': samples, 'observation': 'changed'}
+        try:
+            async with asyncio.timeout_at(deadline):
+                await asyncio.sleep(0.5)
+                current = await _call(server, 'eda_selection', data)
+                samples += 1
+        except TimeoutError:
+            return {**current, 'samples': samples, 'observation': 'timeout'}
+
+
 async def execute(configuration, client, command, name, data, args, receipt):
     from . import mcp_server
     from .tool_directory import page
@@ -95,6 +116,8 @@ async def execute(configuration, client, command, name, data, args, receipt):
     value = await _call(server, name, data)
     if not isinstance(value, dict):
         return value
+    if command == 'selection' and args.wait_change:
+        return await _selection_change(server, data, value, args.wait_change)
     key = value.get('job_id') or receipt.get('job_id')
     if not isinstance(key, str) or not key or name == 'engineering_job_steps':
         return value

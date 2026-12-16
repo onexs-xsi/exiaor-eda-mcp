@@ -10,7 +10,7 @@ import sys
 
 from .tool_directory import DOMAINS
 
-TOOL_COMMANDS = ('tools', 'schema', 'call', 'sessions', 'documents', 'jobs', 'job', 'artifact')
+TOOL_COMMANDS = ('tools', 'schema', 'call', 'sessions', 'documents', 'jobs', 'job', 'artifact', 'selection')
 INPUT_LIMIT = 8 * 1024 * 1024
 
 
@@ -33,7 +33,7 @@ def _parser(command):
         parser.add_argument('--limit', type=int, default=200)
     if command in ('schema', 'call'):
         parser.add_argument('tool', help='Exact name from tools')
-    if command in ('call', 'sessions', 'documents', 'jobs', 'job', 'artifact'):
+    if command in ('call', 'sessions', 'documents', 'jobs', 'job', 'artifact', 'selection'):
         parser.add_argument('--client', help='Stable caller label for a multi-command workflow. '
                                              'Default uses OTOOL_CLIENT_ID or the parent shell.')
     if command == 'call':
@@ -41,9 +41,15 @@ def _parser(command):
         group.add_argument('--json', help='JSON object of tool arguments')
         group.add_argument('--input', help='UTF-8 JSON file or - for stdin')
         parser.add_argument('--document-id')
-    if command in ('call', 'documents'):
-        parser.add_argument('--session', required=command == 'documents')
-        parser.add_argument('--project-id')
+    if command in ('call', 'documents', 'selection'):
+        parser.add_argument('--session', required=command != 'call')
+        parser.add_argument('--project-id', required=command == 'selection')
+    if command == 'selection':
+        parser.add_argument('--document-id', required=True)
+        parser.add_argument('--details', action='store_true')
+        parser.add_argument('--mouse', action='store_true')
+        parser.add_argument('--wait-change', type=float, default=0, metavar='SECONDS',
+                            help='Observe the active tab until its selected IDs change, up to 3600 seconds')
     if command == 'documents':
         parser.add_argument('--current', action='store_true', help='Skip the full project catalog')
     if command == 'artifact':
@@ -131,6 +137,11 @@ def _client(label):
 
 
 def _invocation(command, args):
+    if command == 'selection':
+        if not 0 <= args.wait_change <= 3600:
+            raise UsageError('Expected --wait-change from 0 to 3600 seconds')
+        return 'eda_selection', dict(session=args.session, project_id=args.project_id,
+                                     document_id=args.document_id, mouse=args.mouse, details=args.details)
     if command == 'sessions':
         return 'eda_sessions', {}
     if command == 'documents':

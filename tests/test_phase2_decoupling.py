@@ -17,7 +17,7 @@ from exiaor_eda_mcp.tool_directory import DOMAINS
 SRC_DIR = Path(__file__).resolve().parents[1] / 'src' / 'exiaor_eda_mcp'
 
 EXPECTED_CORE_DOMAIN_COUNTS = {
-    'connection': 21,
+    'connection': 23,
     'api': 5,
     'selection': 14,
     'schematic': 18,
@@ -48,9 +48,9 @@ async def test_tool_directory_has_zero_hardcoded_tools_and_catalog_covers_all_do
     config = Settings(tmp_path, 18767, 'offline')
     server = mcp_server.create_server(config)
 
-    # Default OFF: 161 core tools, exact per-domain counts, zero 'other'
+    # Default OFF: 163 core tools, exact per-domain counts, zero 'other'
     tools_off = await server.list_tools()
-    assert len(tools_off) == 161
+    assert len(tools_off) == 163
     assert server._tool_domains['eprj3_review'] == 'review'
     assert all(tool.name in server._tool_domains for tool in tools_off)
     assert all(server._tool_domains[tool.name] in DOMAINS for tool in tools_off)
@@ -58,17 +58,17 @@ async def test_tool_directory_has_zero_hardcoded_tools_and_catalog_covers_all_do
     catalog_off = (await server.call_tool('otool_tool_catalog', {'domain': 'all', 'limit': 1})).structured_content
     counts_off = {row['id']: row['tools'] for row in catalog_off['domains']}
     assert counts_off == EXPECTED_CORE_DOMAIN_COUNTS
-    assert sum(counts_off.values()) == 161
+    assert sum(counts_off.values()) == 163
 
-    # Experimental board_lab ON: 185 tools, pcb domain grows 18 -> 42, zero 'other'
+    # Experimental board_lab ON: 187 tools, pcb domain grows 18 -> 42, zero 'other'
     save_flags(tmp_path, {'board_lab': True})
     tools_on = await server.list_tools()
-    assert len(tools_on) == 185
+    assert len(tools_on) == 187
     assert all(tool.name in server._tool_domains for tool in tools_on)
     catalog_on = (await server.call_tool('otool_tool_catalog', {'domain': 'all', 'limit': 1})).structured_content
     counts_on = {row['id']: row['tools'] for row in catalog_on['domains']}
     assert counts_on == {**EXPECTED_CORE_DOMAIN_COUNTS, 'pcb': 42}
-    assert sum(counts_on.values()) == 185
+    assert sum(counts_on.values()) == 187
 
 
 def test_service_and_jobs_eliminate_inline_dispatch_and_hardcoded_whitelists(tmp_path):

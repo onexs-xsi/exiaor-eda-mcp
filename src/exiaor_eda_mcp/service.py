@@ -180,7 +180,7 @@ class Service:
                     capable = False
                 if not capable:
                     raise ValueError('Native schematic netlist side effects require EDA runtime 0.1.125 or newer; no native call was dispatched')
-            is_write = action in ('pin.no_connect', 'netport.geometry', 'network_marker.rotation', 'documents.activate', 'documents.close',
+            is_write = action in ('selection.set', 'pin.no_connect', 'netport.geometry', 'network_marker.rotation', 'documents.activate', 'documents.close',
                                   'schematic.component.replace', 'schematic.component.replace_tails',
                                   'schematic.component.replace_stage', 'pcb.local_npth.apply') or action == 'api.call' and not path.split('.')[-1].startswith(('get', 'is', 'search'))
             is_write = is_write or action == 'api.call' and path in {
