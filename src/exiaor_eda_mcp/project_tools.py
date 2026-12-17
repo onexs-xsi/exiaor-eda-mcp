@@ -102,7 +102,7 @@ def register(registrar, settings, request):
         10mil units, Y up). Review the entire plan via artifact_slice if needed. Only after approval resend
         the same edit with review_token and a NEW output_dir outside the source. Explicitly approve removal
         or connectivity changes with the corresponding flag. Check verified_persistence, output and receipt.json.
-        Use module.steps for 1..12 ordered place, replace, connect, markers or no_connect steps.
+        Use module.steps for 1..12 ordered operations including graphics, transform, annotation, wire and remove.
         Preview runs native actions on a disposable copy. Inspect plan.electrical, plan.after and
         layout_review_required. Connect, markers and no_connect require allow_connectivity_change on apply.
         For subsequent edits pass the last output as source and output_fingerprint as expected_source_fingerprint.

@@ -7,55 +7,18 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import Field, TypeAdapter, ValidationError
 
 from . import copy_steps, eprj3, jlc_cli, jlc_hidden as host, jlc_review, project_edit_session
 from .build_info import runtime_build_info
-from .mcp_models import ComponentTransform, Contract, GraphicEdit, Identifier, WireEdit, payload
+from .mcp_models import payload
 from .project_edit_session import CopyError
 from .usage_reporting import identity
 
 
-class Graphics(Contract):
-    operation: Literal['graphics']
-    changes: list[GraphicEdit] = Field(min_length=1, max_length=100)
-
-
-class Wires(Contract):
-    operation: Literal['wire']
-    changes: list[WireEdit] = Field(min_length=1, max_length=32)
-
-
-class Transform(Contract):
-    operation: Literal['transform']
-    routing: Literal['chains','tails'] = 'chains'
-    changes: list[ComponentTransform] = Field(min_length=1, max_length=100)
-
-
-class Remove(Contract):
-    operation: Literal['remove']
-    primitive_ids: list[Identifier] = Field(min_length=1, max_length=32)
-
-
-class AnnotationChange(Contract):
-    primitive_id: str = Field(min_length=1, max_length=128)
-    parent_id: str = Field(min_length=1, max_length=128)
-    key: Literal['Designator', 'Name', 'NET']
-    value: str | None = Field(default=None, min_length=1, max_length=128)
-    x: int | float | None = None
-    y: int | float | None = None
-    keyVisible: bool | None = None
-    valueVisible: bool | None = None
-
-
-class Annotations(Contract):
-    operation: Literal['annotation']
-    changes: list[AnnotationChange] = Field(min_length=1, max_length=32)
-
-
-EditRequest = Annotated[Graphics | Wires | Transform | Remove | Annotations | copy_steps.Module
+EditRequest = Annotated[copy_steps.Module
                         | copy_steps.Step, Field(discriminator='operation')]
 EDIT = TypeAdapter(EditRequest)
 
@@ -69,9 +32,10 @@ def validate(data):
         errors = exc.errors(include_input=False,include_url=False,include_context=False)
         detail = ', '.join('.'.join(map(str, row['loc']))+' ('+row['type']+')' for row in errors[:8])
         raise ValueError('Invalid edit fields: ' + detail) from None
-    if request['operation'] == 'annotation':
-        from .schematic_annotations import validate as validate_annotations
-        validate_annotations(request['changes'])
+    for step in copy_steps.steps(request):
+        if step['operation'] == 'annotation':
+            from .schematic_annotations import validate as validate_annotations
+            validate_annotations(step['changes'])
     return request
 
 
@@ -225,10 +189,12 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
             request is None or not isinstance(token,str) or not re.fullmatch('[0-9a-f]{64}',token))):
         raise CopyError('Apply requires input, --apply REVIEW_TOKEN and --output-dir together')
     module = bool(request and request['operation'] in copy_steps.OPERATIONS)
-    if (allow_remove and (not token or request['operation'] != 'remove')
+    if (allow_remove and (not token or not copy_steps.removes(request))
             or allow_connectivity and (not token or not (
                 request['operation'] == 'wire' or module and copy_steps.changes_connections(request)))):
         raise CopyError('Approval flags are valid only when applying the corresponding operation')
+    if module and token and copy_steps.removes(request) and not allow_remove:
+        raise CopyError('Explicit removal approval is required to publish this module')
     if module and token and copy_steps.changes_connections(request) and not allow_connectivity:
         raise CopyError('Explicit connectivity approval is required to publish this module')
     source = eprj3.resolve_project_file(path)

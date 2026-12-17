@@ -51,6 +51,9 @@ def verified(status, page, group):
             'placement_receipt_verified', 'replacement_on_disk_verified', 'placement_layout_review_required',
             'network_names_on_disk_verified', 'renamed_marker_ids', 'removed_ids', 'net_visibility_differences')
     proof = {key: data[key] for key in keys if key in data}
+    if data.get('removal_on_disk_verified') is True:
+        proof['removed_ids'] = [part['primitive_id'] for part in data['removed']]
+        proof['removal_on_disk_verified'] = True
     measured = data.get('embedded_devices') or {}
     proof.update({key: measured[key] for key in ('pin_count','wire_count','pin_digest','wire_digest') if key in measured})
     return proof
@@ -126,34 +129,16 @@ async def run(window, root, authorized, deadline, base, project, tab, request, t
         if not request:
             return await _inventory(service, client, target)
         operation = request['operation']
-        params = {k: v for k, v in request.items() if k != 'operation'}
         lease = await service.dispatch('document.claim', dict(**target, ttl_seconds=600, _client=client))
         from . import copy_steps
         if operation in copy_steps.OPERATIONS:
             from .copy_module import ModuleEditor, run as run_module
-            editor = ModuleEditor(service, client, target, base, authorized, deadline)
+            editor = ModuleEditor(service, client, target, base, authorized, deadline, window.index)
             return await run_module(editor, request, token, allow_connectivity)
-        method = OPERATIONS[operation]
-        snapshot = await service.workflows.capture(target)
-        preview = (await _job(service, client, method+'_plan',
-                              dict(**target, **params, expected_fingerprint=snapshot['fingerprint'],
-                                   verification='folder')))['result']
-        stored = preview if operation == 'annotation' else service.store.get(preview['plan_id'])
-        report = reviewed(request, preview, stored, base, service.cli_host.adapter_sha256)
-        if token is None:
+        report, status = await fixed(service, client, target, request, base, authorized, deadline,
+                                     token, allow_remove, allow_connectivity)
+        if status is None:
             return report
-        authorize(report, operation, token, allow_remove, allow_connectivity)
-        checkpoint(None, deadline)
-        if not authorized():
-            raise PermissionError('Authorization withdrawn or copy edit cancelled')
-        options = (dict(changes=params['changes'], expected_fingerprint=snapshot['fingerprint'])
-                   if operation == 'annotation' else dict(plan_id=preview['plan_id']))
-        if operation == 'remove':
-            options['allow_remove'] = allow_remove
-        if operation == 'wire':
-            options['allow_connectivity_change'] = allow_connectivity
-        status = await _job(service, client, method+'_apply',
-                            dict(**target, exclusive_editor_control=True, **options))
         proof = verified(status, doc, base['schematic_id'])
         return {**report, 'state': 'verified', 'acceptance': status['acceptance'], 'readback': proof}
     finally:
@@ -164,3 +149,37 @@ async def run(window, root, authorized, deadline, base, project, tab, request, t
             await service.cli_host.close()
             await service.python_executions.close()
             service.store.db.close()
+
+
+async def fixed(service, client, target, request, base, authorized, deadline, token=None,
+                allow_remove=False, allow_connectivity=False, *, simulate=False):
+    operation = request['operation']
+    params = {k: v for k, v in request.items() if k != 'operation'}
+    method = OPERATIONS[operation]
+    snapshot = await service.workflows.capture(target)
+    preview = (await _job(service, client, method+'_plan',
+                          dict(**target, **params, expected_fingerprint=snapshot['fingerprint'],
+                               verification='folder')))['result']
+    stored = preview if operation == 'annotation' else service.store.get(preview['plan_id'])
+    report = reviewed(request, preview, stored, base, service.cli_host.adapter_sha256)
+    if token is None and not simulate:
+        return report, None
+    if simulate:
+        # This path only mutates a disposable copy. The enclosing transaction
+        # separately binds the request and the measured effects to publication.
+        token = report['review_token']
+        allow_remove = operation == 'remove'
+        allow_connectivity = operation == 'wire'
+    authorize(report, operation, token, allow_remove, allow_connectivity)
+    checkpoint(None, deadline)
+    if not authorized():
+        raise PermissionError('Authorization withdrawn or copy edit cancelled')
+    options = (dict(changes=params['changes'], expected_fingerprint=snapshot['fingerprint'])
+               if operation == 'annotation' else dict(plan_id=preview['plan_id']))
+    if operation == 'remove':
+        options['allow_remove'] = allow_remove
+    if operation == 'wire':
+        options['allow_connectivity_change'] = allow_connectivity
+    status = await _job(service, client, method+'_apply',
+                        dict(**target, exclusive_editor_control=True, **options))
+    return report, status

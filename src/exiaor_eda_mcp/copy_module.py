@@ -1,4 +1,6 @@
 """Execute reviewed module steps only inside a freshly created private CLI renderer."""
+import asyncio
+
 from . import copy_electrical as electrical, copy_steps, project_edit_session as jobs
 from .jlc_hidden import checkpoint
 from .project_edit_session import CopyError
@@ -6,7 +8,8 @@ from .store import fingerprint
 
 
 class ModuleEditor:
-    def __init__(self, service, client, target, base, authorized, deadline):
+    def __init__(self, service, client, target, base, authorized, deadline, index):
+        self.index = index
         self.service, self.client, self.target = service, client, target
         self.w = service.workflows
         self.base, self.authorized, self.deadline = base, authorized, deadline
@@ -30,6 +33,8 @@ class ModuleEditor:
         self.components = {p['Designator']: p['PrimitiveId'] for p in parts if p['ComponentType'] == 'part'}
         self.pins = {electrical.endpoint(dict(ref=t['designator'], pin=t['pin_number'])): (key, t)
                      for key, t in inv['terminals'].items() if t['component_type'] == 'part'}
+        if any(c.get('AddIntoPcb') is False for c in parts if c['ComponentType'] == 'part'):
+            self.external_export = True
         self.current = inv['fingerprint']
         return electrical.graph(inv, parts)
 
@@ -41,7 +46,19 @@ class ModuleEditor:
     async def nets(self):
         self.check()
         # The V4 getter can Save All. Only call inside the disposable project.
-        result = electrical.netlist(await self.w.netlist(self.target))
+        from . import project_edit, project_net_diff
+        report = project_edit._inspect(self.index)
+        if len(report['pages']) > 1 or getattr(self, 'external_export', False):
+            # Keep extra tabs out of the editor's save scope. The independent exporter
+            # checks actual PCB membership and all pages of each schematic.
+            version, groups = await asyncio.to_thread(project_net_diff._snapshot, self.index, report,
+                                                      None, self.deadline)
+            if (version != self.base['eda_version']
+                    or project_edit._inspect(self.index)['fingerprint'] != report['fingerprint']):
+                raise CopyError('Native window or project changed during independent netlist export')
+            result = groups[self.base['schematic_id']]['pins']
+        else:
+            result = electrical.netlist(await self.w.netlist(self.target))
         await self.stable()
         return result
 
@@ -119,6 +136,25 @@ class ModuleEditor:
             raise CopyError('NC change did not complete or pin already has the requested state')
         return await self.save((await self.w.capture(self.target))['fingerprint'])
 
+    async def presentation(self, step):
+        from .schematic_annotations import _view
+        from .schematic_graphics import TYPES
+        from .schematic_graphics_job import _expected
+        from .text_patch import source_records
+        snapshot = await self.w.capture(self.target)
+        if snapshot['fingerprint'] != self.current:
+            raise CopyError('Presentation changed after native readback')
+        kinds = {record:name for name,(record,_) in TYPES.items()}
+        visual = []
+        for row in source_records(snapshot['source']):
+            kind, key = row['key']
+            props = row['properties']
+            if kind in kinds and step['operation'] == 'graphics':
+                visual.append([kind, _expected(kinds[kind], props)])
+            elif kind == 'ATTR' and props.get('key') in ('Designator','Name','NET') and props.get('value'):
+                visual.append([props['key'], _view(props)])
+        return fingerprint(sorted(visual, key=fingerprint))
+
     async def execute(self, request):
         actions = dict(place=self.place, replace=self.replace, markers=self.markers,
                        connect=self.connect, no_connect=self.no_connect)
@@ -132,7 +168,17 @@ class ModuleEditor:
                 await self.stable()
                 if op == 'no_connect' and electrical.endpoint(step['terminal']) in before['contacts']:
                     raise CopyError('Cannot mark a wired pin as unconnected')
-                status = await actions[op](step)
+                extra = {}
+                if op in jobs.OPERATIONS:
+                    report, status = await jobs.fixed(self.service, self.client, self.target, step, self.base,
+                                                      self.authorized, self.deadline, simulate=True)
+                    if report['plan']['fingerprint'] != self.current:
+                        raise CopyError('Step preflight did not match the measured input')
+                    if report['plan'].get('connectivity_change') and not copy_steps.changes_connections(step):
+                        raise CopyError('Unexpected connectivity change in a non-electrical step')
+                    extra['display_differences'] = len(report['plan'].get('net_visibility_differences', []))
+                else:
+                    status = await actions[op](step)
                 proof = jobs.verified(status, self.target['document_id'], self.base['schematic_id'])
                 required = {'place':'placement_receipt_verified', 'replace':'replacement_on_disk_verified',
                             'connect':'terminal_contacts_verified'}.get(op)
@@ -141,7 +187,20 @@ class ModuleEditor:
                 after = await self.sample()
                 if self.current != proof['fingerprint']:
                     raise CopyError('Native inventory differs from the verified reopen result')
-                electrical.check_step(step, before, after)
+                if op in jobs.OPERATIONS:
+                    # The shared native jobs prove exact object/owner changes and terminal geometry.
+                    # Also bind observable appearance and contact state across preview and execution.
+                    if op == 'graphics' and before != after:
+                        raise CopyError('Graphic changes affected components or contacts')
+                    if op == 'transform' and before['contacts'] != after['contacts']:
+                        raise CopyError('Transform changed terminal contacts')
+                    if op == 'wire' and proof.get('terminal_contacts_verified') is not True:
+                        raise CopyError('No terminal evidence after wire editing')
+                    if op == 'remove' and sorted(proof.get('removed_ids', [])) != sorted(step['primitive_ids']):
+                        raise CopyError('Removed component IDs differ from the approved set')
+                    extra['presentation_digest'] = await self.presentation(step)
+                else:
+                    electrical.check_step(step, before, after)
             except CopyError as exc:
                 raise CopyError(f'Step {i} ({op}): {exc}') from None
             except ValueError as exc:
@@ -149,7 +208,7 @@ class ModuleEditor:
                 if isinstance(exc, JlcCliError):
                     raise
                 raise CopyError(f'Step {i} ({op}): native preflight or verification failed. No copy published') from exc
-            steps.append(dict(operation=op, result_digest=fingerprint(after), needs_layout=self.layout))
+            steps.append(dict(operation=op, result_digest=fingerprint(after), needs_layout=self.layout, **extra))
             receipts.append(dict(operation=op, readback=proof))
             before = after
         current = await self.nets()

@@ -142,9 +142,9 @@ def compare(before, after, prior, current):
     changed = []
     for key in sorted(prior.keys() | current.keys()):
         if key not in prior or key not in current or prior[key] != current[key]:
-            if key not in local:
+            if key not in local and not (key in before['terminals'] and key not in current):
                 raise CopyError('Manufacturing net changed outside the target page')
-            if (key in before['terminals'] and before['contacts'].get(key) == after['contacts'].get(key)
+            if (key in local and key in before['terminals'] and before['contacts'].get(key) == after['contacts'].get(key)
                     and before['terminals'][key]['nc'] == after['terminals'][key]['nc']):
                 raise CopyError('Unexpected manufacturing net change on an untouched pin')
             changed.append(dict(terminal=key, before=prior.get(key), after=current.get(key)))

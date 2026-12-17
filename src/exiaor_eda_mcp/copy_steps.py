@@ -3,7 +3,8 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from .mcp_models import ComponentPlacement, Contract, Finite, Identifier
+from .mcp_models import (ComponentPlacement, ComponentTransform, Contract, Finite, GraphicEdit,
+                         Identifier, WireEdit)
 
 Ref = Annotated[str, Field(pattern=r'^[A-Za-z]{1,12}[1-9][0-9]{0,8}$')]
 Point = Annotated[list[Finite], Field(min_length=2, max_length=2)]
@@ -77,7 +78,45 @@ class NoConnect(Contract):
     enabled: bool
 
 
-Step = Annotated[Place | Replace | Connect | Markers | NoConnect, Field(discriminator='operation')]
+class Graphics(Contract):
+    operation: Literal['graphics']
+    changes: list[GraphicEdit] = Field(min_length=1, max_length=100)
+
+
+class Wires(Contract):
+    operation: Literal['wire']
+    changes: list[WireEdit] = Field(min_length=1, max_length=32)
+
+
+class Transform(Contract):
+    operation: Literal['transform']
+    routing: Literal['chains','tails'] = 'chains'
+    changes: list[ComponentTransform] = Field(min_length=1, max_length=100)
+
+
+class Remove(Contract):
+    operation: Literal['remove']
+    primitive_ids: list[Identifier] = Field(min_length=1, max_length=32)
+
+
+class AnnotationChange(Contract):
+    primitive_id: str = Field(min_length=1, max_length=128)
+    parent_id: str = Field(min_length=1, max_length=128)
+    key: Literal['Designator', 'Name', 'NET']
+    value: str | None = Field(default=None, min_length=1, max_length=128)
+    x: int | float | None = None
+    y: int | float | None = None
+    keyVisible: bool | None = None
+    valueVisible: bool | None = None
+
+
+class Annotations(Contract):
+    operation: Literal['annotation']
+    changes: list[AnnotationChange] = Field(min_length=1, max_length=32)
+
+
+Step = Annotated[Place | Replace | Connect | Markers | NoConnect | Graphics | Wires | Transform | Remove
+                 | Annotations, Field(discriminator='operation')]
 
 
 class Module(Contract):
@@ -93,4 +132,10 @@ def steps(request):
 
 
 def changes_connections(request):
-    return any(s['operation'] in ('connect', 'markers', 'no_connect') for s in steps(request))
+    return any(s['operation'] in ('connect', 'markers', 'no_connect')
+               or s['operation'] == 'wire' and any(c['action'] != 'reroute' for c in s['changes'])
+               for s in steps(request))
+
+
+def removes(request):
+    return any(s['operation'] == 'remove' for s in steps(request))

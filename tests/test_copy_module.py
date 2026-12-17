@@ -137,3 +137,38 @@ def test_failed_second_step_does_not_publish_first(demo,copy_host,monkeypatch,tm
     with pytest.raises(CopyError, match='Step 2'):
         edit.edit(profile,demo,page['id'],data=REQUEST,token='f'*64,output=dest,allow_connectivity=True)
     assert not dest.exists() and edit._inspect(demo)==original
+
+
+MIXED = dict(operation='module', steps=[
+    dict(operation='transform',changes=[dict(primitive_id='one',x=12)]),
+    dict(operation='annotation',changes=[dict(primitive_id='attr',parent_id='one',key='Designator',value='TP5')]),
+    dict(operation='graphics',changes=[dict(action='create',kind='text',text='Notes',x=10,y=60)]),
+    dict(operation='wire',changes=[dict(action='delete',primitive_id='w',terminal_ids=['pin1','pin2'],net='X')]),
+    dict(operation='remove',primitive_ids=['two'])])
+
+
+def test_every_step_validated_including_nested_annotations():
+    assert edit.validate(MIXED)==MIXED
+    bad = deepcopy(MIXED)
+    bad['steps'][1]['changes'][0]['key']='NET'
+    with pytest.raises(ValueError, match='Only NET'):
+        edit.validate(bad)
+
+
+@pytest.mark.parametrize('remove,connect',[(False,False),(False,True),(True,False)])
+def test_module_approvals_are_independent(demo,copy_host,tmp_path,remove,connect):
+    profile,page,calls=copy_host
+    with pytest.raises(CopyError,match='approval'):
+        edit.edit(profile,demo,page['id'],data=MIXED,token='a'*64,output=tmp_path/'new',
+                  allow_connectivity=connect,allow_remove=remove)
+    assert not calls and not (tmp_path/'new').exists()
+
+
+def test_deleted_or_renamed_local_terminal_cannot_mask_sibling_loss():
+    before = sample()
+    after = deepcopy(before)
+    del after['parts']['R1'], after['terminals']['R1.1']
+    original = {'R1.1':'', 'R2.2':'', 'R3.1':'GND'}
+    assert len(electrical.compare(before,after,original,{'R2.2':'','R3.1':'GND'})['changed'])==1
+    with pytest.raises(CopyError,match='outside'):
+        electrical.compare(before,after,original,{'R2.2':''})
