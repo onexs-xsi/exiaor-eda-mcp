@@ -206,9 +206,12 @@ def _documents(data):
             continue
         if rows is None:
             raise ValueError('V3 记录前缺少文档头')
-        if doc_type not in ('SCH_PAGE', 'SYMBOL', 'DEVICE', 'SIMULATION'):
+        if doc_type == 'FOOTPRINT':
+            if kind not in ('META', 'PAD', 'DELETE_DOC'):
+                continue
+        elif doc_type not in ('SCH_PAGE', 'SYMBOL', 'DEVICE', 'SIMULATION'):
             continue
-        if kind not in ('META', 'DELETE_DOC', 'COMPONENT', 'WIRE', 'BUS', 'LINE',
+        if kind not in ('META', 'DELETE_DOC', 'COMPONENT', 'WIRE', 'BUS', 'LINE', 'BUS_ENTRY', 'PAD',
                         'ATTR', 'PIN', 'NETLABEL', 'PORT'):
             continue
         if kind == 'DELETE_DOC':

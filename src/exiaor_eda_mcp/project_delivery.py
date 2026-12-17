@@ -175,7 +175,8 @@ def deliver(profile, path, data, *, token=None, output=None, allow_remove=False,
     plan = dict(eda_version=after['version'], approvals=required, schematics=project_pages.describe(metadata),
                 default_page_id=metadata['config'].get('defaultSheet'), edits=reviewed, changed_files=differences,
                 project_files=sorted(k for k in current if not k.endswith('/')), net_changes=delta,
-                electrical=after['electrical'], pdf_labels=after['labels'])
+                electrical=after['electrical'], pdf_labels=after['labels'],
+                topology=after.get('topology', {}), pdf_text=after.get('typography', {}))
     check()
     if 'checks' in request:
         plan['checks'] = after['checks']
@@ -192,7 +193,9 @@ def deliver(profile, path, data, *, token=None, output=None, allow_remove=False,
         raise CopyError('Source project changed during review')
     evidence = dict(**base, plan=plan, source_unchanged=True, native_verified=True,
                     private_windows_closed=True, changed_files=differences,
-                    layout_review_required=any(s['needs_layout'] for b in reviewed for s in b['plan']['steps']),
+                    layout_review_required=(any(s['needs_layout'] for b in reviewed for s in b['plan']['steps'])
+                                            or any(row['review_required'] for row in plan['pdf_text'].values())),
+                    topology_review_required=bool(plan['topology'].get('review_required')),
                     label_review_required=any(r['review_required'] for rows in after['labels'].values() for r in rows),
                     scope='All saved local project files. Schematic checks cover manufacturing pins. '
                           'Only requested schematic checks. No board synchronization, hierarchy expansion or linked assets.')

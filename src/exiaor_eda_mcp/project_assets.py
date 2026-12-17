@@ -116,7 +116,8 @@ def audit(package, expected=None, *, source=None):
             raise CopyError('Delivery changes differ from receipt')
     if eprj3._read(path, INPUT_LIMIT) != raw:
         raise CopyError('Receipt changed during verification')
-    return dict(state='consistent', receipt_sha256=digest, receipt_hash_checked=expected is not None,
+    from .schematic_topology import scan as topology
+    return dict(state='consistent', schematic_review=topology(report, content), receipt_sha256=digest, receipt_hash_checked=expected is not None,
                 source_checked=source is not None, files=sum(not k.endswith('/') for k in actual),
                 output_fingerprint=report['fingerprint'], output_manifest_sha256=fingerprint(actual),
                 pages=len(report['pages']), scope='Offline folder and receipt consistency only. No signature or ERC.')

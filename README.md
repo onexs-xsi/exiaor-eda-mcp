@@ -300,6 +300,15 @@ $draft.changes | ConvertTo-Json -Depth 50 | Set-Content -Encoding utf8 .\changes
 
 电压、电流和压差使用调用方给出的假设。引脚字段用 `U1.1`，阻容字段用位号，供电网络字段用网络名。检查结果只适用于声明的拓扑和标称参数，不含容差、温升、动态仿真或器件安全认证。
 
+#### 检查跨页结构与图面
+
+在 `eprj3-project` 预览结果中查看 `plan.topology`。交付后的 `eprj3-audit` 会从实际图页重新计算 `schematic_review`，不依赖回执中提供的文件路径。
+
+- `pages[].footprints` 按器件比较符号引脚和内嵌封装焊盘的编号集合，列出缺项、多余项和重号。`one_to_one` 只说明编号一一对应。还需核实功能、机械尺寸、方向和封装规格。
+- `pages[].wires` 分别列出同组分支、交叉和不同导线组的接触点。非正交线段、退化线段或超过相交检查上限时，`complete` 为假。总线和层次端口只记录数量，交叉点不自动当作电气连接。
+- `duplicate_references`、`shared_instances` 和 `repeated_unmarked_nets` 用于定位需要检查的位号、共用实例和跨页同名未标记网络。范围不清时仍可能无法导出制造网表。
+- `plan.pdf_text` 按图页记录 PDF 字形边界重叠和超出页面的位置索引。相邻字形、字体或文字转曲会影响判断。请结合 `layout_review_required`、`label_review_required`、`topology_review_required` 和实际导出图复查。没有自动告警不能证明图面合格。
+
 #### 声明交付所需的网络和器件
 
 将以下字段与 `layout`、`edits` 放在同一层。只核对已保存的工程时，可以单独提交 `checks`。请换成实际原理图 ID 和设计要求。

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from . import eprj3, jlc_hidden as host, jlc_review, project_assets, project_edit, project_net_diff, project_pages
 from .project_edit_session import CopyError
-from . import project_checks
+from . import project_checks, schematic_text_review, schematic_topology
 
 
 def pdf_labels(page, data, pdf):
@@ -80,15 +80,19 @@ def measure(name, files, cancel, deadline, *, visual=False, intent=None):
         if {p['id']:p['sha256'] for p in closed['pages']} != expected:
             raise CopyError('The editor rewrote a project sheet during final verification')
     groups = project_net_diff.groups_from_exports(report, exports)
-    labels = {}
+    labels, typography = {}, {}
     if visual:
         for n,page in enumerate(report['pages'],1):
-            labels[page['id']] = pdf_labels(page, files[page['file']], exports[f'page-{n:03d}.pdf'])
+            pdf = exports[f'page-{n:03d}.pdf']
+            labels[page['id']] = pdf_labels(page, files[page['file']], pdf)
+            typography[page['id']] = schematic_text_review.glyphs(pdf)
     checks = None
     if intent:
         inventory = project_checks.devices(report, exports, intent['schematic_id'])
         checks = project_checks.evaluate(intent, groups, inventory, native)
+    structure = schematic_topology.scan(report, files) if visual else {}
     return dict(version=version, checks=checks, groups=groups, electrical=page_nets(report,files,groups),
+                topology=structure, typography=typography,
                 labels=labels, verified_pages=expected, fingerprint=report['fingerprint'])
 
 
