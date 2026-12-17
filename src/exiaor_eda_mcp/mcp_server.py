@@ -112,6 +112,7 @@ class FeatureGatedMCPServer(MCPServer):
     def __init__(self, *args, feature_directory, **kwargs):
         super().__init__(*args, **kwargs)
         self._feature_directory = feature_directory
+        self.local_open_prompts = {}
 
     def bind_authorization(self):
         from .usage_reporting import identity

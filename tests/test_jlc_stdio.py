@@ -172,7 +172,7 @@ async def test_mcp_cancellation_signals_worker(tmp_path, monkeypatch):
 
     monkeypatch.setattr(project_tools, "analyze_project", check)
     server = create_server(Settings(tmp_path, 18767, "offline"))
-    task = asyncio.create_task(server.call_tool("eprj3_check", dict(source="demo", validate=True)))
+    task = asyncio.create_task(server.call_tool("eprj3_check", dict(local_files="user_selected", source="demo", validate=True)))
     assert await asyncio.to_thread(started.wait, 3)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

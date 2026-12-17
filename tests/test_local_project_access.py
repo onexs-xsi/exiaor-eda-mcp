@@ -29,14 +29,14 @@ async def test_unsolicited_local_calls_stop_before_file_access(tmp_path, monkeyp
 
 
 def request_context():
-    return SimpleNamespace(session=SimpleNamespace(client_capabilities=SimpleNamespace(
+    return SimpleNamespace(session=SimpleNamespace(can_send_request=True, client_capabilities=SimpleNamespace(
         elicitation=SimpleNamespace(form=True))), info=AsyncMock(), elicit=AsyncMock())
 
 
 @pytest.mark.parametrize('decision', ['user_requested', 'user_confirmed'])
 async def test_notify_once_no_prompt_or_global_grant(decision):
     ctx = request_context()
-    assert await project_tools._authorize(ctx, decision, 'A') == decision
+    assert await project_tools._authorize(ctx, decision, 'review', 'A') == decision
     ctx.info.assert_awaited_once_with(access.NOTICE)
     ctx.elicit.assert_not_called()
     with access.permitted_open(decision):
@@ -50,10 +50,10 @@ async def test_interactive_approval(action, allow):
     ctx = request_context()
     ctx.elicit.return_value = SimpleNamespace(action=action, data=SimpleNamespace(allow=allow))
     if action == 'accept' and allow:
-        assert await project_tools._authorize(ctx, None, 'A', 'B') == 'user_confirmed'
+        assert await project_tools._authorize(ctx, None, 'diff', 'A', 'B') == 'user_confirmed'
     else:
         with pytest.raises(ToolError, match='local_open_declined'):
-            await project_tools._authorize(ctx, None, 'A', 'B')
+            await project_tools._authorize(ctx, None, 'diff', 'A', 'B')
     msg = ctx.elicit.await_args.args[0]
     assert access.NOTICE in msg and '["A", "B"]' in msg
 
@@ -73,3 +73,31 @@ def test_renderer_transport_must_have_a_local_scope(tmp_path, monkeypatch):
         client.__enter__()
     with pytest.raises(jlc_cli.JlcCliError, match='半离线'):
         client.request('open', dict(path=str(tmp_path/'A.eprj3'),headless=True))
+
+
+
+@pytest.mark.parametrize('bad', ['operation', 'path', 'decline', 'missing', 'unchecked', 'expired', None])
+async def test_input_round_bound_to_operation_and_paths(bad):
+    ctx = request_context()
+    ctx.session.can_send_request = False
+    ctx.input_responses = ctx.request_state = None
+    ctx.mcp_server = SimpleNamespace(local_open_prompts={})
+    call = project_tools._authorize
+    request = await call(ctx, None, 'diff', 'A', 'B')
+    assert '半离线' in request.input_requests['local_open'].params.message
+    ctx.elicit.assert_not_called()
+    ctx.request_state = request.request_state
+    if bad == 'expired':
+        pending = ctx.mcp_server.local_open_prompts
+        pending[ctx.request_state] = pending[ctx.request_state][0], 0
+    if bad != 'missing':
+        ctx.input_responses = {'local_open':project_tools.ElicitResult(
+            action='decline' if bad=='decline' else 'accept', content={'allow':bad!='unchecked'})}
+    if bad:
+        with pytest.raises(ToolError, match='local_open_declined'):
+            await call(ctx, None, 'edit' if bad=='operation' else 'diff', 'A', 'C' if bad=='path' else 'B')
+    else:
+        assert await call(ctx, None, 'diff', 'A', 'B') == 'user_confirmed'
+    with pytest.raises(ToolError, match='local_open_declined'):
+        await call(ctx, None, 'diff', 'A', 'B')
+    assert ctx.mcp_server.local_open_prompts == {}

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "exiaor-eda-mcp"
-version = "0.3.19"
+version = "0.3.20"
 authors = [{ name = "onexs" }]
 description = "Local MCP service and desktop workbench for JLCEDA Pro"
 readme = "README.md"
