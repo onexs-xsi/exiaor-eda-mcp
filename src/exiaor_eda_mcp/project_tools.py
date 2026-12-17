@@ -146,3 +146,19 @@ def register(registrar, settings, request):
             return await asyncio.to_thread(_bounded, settings.directory, diff, source, copy, cancel=cancel)
         finally:
             cancel.set()
+
+    @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
+    async def eprj3_create(
+        output_dir: Annotated[str, Field(min_length=1, max_length=4096)],
+        name: str, schematic: str, pages: Annotated[list[str], Field(min_length=1, max_length=16)],
+    ) -> dict[str, Any]:
+        """Create a new local project in an absent directory. Supply ordered, distinct blank page titles.
+        Verify inventory and order in a private official CLI window. Use returned IDs for editing."""
+        from .project_pages import create
+        cancel = Event()
+        try:
+            return await asyncio.to_thread(_bounded, settings.directory, create, settings.directory,
+                                           output_dir, name, schematic, pages, cancel=cancel)
+        finally:
+            cancel.set()

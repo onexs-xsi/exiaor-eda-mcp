@@ -8,11 +8,17 @@ from . import jlc_cli
 from .project_check import analyze_project, export_report
 from .jlc_review import FORMATS, review_project
 
-COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit', 'eprj3-verify', 'eprj3-diff')
+COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit', 'eprj3-verify', 'eprj3-diff', 'eprj3-create')
 
 
 def project_command(argv, profile):
     parser = argparse.ArgumentParser(prog=f'exiaor-eda-mcp {argv[0]}', allow_abbrev=False)
+    if argv[0] == 'eprj3-create':
+        parser.description = 'Create and verify a new blank folder project with ordered schematic pages.'
+        parser.add_argument('--name', required=True)
+        parser.add_argument('--schematic', required=True)
+        parser.add_argument('--page', action='append', required=True, help='Page title, repeat in display order')
+        parser.add_argument('--output-dir', required=True)
     if argv[0] == 'eprj3-edit':
         parser.description = 'Inspect or edit a private schematic copy. Never modifies the input project.'
         parser.add_argument('--source', type=Path, required=True, help='Folder or .eprj3 project file')
@@ -53,7 +59,10 @@ def project_command(argv, profile):
     if not identity(profile):
         parser.error('请先在工作台阅读使用统计说明并确认授权。')
     try:
-        if argv[0] == 'eprj3-edit':
+        if argv[0] == 'eprj3-create':
+            from .project_pages import create
+            result = create(profile, args.output_dir, args.name, args.schematic, args.page)
+        elif argv[0] == 'eprj3-edit':
             from .project_edit import edit
             from .tool_commands import _read_json, INPUT_LIMIT
             request = None
