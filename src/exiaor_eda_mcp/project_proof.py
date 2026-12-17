@@ -1,5 +1,5 @@
 """Independent native checks of an isolated, complete folder snapshot."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,16 +15,38 @@ def pdf_labels(page, data, pdf):
     doc = PdfReader(BytesIO(pdf), strict=True)
     if len(doc.pages) != 1:
         raise CopyError('Expected exactly one page in the schematic PDF')
-    lines = {line.strip() for line in doc.pages[0].extract_text().splitlines()}
-    rows = eprj3._documents(data)['SCH_PAGE'][page['id']]
+    lines = Counter(line.strip() for line in doc.pages[0].extract_text().splitlines() if line.strip())
+    docs = eprj3._documents(data)
+    rows = docs['SCH_PAGE'][page['id']]
     visibility = defaultdict(set)
     for attr in rows.get('ATTR', {}).values():
         if attr.get('key') == 'NET' and attr.get('value') and attr.get('parentId') in rows.get('WIRE', {}):
             visibility[attr['value']].add(attr.get('valueVisible'))
-    return [dict(net=name, saved_visible=True if True in flags else False if flags == {False} else None,
-                 pdf_text_found=name in lines,
-                 review_required=(name in lines) != (True in flags) or len(flags) != 1 or None in flags)
-            for name, flags in sorted(visibility.items())]
+    labels = [dict(net=name, saved_visible=True if True in flags else False if flags == {False} else None,
+                   pdf_text_found=name in lines,
+                   review_required=(name in lines) != (True in flags) or len(flags) != 1 or None in flags)
+              for name, flags in sorted(visibility.items())]
+    # A native port can have a valid netlist and a blank symbol in the PDF.
+    # Do not let one matching label vouch for multiple ports or a wire too.
+    attrs = eprj3._attrs(rows, {'Symbol', 'Name'})
+    ports = defaultdict(list)
+    for owner in rows.get('COMPONENT', {}):
+        symbol = docs.get('SYMBOL', {}).get(attrs[owner].get('Symbol'), {})
+        if eprj3._meta(symbol).get('docType') == 19:
+            ports[attrs[owner].get('Name', '')].append(owner)
+    flags_by_owner = defaultdict(list)
+    for attr in rows.get('ATTR', {}).values():
+        if attr.get('key') == 'Name':
+            flags_by_owner[attr.get('parentId')].append(attr.get('valueVisible'))
+    for name, owners in sorted(ports.items()):
+        flags = [flags_by_owner[owner] for owner in owners]
+        visible = (True if all(len(f) == 1 and f[0] is True for f in flags) else
+                   False if all(len(f) == 1 and f[0] is False for f in flags) else None)
+        labels.append(dict(kind='port', net=name, ports=len(owners), saved_visible=visible,
+                           pdf_text_found=name in lines, pdf_text_count=lines[name],
+                           review_required=(not name or visible is not True or name in visibility
+                                            or lines[name] != len(owners))))
+    return labels
 
 
 def page_nets(report, files, groups):

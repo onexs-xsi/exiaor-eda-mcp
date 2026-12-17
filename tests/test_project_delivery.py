@@ -279,3 +279,40 @@ def test_tampered_output_during_staging_is_not_published(project,monkeypatch,tmp
     with pytest.raises(ValueError,match='changed'):
         delivery.deliver(profile,source,changes,token=plan['review_token'],output=tmp_path/'failed')
     assert not (tmp_path/'failed').exists()
+
+
+@pytest.mark.parametrize('text,visible,count,wire,review', [
+    ('TX', True, 1, False, False),
+    ('TX\nTX', True, 2, False, False),
+    ('TX', True, 2, False, True),
+    ('TX\nTX', True, 1, False, True),
+    ('UTX', True, 1, False, True),
+    ('', None, 1, False, True),
+    ('TX', False, 1, False, True),
+    ('TX', 1, 1, False, True),
+    ('TX', True, 1, True, True),
+    ('TX', True, 0, False, False),
+])
+def test_port_text_requires_explicit_visibility_and_distinct_lines(monkeypatch, text, visible, count, wire, review):
+    from types import SimpleNamespace
+    import pypdf
+    monkeypatch.setattr(pypdf, 'PdfReader', lambda *a, **kw: SimpleNamespace(
+        pages=[SimpleNamespace(extract_text=lambda: text)]))
+    rows = dict(COMPONENT={}, ATTR={}, WIRE={'wire': {}})
+    for n in range(count+1):
+        key = str(n)
+        rows['COMPONENT'][key] = {}
+        rows['ATTR']['s'+key] = dict(parentId=key, key='Symbol', value='port' if n < count else 'flag')
+        rows['ATTR']['n'+key] = dict(parentId=key, key='Name', value='TX', valueVisible=visible)
+    if wire:
+        rows['ATTR']['wire'] = dict(parentId='wire', key='NET', value='TX', valueVisible=True)
+    symbols = {k: {'META': {'META': {'docType': v}}} for k,v in [('flag', 18), ('port', 19)]}
+    monkeypatch.setattr(proof.eprj3, '_documents', lambda _: {'SCH_PAGE': {'page': rows}, 'SYMBOL': symbols})
+    labels = proof.pdf_labels({'id': 'page'}, b'', b'')
+    ports = [item for item in labels if item.get('kind') == 'port']
+    if not count:
+        assert not labels
+    else:
+        assert len(ports) == 1 and ports[0]['ports'] == count
+        assert ports[0]['review_required'] is review
+        assert ports[0]['pdf_text_count'] == text.splitlines().count('TX')
