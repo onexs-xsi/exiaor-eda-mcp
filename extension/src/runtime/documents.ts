@@ -428,7 +428,35 @@ export async function closeDocument(ctx: RuntimeContext, p: Data): Promise<Data>
   throw new Error('EDA 已确认关闭请求，但标签页仍在；请刷新图页列表，切勿直接重试。');
 }
 
+// This internal mode has no caller-supplied method or arguments. It preserves
+// the two enumerations around one bounded get, including on an empty sheet.
+async function componentPage(ctx: RuntimeContext, p: Data): Promise<Data> {
+  if (typeof p.document_id !== 'string' || !p.document_id || typeof p.project_id !== 'string'
+      || !p.project_id || Object.keys(p).some(k => !['mode', 'project_id', 'document_id'].includes(k))) throw new Error('Invalid schematic batch target');
+  const check = async () => {
+    const doc = await ctx.assertDocument(p.document_id);
+    if (doc?.type !== 1 || doc.project_id !== p.project_id || doc.tab_id !== `${p.document_id}@${p.project_id}`)
+      throw new Error('Schematic batch target changed');
+  };
+  const enumerate = async () => {
+    const ids = await ctx.invoke('sch_PrimitiveComponent.getAllPrimitiveId', [null, false]);
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id || id.length > 128)
+        || new Set(ids).size !== ids.length) throw new Error('Invalid schematic component identities');
+    return [...ids];
+  };
+  await check();
+  const ids = await enumerate();
+  await check();
+  if (ids.length > 20) return { ids };
+  const objects = ids.length ? await ctx.encode(await ctx.invoke('sch_PrimitiveComponent.get', [[...ids]])) : [];
+  await check();
+  const after = await enumerate();
+  await check();
+  return { ids, objects, after };
+}
+
 export async function readBatch(ctx: RuntimeContext, p: Data): Promise<Data> {
+  if (p.mode === 'schematic.components') return componentPage(ctx, p);
   if (!Array.isArray(p.calls) || p.calls.length > 64) throw new Error('Provide at most 64 read calls');
   const calls = p.calls as Array<{ path: string; args?: unknown[] }>;
   // Use an explicit allowlist, rather than accepting every method named get*.

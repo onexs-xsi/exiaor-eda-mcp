@@ -123,12 +123,8 @@ class Workflows(
             self.service.jobs.checkpoint(p['_job_id'])
         if (path == 'sch_PrimitiveComponent.getAll' and result_projection is None
                 and (not args or len(args) < 2 or args[1] is False)):
-            from .schematic_component_reads import current_page_components
-
-            async def invoke(method, parameters):
-                return await self.api(p, method, parameters)
-
-            return await current_page_components(invoke, args[0] if args else None)
+            from .schematic_component_reads import read_page
+            return await read_page(self, p, args[0] if args else None)
         if timeout is None and path in ('sch_Document.autoLayout', 'sch_Document.autoRouting'):
             timeout = 600
         if timeout is None and p.get('_job_id') and path in (

@@ -98,3 +98,64 @@ const listing = await selection('documents.list', {include_projects:false});
 assert.equal(listing.current.id, 'page');
 assert.equal(listing.tabs.length, 1);
 console.log('Discovery OK: native capabilities and visible project tabs.');
+
+// The page mode never accepts caller-provided paths or touches another tab.
+async function componentPage(ids, options = {}) {
+  const item = input();
+  const trace = [];
+  current.tabId = item.args.tab = 'page@project';
+  current.documentType = options.type ?? 1;
+  item.args.request.action = 'api.read_batch';
+  item.args.request.parameters = {
+    mode: 'schematic.components', project_id: 'project', document_id: 'page', ...options.extra,
+  };
+  eda.sch_PrimitiveComponent = {
+    async getAllPrimitiveId(kind, all) {
+      assert.equal(kind, null);
+      assert.equal(all, false);
+      trace.push('ids');
+      if (options.switchAt === 'ids') current.tabId = 'other';
+      return ids;
+    },
+    async get(request) {
+      trace.push('get');
+      assert.deepEqual(request, ids);
+      assert.ok(request.length > 0 && request.length <= 20);
+      if (options.switchAt === 'get') current.parentProjectUuid = 'other';
+      if (options.timeout) throw new Error('no response');
+      if (options.drift) ids.push('added');
+      return request.map(id => ({getState_PrimitiveId: () => id, getState_ComponentType: () => 'part'}));
+    },
+  };
+  const reply = await run(eda, item);
+  Object.assign(current, {tabId:'tab', documentType:1, parentProjectUuid:'project'});
+  return {reply, trace};
+}
+for (const size of [0, 1, 20, 21, 275]) {
+  const ids = Array.from({length:size}, (_, i) => 'c' + i);
+  const {reply, trace} = await componentPage(ids);
+  assert.equal(reply.ok, true, reply.error);
+  assert.deepEqual(reply.result.ids, ids);
+  if (size <= 20) {
+    assert.deepEqual(trace, size ? ['ids','get','ids'] : ['ids','ids']);
+    assert.deepEqual(reply.result.after, ids);
+    assert.deepEqual(reply.result.objects.map(row => row.PrimitiveId), ids);
+  } else {
+    assert.deepEqual(trace, ['ids']);
+    assert.deepEqual(Object.keys(reply.result), ['ids']);
+  }
+}
+const drift = await componentPage(['a'], {drift:true});
+assert.deepEqual(drift.reply.result.ids, ['a']);
+assert.deepEqual(drift.reply.result.after, ['a','added']);
+for (const [ids, options, trace] of [
+  [['x','x'], {}, ['ids']], [[''], {}, ['ids']], [[1], {}, ['ids']],
+  [['x'], {switchAt:'ids'}, ['ids']], [['x'], {switchAt:'get'}, ['ids','get']],
+  [['x'], {timeout:true}, ['ids','get']], [['x'], {type:3}, []],
+  [['x'], {extra:{calls:[]}}, []], [['x'], {extra:{path:'sch_PrimitiveComponent.create'}}, []],
+]) {
+  const attempt = await componentPage(ids, options);
+  assert.equal(attempt.reply.ok, false);
+  assert.deepEqual(attempt.trace, trace);
+}
+console.log('Schematic reads OK: fixed methods, bounded components, independent identities and document guards.');
