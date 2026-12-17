@@ -138,3 +138,46 @@ def test_removing_wire_excludes_only_its_own_display_evidence():
     expected = _retained(proof, source, operations, {})
     assert expected == dict(component_digest='same', anchored_hidden_net_ids=['other'])
     assert _retained(proof, source, [], {}) == proof and proof['empty_secondary_labels'] == 1
+
+
+@pytest.mark.parametrize('fault', [None, 'rename', 'key_visible', 'flag', 'wrong_net', 'unpositioned'])
+def test_reveal_only_an_existing_named_network_port(fault):
+    from exiaor_eda_mcp.schematic_annotations import plan
+    page, parts, _, _ = marker_page('netflag' if fault == 'flag' else 'netport')
+    page = snapshot(page['source'].replace('"x": 330', '"keyVisible": null, "valueVisible": null, "x": 330'))
+    change = dict(primitive_id='field-Name', parent_id='m', key='Name', valueVisible=True)
+    if fault == 'rename':
+        change['value'] = 'other'
+    if fault == 'key_visible':
+        change['keyVisible'] = True
+    if fault == 'wrong_net':
+        parts[-1]['Net'] = 'other'
+    if fault == 'unpositioned':
+        page = snapshot(page['source'].replace('"x": 330', '"x": null'))
+    if fault:
+        with pytest.raises(ValueError, match='position only'):
+            plan(page, parts, [change])
+    else:
+        steps, renames, _ = plan(page, parts, [change])
+        assert steps[0]['fields'] == {'valueVisible': True}
+        assert steps[0]['after']['value'] == 'one'
+        assert not renames
+
+
+def test_only_the_native_port_api_uses_boolean_defaults_during_reveal():
+    from exiaor_eda_mcp.schematic_annotations import _match, _native_row, plan
+    page, parts, _, _ = marker_page()
+    page = snapshot(page['source'].replace('"x": 330', '"keyVisible": null, "valueVisible": null, "x": 330'))
+    change = dict(primitive_id='field-Name', parent_id='m', key='Name', valueVisible=True)
+    step = plan(page, parts, [change])[0][0]
+    assert step['before']['keyVisible'] is step['before']['valueVisible'] is None
+    assert step['after']['keyVisible'] is None and step['after']['valueVisible'] is True
+    for phase in ('before', 'after'):
+        attr = dict(PrimitiveType='Attribute', PrimitiveId='field-Name', ParentPrimitiveId='m',
+                    Key='Name', Value='one', X=330, Y=100, KeyVisible=False, ValueVisible=phase=='after')
+        row = _native_row(step, phase)
+        _match(attr, step['id'], row)
+        assert _native_row(dict(step, reveal_port=False), phase) is step[phase]
+        for field in ('KeyVisible', 'ValueVisible'):
+            with pytest.raises(ValueError):
+                _match({**attr, field: not attr[field]}, step['id'], row)

@@ -61,15 +61,22 @@ def plan(snapshot, native, changes):
         if (row.get('parentId') != parent or row.get('key') != key or occurrences[parent, key] != 1
                 or not isinstance(row.get('value'), str) or not row['value']):
             raise ValueError('Missing or ambiguous annotation ownership, value or key')
+        reveal = False
         if key == 'NET':
             if parent not in wires:
                 raise ValueError('Only wire NET display is supported')
         else:
             part = parts.get(parent, {})
             if part.get('ComponentType') in ('netflag', 'netport'):
+                extra = change.keys() - {'primitive_id', 'parent_id', 'key', 'x', 'y'}
+                null_flags = all(k in row and row[k] is None for k in ('valueVisible', 'keyVisible'))
+                reveal = (part.get('ComponentType') == 'netport' and extra == {'valueVisible'}
+                          and change['valueVisible'] is True
+                          and (null_flags or row.get('valueVisible') is False)
+                          and all(type(row.get(k)) in (int, float) and math.isfinite(row[k]) for k in ('x', 'y')))
                 if (key != 'Name' or row['value'] != part.get('Net') or row['value'] != part.get('Name')
-                        or change.keys() - {'primitive_id', 'parent_id', 'key', 'x', 'y'}):
-                    raise ValueError('Network marker Name supports position only')
+                        or (extra and not reveal)):
+                    raise ValueError('Network marker Name supports position only or showing a positioned port label')
             elif part.get('ComponentType') != 'part' or part.get(key) != row['value']:
                 raise ValueError('Expected an exact native part attribute')
         before = dict(row)
@@ -88,7 +95,7 @@ def plan(snapshot, native, changes):
             parts[parent][key] = fields['value']
             if key == 'Designator':
                 renames[parent] = (before['value'], fields['value'])
-        steps.append(dict(id=aid, fields=fields, before=before, after=dict(row),
+        steps.append(dict(id=aid, fields=fields, before=before, after=dict(row), reveal_port=reveal,
                           fingerprint=content_fingerprint(model)))
     return steps, renames, component_digest(list(parts.values()))
 
@@ -164,6 +171,16 @@ async def _coverage(w, p, index, group, native, renames, *, updated=False):
     _check_conflicts(existing, doc, native, renames, updated=updated)
 
 
+def _native_row(step, phase):
+    row = step[phase]
+    # On a positioned port Name with both visibility flags explicitly null,
+    # V4 exposes false in the Attribute API. Keep exact source fingerprints.
+    if (step.get('reveal_port') and step['before']['valueVisible'] is None
+            and step['before']['keyVisible'] is None):
+        return dict(row, keyVisible=False, valueVisible=phase == 'after')
+    return row
+
+
 def _match(attr, aid, row):
     # V4 exposes wire NET attributes as Name. Only the source proves wire ownership.
     if (not isinstance(attr, dict) or attr.get('PrimitiveType') != 'Attribute'
@@ -192,7 +209,7 @@ async def preview(service, params):
         await _coverage(w,p,index,group,parts,renames)
     operations = []
     for step in steps:
-        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], step['before'])
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], _native_row(step, 'before'))
         operations.append(dict(primitive_id=step['id'],parent_id=step['before']['parentId'],
                                key=step['before']['key'],before=_view(step['before']),after=_view(step['after'])))
     await common.check_preview(w,p,identity,group,opened,snapshot)
@@ -211,7 +228,7 @@ async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress
     if renames:
         await _coverage(w, p, index, group, native, renames)
     for step in steps:
-        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], step['before'])
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], _native_row(step, 'before'))
     original = await w.backup(p)
     expected = snapshot['fingerprint']
     if original['fingerprint'] != expected:
@@ -224,13 +241,13 @@ async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress
                 or await evidence.location(w, p) != index
                 or (await w.capture(p))['fingerprint'] != expected):
             raise ValueError('Source, project or tab changed before annotation update')
-        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [aid]), aid, step['before'])
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [aid]), aid, _native_row(step, 'before'))
         await w.check_target(p)
         progress.update(annotation_id=aid, next_fingerprint=step['fingerprint'])
         checkpoint('updating_annotation')
         result = await w.api(p, 'sch_PrimitiveAttribute.modify', [aid, step['fields']])
-        _match(result, aid, step['after'])
-        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [aid]), aid, step['after'])
+        _match(result, aid, _native_row(step, 'after'))
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [aid]), aid, _native_row(step, 'after'))
         observed = await w.capture(p)
         expected = step['fingerprint']
         if observed['fingerprint'] != expected:
@@ -249,4 +266,4 @@ async def apply(w, p, snapshot, native, group, checkpoint, exact_scope, progress
 
 async def readback(w, p, steps):
     for step in steps:
-        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], step['after'])
+        _match(await w.api(p, 'sch_PrimitiveAttribute.get', [step['id']]), step['id'], _native_row(step, 'after'))

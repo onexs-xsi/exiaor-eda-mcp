@@ -15,7 +15,16 @@ def pdf_labels(page, data, pdf):
     doc = PdfReader(BytesIO(pdf), strict=True)
     if len(doc.pages) != 1:
         raise CopyError('Expected exactly one page in the schematic PDF')
-    lines = Counter(line.strip() for line in doc.pages[0].extract_text().splitlines() if line.strip())
+    runs = Counter()
+
+    def record(text, *_):
+        if text.strip():
+            runs[text.strip()] += 1
+
+    # Independently placed labels on the same baseline can be extracted as
+    # one line. Keep both views without double-counting the same draw.
+    text = doc.pages[0].extract_text(visitor_text=record)
+    lines = runs | Counter(line.strip() for line in text.splitlines() if line.strip())
     docs = eprj3._documents(data)
     rows = docs['SCH_PAGE'][page['id']]
     visibility = defaultdict(set)

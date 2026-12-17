@@ -199,11 +199,11 @@ def test_pdf_visibility_requires_review_when_extracted_text_differs(monkeypatch,
     sheet=(demo.parent/page['file']).read_bytes()
     for text,warning in [('DEMO_SIGNAL',False),('OTHER',True)]:
         monkeypatch.setattr(pypdf,'PdfReader',lambda *args,**kw:SimpleNamespace(
-            pages=[SimpleNamespace(extract_text=lambda:text)]))
+            pages=[SimpleNamespace(extract_text=lambda **kw:text)]))
         assert proof.pdf_labels(page,sheet,b'')[0]['review_required'] is warning
     hidden=sheet.replace(b'"valueVisible":true',b'"valueVisible":false')
     monkeypatch.setattr(pypdf,'PdfReader',lambda *args,**kw:SimpleNamespace(
-        pages=[SimpleNamespace(extract_text=lambda:'DEMO_SIGNAL')]))
+        pages=[SimpleNamespace(extract_text=lambda **kw:'DEMO_SIGNAL')]))
     assert proof.pdf_labels(page,hidden,b'')[0]['review_required']
 
 
@@ -297,7 +297,7 @@ def test_port_text_requires_explicit_visibility_and_distinct_lines(monkeypatch, 
     from types import SimpleNamespace
     import pypdf
     monkeypatch.setattr(pypdf, 'PdfReader', lambda *a, **kw: SimpleNamespace(
-        pages=[SimpleNamespace(extract_text=lambda: text)]))
+        pages=[SimpleNamespace(extract_text=lambda **kw: text)]))
     rows = dict(COMPONENT={}, ATTR={}, WIRE={'wire': {}})
     for n in range(count+1):
         key = str(n)
@@ -316,3 +316,20 @@ def test_port_text_requires_explicit_visibility_and_distinct_lines(monkeypatch, 
         assert len(ports) == 1 and ports[0]['ports'] == count
         assert ports[0]['review_required'] is review
         assert ports[0]['pdf_text_count'] == text.splitlines().count('TX')
+
+
+
+def test_pdf_labels_on_one_baseline_do_not_hide_each_other(monkeypatch, demo):
+    import pypdf
+    from types import SimpleNamespace
+    page = project_edit._inspect(demo)['pages'][0]
+
+    def extract(*, visitor_text):
+        visitor_text('OTHER')
+        visitor_text(' DEMO_SIGNAL')
+        return 'OTHER DEMO_SIGNAL'
+
+    monkeypatch.setattr(pypdf, 'PdfReader', lambda *a, **kw: SimpleNamespace(
+        pages=[SimpleNamespace(extract_text=extract)]))
+    labels = proof.pdf_labels(page, (demo.parent/page['file']).read_bytes(), b'')
+    assert labels[0]['pdf_text_found'] and not labels[0]['review_required']
