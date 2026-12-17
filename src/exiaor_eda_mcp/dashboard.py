@@ -97,7 +97,8 @@ def state(service):
     logs = [{'time': row.get('time'), 'level': 'error' if any(part in row.get('event', '') for part in ['failed','timeout','rejected']) else 'info',
              'message': row.get('event', '') + (f" · {row['operation']}" if row.get('operation') else '')
              + (f" · {row['error']}" if row.get('error') else '')} for row in list(service.store.logs)[-80:]]
-    return {'service': {'version': __version__, 'pid': __import__('os').getpid(),
+    return {'service': {'version': __version__, 'recent_mcp_versions': [
+                            v for v,t in getattr(service, 'mcp_seen', {}).items() if time.monotonic()-t < 300], 'pid': __import__('os').getpid(),
                         'build_id': (getattr(service, 'build_info', None) or {}).get('build_id'),
                         'uptime_seconds': round(time.time()-service.started), 'port': service.settings.port},
             **({'editor': dict(service.cli_host.health)} if getattr(service, 'cli_host', None) else {}),

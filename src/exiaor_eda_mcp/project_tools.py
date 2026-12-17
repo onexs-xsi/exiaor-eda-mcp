@@ -176,7 +176,7 @@ def register(registrar, settings, request):
         """Review or deliver a complete trusted local folder. Includes ALL files. Use a dedicated project.
         Supply changes={} for an unedited delivery. Optional layout lists the final page order of one schematic.
         List existing document IDs, new titles, explicit remove_ids and optional default_page title.
-        Each edits block addresses one surviving document_id or new_page title. Preview executes on temporary
+        Ordered edits may revisit a document_id or new_page title (12 steps per page, 24 total). Preview executes on temporary
         copies. Inspect all files, steps, pins, PDF evidence and approvals via artifact_slice if needed. After
         approval resend the same changes with review_token, NEW output_dir and the exact plan.approvals flags.
         Use eprj3_audit on output_dir with the independent receipt_sha256. No PCB sync or ERC."""

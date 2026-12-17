@@ -242,13 +242,23 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
     window.version_align_tag.setText('已停止' if stopped else '需切换' if mismatch else '版本一致')
     window.version_align_tag.setObjectName('statusTagMuted' if stopped else 'statusTagWarn' if mismatch else 'statusTagOk')
     polish_widget(window.version_align_tag)
-    window.backend_warning.setVisible(mismatch)
+    observed = [] if stopped else service.get('recent_mcp_versions', [])
+    stale = [v for v in observed if v != version]
+    if observed:
+        window.service_details.setText('近 5 分钟已检测的 MCP 版本 · ' + '、'.join(observed))
+    if stale and not mismatch:
+        window.version_align_tag.setText('检查 MCP')
+        window.version_align_tag.setObjectName('statusTagWarn')
+        polish_widget(window.version_align_tag)
+    window.backend_warning.setVisible(mismatch or bool(stale))
     if mismatch and window.state.get('backend_legacy'):
         window.backend_warning.setText('当前后台未提供官方 CLI 直连。请在本机服务中点击「切换到当前版本并重启」。')
     elif mismatch and version == DESKTOP_VERSION:
         window.backend_warning.setText('版本号相同，但后台和工作台来自不同构建。请在本机服务中点击「切换到当前版本并重启」。')
     elif mismatch:
         window.backend_warning.setText(f'后台版本 v{version} 与工作台 v{DESKTOP_VERSION} 不匹配。请点击右上角「切换到当前版本并重启」。')
+    elif stale:
+        window.backend_warning.setText('检测到其他版本的 MCP。请核对客户端启动路径，重新连接后运行 eda_sessions。')
 
 
 def copy_endpoint(window) -> None:

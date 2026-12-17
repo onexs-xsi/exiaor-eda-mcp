@@ -24,10 +24,12 @@ class ModuleEditor:
             raise PermissionError('Copy edit cancelled or authorization withdrawn')
 
     async def job(self, op, **kw):
+        self.phase = op
         self.check()
         return await jobs._job(self.service, self.client, op, dict(**self.target, **kw))
 
     async def rpc(self, op, **kw):
+        self.phase = op
         self.check()
         return await self.service.dispatch(op, dict(**self.target, **kw, _client=self.client))
 
@@ -172,6 +174,8 @@ class ModuleEditor:
         for i, step in enumerate(copy_steps.steps(request), 1):
             op = step['operation']
             self.layout = False
+            self.phase = 'preflight'
+            location = f"Step {i} ({op}) page={fingerprint(self.target['document_id'])[:12]}"
             try:
                 await self.stable()
                 if op == 'no_connect' and electrical.endpoint(step['terminal']) in before['contacts']:
@@ -187,12 +191,14 @@ class ModuleEditor:
                     extra['display_differences'] = len(report['plan'].get('net_visibility_differences', []))
                 else:
                     status = await actions[op](step)
+                self.phase = 'reopen_receipt'
                 proof = jobs.verified(status, self.target['document_id'], self.base['schematic_id'])
                 required = {'place':'placement_receipt_verified', 'replace':'replacement_on_disk_verified',
                             'connect':'terminal_contacts_verified'}.get(op)
                 if required and proof.get(required) is not True:
                     raise CopyError('The host did not confirm the operation-specific receipt')
                 after = await self.sample()
+                self.phase = 'verify_inventory'
                 if self.current != proof['fingerprint']:
                     raise CopyError('Native inventory differs from the verified reopen result')
                 if op in jobs.OPERATIONS:
@@ -208,14 +214,15 @@ class ModuleEditor:
                         raise CopyError('Removed component IDs differ from the approved set')
                     extra['presentation_digest'] = await self.presentation(step)
                 else:
+                    self.phase = 'verify_electrical'
                     electrical.check_step(step, before, after)
             except CopyError as exc:
-                raise CopyError(f'Step {i} ({op}): {exc}') from None
+                raise CopyError(f'{location} phase={self.phase}: {exc}') from None
             except ValueError as exc:
                 from .jlc_cli import JlcCliError
                 if isinstance(exc, JlcCliError):
                     raise
-                raise CopyError(f'Step {i} ({op}): native preflight or verification failed. No copy published') from exc
+                raise CopyError(f'{location} phase={self.phase}: native check failed. No copy published') from None
             steps.append(dict(operation=op, result_digest=fingerprint(after), needs_layout=self.layout, **extra))
             receipts.append(dict(operation=op, readback=proof))
             before = after

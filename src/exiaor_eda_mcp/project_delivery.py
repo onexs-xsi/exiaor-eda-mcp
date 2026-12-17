@@ -31,7 +31,7 @@ class Block(Contract):
 
 class Request(Contract):
     layout: project_pages.Layout | None = None
-    edits: list[Block] = Field(default_factory=list, max_length=16)
+    edits: list[Block] = Field(default_factory=list, max_length=24)
 
 
 def validate(data):
@@ -68,12 +68,14 @@ def prepare(source, files, request, seed):
         added = {p['name']:p['document_id'] for p in pages if p['added']}
         files[source.name] = project_pages.encode(data)
     targets = []
-    seen = set()
+    counts = {}
     for block in request.get('edits', []):
         doc = block.get('document_id') or added.get(block.get('new_page'))
-        if doc not in data['profile']['sheets'] or doc in seen:
-            raise CopyError('Choose each surviving page once, by existing ID or newly created title')
-        seen.add(doc)
+        if doc not in data['profile']['sheets']:
+            raise CopyError('Choose a surviving page by existing ID or newly created title')
+        counts[doc] = counts.get(doc, 0) + len(block['steps'])
+        if counts[doc] > 12:
+            raise CopyError('Choose at most 12 steps across all visits to each page')
         targets.append((doc,dict(operation='module', steps=block['steps'])))
     return data, targets
 
@@ -81,13 +83,21 @@ def prepare(source, files, request, seed):
 def edit_blocks(profile, name, files, targets, check, cancel, version, deadline):
     exports = project_net_diff.BlockExports(deadline)
     reviewed, receipts, last = [], [], {}
-    for doc, module in targets:
+    verified = {}
+    for visit, (doc, module) in enumerate(targets, 1):
         check()
         with TemporaryDirectory(prefix='exiaor-block-') as tmp:
             root = Path(tmp)/'input'
             assets.write(files, root)
-            result, relative, raw = project_edit.edit(profile, root/name, doc, data=module, cancel=cancel,
-                                                      _transaction=exports)
+            if doc in verified:
+                path, digest = verified[doc]
+                if hashlib.sha256(files[path]).hexdigest() != digest:
+                    raise CopyError('Previously verified page changed before the next visit')
+            try:
+                result, relative, raw = project_edit.edit(profile, root/name, doc, data=module, cancel=cancel,
+                                                          _transaction=exports)
+            except CopyError as exc:
+                raise CopyError(f'Block {visit}: {exc}') from None
         if (result['eda_version'] != version or result['state'] != 'planned'
                 or hashlib.sha256(raw).hexdigest() != result['verified_page_sha256']
                 or len(result['step_receipts']) != len(module['steps'])):
@@ -100,6 +110,7 @@ def edit_blocks(profile, name, files, targets, check, cancel, version, deadline)
         reviewed.append(dict(document_id=doc, plan=plan))
         receipts.append(dict(document_id=doc, steps=result['step_receipts']))
         files[relative] = raw
+        verified[doc] = (relative, result['verified_page_sha256'])
     return reviewed, receipts, last
 
 

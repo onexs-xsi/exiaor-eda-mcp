@@ -3,7 +3,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, StrictBool
 from mcp.types import ToolAnnotations
 
-from . import catalog
+from . import catalog, __version__
 from .mcp_models import WorkflowStep, JobOperation, payload
 
 
@@ -111,7 +111,11 @@ def register(registrar, settings, request):
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
     async def eda_sessions() -> dict[str, Any]:
         """Refresh visible JLCEDA Pro CLI windows, active documents and service health. No extension pairing needed."""
-        return await request(settings, 'status', {'refresh_cli': True})
+        status = await request(settings, 'status', {'refresh_cli': True, 'mcp_version': __version__})
+        current = status.get('version')
+        return {**status, 'mcp_version': __version__,
+                'version_match': current == __version__ if current else None,
+                'reconnect_required': bool(current and current != __version__)}
 
     @registrar.tool(domain='connection', annotations=create, structured_output=True)
     async def eda_schematic_page_create(session: str, project_id: str, schematic_id: str, document_id: str, name: str,

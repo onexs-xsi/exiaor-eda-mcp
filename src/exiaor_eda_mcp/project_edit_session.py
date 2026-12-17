@@ -67,8 +67,14 @@ async def _job(service, client, operation, params):
         await task
     status = service.jobs.status(key)
     if status['state'] != 'finished':
-        from .log_records import message
-        raise ValueError(message(status.get('error') or 'Copy operation failed', (service.settings.token,)))
+        stage = (status.get('progress') or {}).get('stage')
+        if not isinstance(stage, str) or stage not in {
+            'preflight', 'checking_replacement', 'checking_placement', 'saving', 'waiting_for_persistence',
+            'checking_saved_source', 'checking_saved_export', 'closing', 'observing_close', 'reopening',
+            'reading_reopened_page', 'checking_readback', 'checking_reopened_export', 'verified',
+        }:
+            stage = 'job'
+        raise CopyError(f'Native {operation} failed at {stage}. No copy published')
     return status
 
 

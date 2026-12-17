@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from typing import Any
 
@@ -22,7 +23,16 @@ def _dashboard_state(service: Any, _p: dict[str, Any]):
 def _status(service: Any, _p: dict[str, Any]):
     from .profile_migration import profile_diagnostics
     from .features import load_flags
+    # Only retain recently observed client versions in memory. Multiple chat processes
+    # can share the same backend and an idle client is not necessarily disconnected.
+    now = time.monotonic()
+    recent = {k: t for k, t in getattr(service, 'mcp_seen', {}).items() if now - t < 300}
+    client = _p.get('mcp_version')
+    if isinstance(client, str) and re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,5}){2}', client):
+        recent[client] = now
+    service.mcp_seen = dict(sorted(recent.items(), key=lambda p: -p[1])[:8])
     return {
+        'recent_mcp_versions': sorted(service.mcp_seen),
         'version': __version__, 'protocol': 1, 'pid': os.getpid(), 'service_id': service.instance_id,
         **({'editor': dict(service.cli_host.health)} if getattr(service, 'cli_host', None) else {}),
         'cli_host_sha256': getattr(getattr(service, 'cli_host', None), 'adapter_sha256', None),
