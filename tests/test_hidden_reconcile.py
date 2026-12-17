@@ -10,33 +10,38 @@ def test_timeout_only_repeats_read_only_probes(tmp_path, monkeypatch, mode):
     index = tmp_path/'private.eprj3'
     row = dict(sessionId='123', renderId=8, headless=True, origin='cli', path=str(index), status='alive')
     calls = []
-    monkeypatch.setattr(cli, '_discover', lambda **kw: ('program', '4.1'))
-
-    def command(args, **kw):
-        op = args[1] if args[0] == 'session' else args[0]
+    def command(self, name, fields):
+        op = name.removeprefix('session.')
         calls.append(op)
         if op == 'list':
             if mode == 'list' and len(calls) == 1:
                 raise cli.JlcCliError('timeout', 'timeout')
             if 'open' not in calls or mode == 'missing' and 'close' in calls:
-                return '4.1', []
-            return '4.1', [row.copy()]
+                return []
+            return [row.copy()]
         if op == 'open':
-            return '4.1', row.copy()
+            return row.copy()
         if op == 'invoke':
             if calls.count('invoke') == 1 and mode in ('tree', 'page', 'changed'):
                 if mode == 'changed':
                     row['renderId'] += 1
                 raise cli.JlcCliError('no result', 'request_timeout')
-            return '4.1', {'ok': True}
+            return {'ok': True}
         assert op == 'close'
         if mode != 'late':
             row['status'] = 'closed'
         if mode in ('close', 'missing', 'late'):
             raise cli.JlcCliError('timeout', 'timeout')
-        return '4.1', row.copy()
+        return row.copy()
 
-    monkeypatch.setattr(cli, '_command', command)
+    def enter(client):
+        client.version = '4.1.128'
+        return client
+
+    monkeypatch.setattr(host, '_STARTUP', 0)
+    monkeypatch.setattr(host._RendererClient, '__enter__', enter)
+    monkeypatch.setattr(host._RendererClient, '_close', lambda *args, **kw: None)
+    monkeypatch.setattr(host._RendererClient, 'request', command)
 
     def run():
         with host.renderer(index, None, monotonic()+80) as (_, invoke):
@@ -50,3 +55,79 @@ def test_timeout_only_repeats_read_only_probes(tmp_path, monkeypatch, mode):
     assert calls.count('open') == 1
     assert calls.count('invoke') == (2 if mode == 'tree' else 1)
     assert calls.count('close') == (0 if mode == 'changed' else 1)
+
+
+@pytest.mark.parametrize('name,fields', [
+    ('session.list', {'extra': 0}), ('session.close', {'session':'1','destroy':False}),
+    ('open', {'path':'relative.eprj3','headless':True}), ('invoke', {}), ('arbitrary', {}),
+])
+def test_renderer_rejects_unknown_inputs(name, fields, monkeypatch):
+    client = host._RendererClient(monotonic()+1, None)
+    monkeypatch.setattr(client, '_tool', lambda *_: pytest.fail('untrusted call'))
+    with pytest.raises(cli.JlcCliError):
+        client.request(name, fields)
+
+
+@pytest.mark.parametrize('value', [
+    {'path':'open','ok':True,'data':[]},
+    {'path':'session.list','ok':False,'data':[]},
+    {'path':'session.list','ok':True},
+])
+def test_renderer_checks_reply_command(value, monkeypatch):
+    client = host._RendererClient(monotonic()+1, None)
+    monkeypatch.setattr(client, '_tool', lambda *_: value)
+    with pytest.raises(cli.JlcCliError):
+        client.request('session.list', {})
+
+
+def test_batch_scopes_signed_process_and_requires_fresh_probe_after_failure(monkeypatch):
+    clients, exits = [], []
+    def enter(self):
+        clients.append(self)
+        self.version = '4.1.128' if len(clients) == 1 else 'changed'
+        return self
+
+    def request(self, name, fields):
+        if name == 'invoke':
+            raise cli.JlcCliError('timeout', 'timeout')
+        return []
+
+    monkeypatch.setattr(host._RendererClient, '__enter__', enter)
+    monkeypatch.setattr(host._RendererClient, '_close', lambda self, abort: exits.append(abort))
+    monkeypatch.setattr(host._RendererClient, 'request', request)
+    with host.batch() as channel:
+        for _ in range(2):
+            assert channel.command('probe', 'session.list') == []
+        assert len(clients) == 1
+        for name, expected in [('invoke','timeout'), ('invoke','unowned'), ('session.list','version_mismatch')]:
+            with pytest.raises(cli.JlcCliError) as err:
+                channel.command('probe', name)
+            assert err.value.code == expected
+        assert exits == [True, True]
+    assert host._current.get() is None
+    with pytest.raises(cli.JlcCliError):
+        channel.command('probe', 'session.list')
+    assert len(clients) == 2
+    with host.batch() as separate:
+        separate.command('probe', 'session.list')
+    assert exits == [True, True, False]
+
+
+def test_batch_rejects_failed_shutdown_and_releases_context(monkeypatch):
+    def fail(*args, **kwargs):
+        raise cli.JlcCliError('exit', 'process_exit')
+    monkeypatch.setattr(host._Channel, 'close', fail)
+    with pytest.raises(cli.JlcCliError):
+        with host.batch():
+            pass
+    assert host._current.get() is None
+
+
+def test_renderer_timeout_error_does_not_echo_payload(monkeypatch):
+    client = host._RendererClient(monotonic()+2, None)
+    payload = '{"ok":false,"error":{"code":"REQUEST_TIMEOUT","detail":"private data"}}'
+    monkeypatch.setattr(client, '_rpc', lambda *_: dict(content=[dict(type='text',text=payload)],isError=True))
+    with pytest.raises(cli.JlcCliError) as exc:
+        client.request('session.list', {})
+    assert exc.value.code == 'request_timeout'
+    assert 'private data' not in str(exc.value)

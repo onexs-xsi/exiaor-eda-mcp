@@ -155,10 +155,16 @@ class PrivateClient:
     def _tool(self, name, args):
         result = self._rpc("tools/call", {"name": name, "arguments": args})
         blocks = result.get("content")
-        _require(result.get("isError") is False and isinstance(blocks, list) and len(blocks) == 1
+        _require(isinstance(blocks, list) and len(blocks) == 1
                  and isinstance(blocks[0], dict) and blocks[0].get("type") == "text"
                  and isinstance(blocks[0].get("text"), str))
-        return _object(blocks[0]["text"])
+        data = _object(blocks[0]["text"])
+        error = data.get("error")
+        if (name == "lceda-pro.call" and data.get("ok") is False and isinstance(error, dict)
+                and error.get("code") == "REQUEST_TIMEOUT"):
+            raise JlcCliError("官方 CLI 未在时限内确认请求。", "request_timeout")
+        _require(result.get("isError") is False)
+        return data
 
 
 class FormatBatch(PrivateClient):

@@ -1,12 +1,14 @@
 """One private JLCEDA renderer for one temporary .eprj3 snapshot."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
-import json
 from pathlib import Path
-from time import monotonic
+from threading import Lock
+from time import monotonic, sleep
 
 from . import jlc_cli as cli
 from .jlc_cli import JlcCliError
+from .jlc_stdio import PrivateClient, _require
 
 # The open acknowledgement precedes project assignment. waitForReady takes
 # the project UUID first, and must also wait for the tree to finish loading.
@@ -119,29 +121,114 @@ class PrivateWindow:
         return {self.session_id: self.render_id}
 
 
+class _RendererClient(PrivateClient):
+    commands = {'session.list': set(), 'open': {'path','headless'},
+                'session.close': {'session','destroy'}, 'invoke': {'session','code','args','timeout'}}
+    # The nested JSON envelope can escape the bounded editor source and exported files.
+    reply_limit = 48 * 1024 * 1024
+
+    def request(self, name, fields):
+        _require(name in self.commands and fields.keys() == self.commands[name])
+        if name == 'open':
+            _require(fields['headless'] is True and Path(fields['path']).is_absolute())
+        if name == 'session.close':
+            _require(fields['destroy'] is True)
+        value = self._tool('lceda-pro.call', dict(path=name, input=fields))
+        _require(value.get('ok') is True and value.get('path') == name and 'data' in value)
+        return value['data']
+
+
+class _Channel:
+    """Single-owner stdio link. A broken stream may restart only at a fresh ownership probe."""
+    def __init__(self):
+        self.client = None
+        self.version = None
+        self.lock = Lock()
+        self.finished = False
+
+    def close(self, abort):
+        client, self.client = self.client, None
+        if client is not None:
+            client._close(abort=abort)
+
+    def finish(self, abort):
+        with self.lock:
+            self.finished = True
+            self.close(abort)
+
+    def command(self, stage, name, **fields):
+        with self.lock:
+            if self.finished:
+                raise JlcCliError('隔离会话已结束。', 'unowned')
+            return self._send(stage, name, fields)
+
+    def _send(self, stage, name, fields):
+        try:
+            if self.client is None:
+                if name != 'session.list':
+                    raise JlcCliError('需重新确认窗口归属。', 'unowned')
+                self.client = _RendererClient(monotonic()+25, None).__enter__()
+                if self.version is not None and self.version != self.client.version:
+                    raise JlcCliError('隔离期间客户端版本已改变。', 'version_mismatch')
+                self.version = self.client.version
+            # Do not interrupt a dispatched command. The renderer checks cancellation
+            # between calls and must still reconcile ownership and close on cancellation.
+            self.client.deadline = monotonic()+22
+            return self.client.request(name, fields)
+        except JlcCliError as exc:
+            with suppress(Exception):
+                self.close(True)
+            raise JlcCliError(f'{stage} · {exc}', exc.code) from None
+
+
+_current = ContextVar('private_renderer_channel', default=None)
+_STARTUP = 1.5
+
+
+@contextmanager
+def batch():
+    """Share only the signed command transport within a single operation."""
+    channel = _Channel()
+    token = _current.set(channel)
+    try:
+        yield channel
+    except BaseException:
+        with suppress(Exception):
+            channel.finish(True)
+        raise
+    else:
+        channel.finish(False)
+    finally:
+        _current.reset(token)
+
+
 @contextmanager
 def renderer(index, cancel, deadline, *, bind=False):
-    """No global mode changes. Ownership is rechecked even after an invoke timeout."""
+    """Each copy has its own window receipt, ownership checks and closure proof."""
     checkpoint(cancel, deadline)
-    install = cli._discover(cancel=cancel)
+    channel = _current.get()
+    if channel is None:
+        with batch() as channel, _window(index, cancel, deadline, channel, bind) as result:
+            yield result
+    else:
+        with _window(index, cancel, deadline, channel, bind) as result:
+            yield result
 
-    def command(stage, *args):
-        # Only include a fixed stage. The invocation may contain private paths, source or project IDs.
-        try:
-            return cli._command(list(args), installation=install)[1]
-        except JlcCliError as exc:
-            raise JlcCliError(f'{stage} · {exc}', exc.code) from None
+
+@contextmanager
+def _window(index, cancel, deadline, channel, bind):
+    command = channel.command
 
     timeouts = {'request_timeout', 'timeout'}
 
     def sessions():
         try:
-            rows = command('隔离窗口清单', 'session', 'list')
+            rows = command('隔离窗口清单', 'session.list')
         except JlcCliError as exc:
             # A single read-only reconciliation is also needed during cancellation cleanup.
-            if exc.code not in timeouts:
+            if exc.code not in timeouts | {'process_exit'}:
                 raise
-            rows = command('重新核对隔离窗口', 'session', 'list')
+            rows = command('重新核对隔离窗口', 'session.list')
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
             raise JlcCliError('无法确认宿主窗口清单。')
         mapping = {cli._id(row.get('sessionId')): row for row in rows}
@@ -153,7 +240,7 @@ def renderer(index, cancel, deadline, *, bind=False):
     checkpoint(cancel, deadline)
     # Never cancel the local client midway through an open or close acknowledgement.
     try:
-        receipt = command('打开隔离工程', 'open', '--headless', 'true', '--path', str(index))
+        receipt = command('打开隔离工程', 'open', headless=True, path=str(index))
     except JlcCliError:
         # A lost receipt can leave a renderer behind. Recover only a single
         # newly created CLI renderer of our unique, private absolute path.
@@ -177,14 +264,21 @@ def renderer(index, cancel, deadline, *, bind=False):
         if not _matches(row, index) or row['renderId'] != receipt['renderId']:
             raise JlcCliError('无法确认隐藏窗口归属，未继续操作或强关窗口。', 'unowned')
 
+    # On 4.1.128 an "alive" session may still drop its first invoke before
+    # the renderer bridge attaches. This grace period is not a readiness proof.
+    earliest = monotonic() + _STARTUP
+
     def invoke(script, **params):
+        while (remaining := earliest - monotonic()) > 0:
+            checkpoint(cancel, deadline)
+            sleep(min(.05, remaining))
         checkpoint(cancel, deadline)
         owned()
         checkpoint(cancel, deadline)
         stage = {_TREE: '加载工程树', _GROUP: '复核原理图'}.get(script, '打开并检查图页')
-        args = ('invoke', '--session', sid, '--code', script, '--args', json.dumps(params), '--timeout', '17000')
+        args = dict(session=sid, code=script, args=params, timeout=17000)
         try:
-            reply = command(stage, *args)
+            reply = command(stage, 'invoke', **args)
         except JlcCliError as exc:
             # Only the fixed project readiness query is side-effect free. Never repeat opens,
             # page activations, exports, edits or close requests on ambiguous outcomes.
@@ -193,7 +287,7 @@ def renderer(index, cancel, deadline, *, bind=False):
             checkpoint(cancel, deadline)
             owned()
             checkpoint(cancel, deadline)
-            reply = command('重新读取工程树', *args)
+            reply = command('重新读取工程树', 'invoke', **args)
         checkpoint(cancel, deadline)
         if not isinstance(reply, dict):
             raise JlcCliError('隐藏窗口读回异常。')
@@ -204,13 +298,13 @@ def renderer(index, cancel, deadline, *, bind=False):
             raise JlcCliError('打开回执丢失，已停止本次复核。', 'open_uncertain')
         if bind:
             owned()
-            yield install[1], invoke, PrivateWindow(sid, receipt['renderId'], index)
+            yield channel.version, invoke, PrivateWindow(sid, receipt['renderId'], index)
         else:
-            yield install[1], invoke
+            yield channel.version, invoke
     finally:
         owned()
         try:
-            closed = command('关闭隔离窗口', 'session', 'close', '--session', sid, '--destroy', 'true')
+            closed = command('关闭隔离窗口', 'session.close', session=sid, destroy=True)
         except JlcCliError as exc:
             if exc.code not in timeouts:
                 raise

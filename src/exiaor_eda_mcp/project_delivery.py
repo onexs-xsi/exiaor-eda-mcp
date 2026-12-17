@@ -137,12 +137,13 @@ def deliver(profile, path, data, *, token=None, output=None, allow_remove=False,
     except (KeyError, TypeError, AttributeError):
         raise CopyError('Need complete schematic names, sheet titles, IDs and order in the project index') from None
     check()
-    before = project_proof.measure(source.name, files, cancel, deadline)
-    if before['fingerprint'] != original['fingerprint']:
-        raise CopyError('Source changed while preparing the isolated project')
-    reviewed, receipts, last = edit_blocks(profile, source.name, prepared, targets, check, cancel, before['version'])
-    check()
-    after = project_proof.measure(source.name, prepared, cancel, deadline, visual=True)
+    with host.batch():
+        before = project_proof.measure(source.name, files, cancel, deadline)
+        if before['fingerprint'] != original['fingerprint']:
+            raise CopyError('Source changed while preparing the isolated project')
+        reviewed, receipts, last = edit_blocks(profile, source.name, prepared, targets, check, cancel, before['version'])
+        check()
+        after = project_proof.measure(source.name, prepared, cancel, deadline, visual=True)
     changed = {doc for doc,_ in targets} | set(request.get('layout', {}).get('remove_ids',[]))
     delta = project_proof.compare(before, after, changed, last)
     current = assets.manifest(prepared)

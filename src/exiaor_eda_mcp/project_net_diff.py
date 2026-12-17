@@ -68,9 +68,10 @@ def diff(source, copy, *, cancel=None):
         raise CopyError('Select two distinct project folders')
     reports = [project_edit._inspect(p) for p in paths]
     samples = []
-    for path, report in zip(paths, reports, strict=True):
-        host.checkpoint(cancel, deadline)
-        samples.append(_snapshot(path, report, cancel, deadline))
+    with host.batch():
+        for path, report in zip(paths, reports, strict=True):
+            host.checkpoint(cancel, deadline)
+            samples.append(_snapshot(path, report, cancel, deadline))
     host.checkpoint(cancel, deadline)
     if samples[0][0] != samples[1][0] or any(
             project_edit._inspect(p)['fingerprint'] != report['fingerprint']

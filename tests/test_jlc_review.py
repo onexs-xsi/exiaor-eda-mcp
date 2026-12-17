@@ -109,37 +109,42 @@ def test_renderer_ownership(monkeypatch, tmp_path, case):
     cancel = Event()
     calls = []
     row = dict(sessionId='42', renderId=555, origin='cli', headless=True, status='alive', path=str(index))
-    monkeypatch.setattr(cli, '_discover', lambda **_: (Path('app'), '1'))
-
-    def command(args, **kwargs):
-        calls.append(args[:2])
-        if args[:2] == ['session', 'list']:
-            return '1', [row.copy()] if len(calls) > 1 or case == 'existing' else []
-        if args[0] == 'open':
+    def command(self, name, fields):
+        calls.append(name)
+        if name == 'session.list':
+            return [row.copy()] if len(calls) > 1 or case == 'existing' else []
+        if name == 'open':
             if case == 'cancel':
                 cancel.set()
             if case == 'lost':
                 raise cli.JlcCliError('timeout')
-            return '1', row.copy()
-        if args[0] == 'invoke':
+            return row.copy()
+        if name == 'invoke':
             raise cli.JlcCliError('timeout')
-        assert args == ['session', 'close', '--session', '42', '--destroy', 'true']
+        assert name == 'session.close' and fields == dict(session='42', destroy=True)
         if case != 'close':
             row['status'] = 'closed'
-        return '1', {'status': 'closed'}
+        return {'status': 'closed'}
 
-    monkeypatch.setattr(cli, '_command', command)
+    def enter(client):
+        client.version = '4.1.128'
+        return client
+
+    monkeypatch.setattr(host, '_STARTUP', 0)
+    monkeypatch.setattr(host._RendererClient, '__enter__', enter)
+    monkeypatch.setattr(host._RendererClient, '_close', lambda *args, **kw: None)
+    monkeypatch.setattr(host._RendererClient, 'request', command)
     with pytest.raises(cli.JlcCliError) as exc:
         with host.renderer(index, cancel, monotonic() + 10) as (_, invoke):
             row.update({'user': dict(origin='user'), 'render': dict(renderId=999),
                         'path': dict(path='elsewhere'), 'headless': dict(headless=False)}.get(case, {}))
             invoke(host._TREE)
-    assert calls.count(['session', 'close']) == int(case in ('lost', 'cancel', 'invoke', 'close'))
+    assert calls.count('session.close') == int(case in ('lost', 'cancel', 'invoke', 'close'))
     if case == 'invoke':
         assert str(exc.value) == '加载工程树 · timeout'
-        assert sum(x[0] == 'invoke' for x in calls) == 1
+        assert sum(x == 'invoke' for x in calls) == 1
     if case not in ('invoke', 'close'):
-        assert all(x[0] != 'invoke' for x in calls)
+        assert all(x != 'invoke' for x in calls)
 
 
 def test_corrupt_exports_and_scope():
