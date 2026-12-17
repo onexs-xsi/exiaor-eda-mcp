@@ -28,8 +28,8 @@ const eda={
 
   dmt_SelectControl:{async getCurrentDocumentInfo(){return {...current};}},
   dmt_Project:{async waitForReady(){return true;},async getReadyState(){return 'ready';},async getCurrentProjectInfo(){if(cold.enabled&&!cold.opened)return undefined;return current.parentProjectUuid==='alpha'?alpha:beta;},
-    async getAllProjectsUuid(team){assert.equal(team,'team','V3 needs the explicit current team');return ['alpha','beta','closed-project'];},
-    async getProjectInfo(id){return {uuid:id,friendlyName:id==='beta'?'Project Beta':'Closed Project',teamUuid:'team'};},
+    async getAllProjectsUuid(){calls.push(['catalog']);throw Error('unexpected catalog');},
+    async getProjectInfo(){calls.push(['lookup']);throw Error('unexpected lookup');},
     async openProject(id){assert.equal(cold.enabled,true,'Normal routing must never openProject');calls.push(['project',id]);if(!cold.accept)return false;cold.opened=true;current.parentProjectUuid=id;return true;}},
   dmt_Panel:{async modifyPanelName(uuid,name){
     calls.push(['rename-panel',uuid,name]);
@@ -56,25 +56,21 @@ const eda={
 const {request: execute} = commandHost(eda);
 let response=await execute('documents.list');assert.equal(response.ok,true,response.error);
 const listing=response.result;
-const originalIds=eda.dmt_Project.getAllProjectsUuid;
-eda.dmt_Project.getAllProjectsUuid=async()=>Array.from({length:123}, (_,i)=> 'id-'+i);
-let page={end:0}, distinct=new Set();
-for(const end of [50,100,123]){
-  const next=await execute('documents.list',{project_offset:page.end,project_anchor:page.anchor});
+for (const params of [{}, {include_projects:true}, {project_offset:50,project_anchor:'changed'}]){
+  const next=await execute('documents.list',params);
   assert.equal(next.ok,true,next.error);
-  page=next.result.project_page;
-  assert.equal(page.end,end);
-  for(const p of next.result.projects) if(p.id.startsWith('id-'))distinct.add(p.id);
-  assert.equal(distinct.size,end);
+  assert.deepEqual(next.result.projects.map(x=>x.id),['alpha','beta']);
+  assert.equal(next.result.project_page,undefined);
 }
-assert.equal((await execute('documents.list',{project_offset:50,project_anchor:'changed'})).ok,false);
-eda.dmt_Project.getAllProjectsUuid=originalIds;
+for(const path of ['dmt_Project.getAllProjectsUuid','dmt_Project.getProjectInfo','dmt_Project.openProject','dmt_EditorControl.openDocument']){
+  assert.equal((await execute('api.call',{path,args:['closed-project']})).ok,false,path);
+}
 assert.equal(calls.length,0,'Listing is read-only and never changes focus');
 assert.equal(listing.current.id,'alpha-page1');
 assert.equal(listing.projects.find(item=>item.id==='alpha').documents.length,5);
-assert.equal(listing.projects.find(item=>item.id==='beta').name,'Project Beta');
+assert.equal(listing.projects.find(item=>item.id==='beta').name,'beta');
 assert.equal(listing.projects.find(item=>item.id==='beta').documents_complete,false);
-assert.equal(listing.projects.find(item=>item.id==='closed-project').documents.length,0);
+assert.ok(!listing.projects.some(item=>item.id==='closed-project'));
 const first=listing.projects[0].documents.find(item=>item.id==='alpha-page1');
 assert.equal(first.schematic_id,'alpha-sch');assert.equal(first.opened,true);assert.equal(first.active,true);
 assert.equal(listing.tabs.find(item=>item.document_id==='beta-page1').project_id,'beta');
@@ -154,7 +150,9 @@ deferClosedTabFocus=false;
 current={uuid:'home',tabId:'home',documentType:-1,parentProjectUuid:null};cold.enabled=true;tabs.splice(0,tabs.length,{tabId:'home',data:{doctype:-1}},{tabId:'unsaved-symbol',data:{doctype:2},isUnSaved:true});
 const projectOpens=()=>calls.filter(v=>v[0]==='project').length;
 response=await execute('documents.activate',{document_id:'alpha-page1',project_id:'alpha'});assert.equal(response.ok,false);assert.equal(projectOpens(),0,'A library tab prevents cold-start project opening');
-tabs.splice(1);response=await execute('documents.activate',{document_id:'alpha-page1',project_id:'alpha'});assert.equal(response.ok,true,response.error);assert.equal(projectOpens(),1);assert.equal(response.result.project_id,'alpha');assert.equal(response.result.id,'alpha-page1');
-current={uuid:'home',tabId:'home',documentType:-1,parentProjectUuid:null};cold.opened=false;cold.accept=false;tabs.splice(0,tabs.length,{tabId:'home',data:{doctype:-1}});
-response=await execute('documents.activate',{document_id:'alpha-page1',project_id:'alpha'});assert.equal(response.ok,false);assert.equal(projectOpens(),2,'A rejected native project open is attempted once');
-console.log('PASS: V3 tab shapes, read-only listing, exact project routing, unopened Panel readiness and scoped rename, empty-start-page-only project recovery, library-tab protection and no native-open replay.');
+tabs.splice(1);
+response=await execute('documents.activate',{document_id:'alpha-page1',project_id:'alpha'});
+assert.equal(response.ok,false,'An empty home page cannot open a project by ID');
+assert.equal(projectOpens(),0);
+assert.equal(calls.some(([op])=>['catalog','lookup'].includes(op)),false);
+console.log('PASS: only current project and open tabs, no catalog queries or cold-start routing, scoped page handling.');

@@ -51,7 +51,7 @@ def _parser(command):
         parser.add_argument('--wait-change', type=float, default=0, metavar='SECONDS',
                             help='Observe the active tab until its selected IDs change, up to 3600 seconds')
     if command == 'documents':
-        parser.add_argument('--current', action='store_true', help='Skip the full project catalog')
+        parser.add_argument('--current', action='store_true', help='Only user-opened windows are available (default)')
     if command == 'artifact':
         parser.add_argument('artifact_id', help='Export this complete artifact under the local profile')
     if command == 'jobs':
@@ -160,7 +160,7 @@ def _invocation(command, args):
         return 'eda_sessions', {}
     if command == 'documents':
         return 'eda_documents', dict(session=args.session, project_id=args.project_id or '',
-                                     include_projects=not args.current)
+                                     include_projects=False)
     if command == 'artifact':
         return 'artifact_export', {'artifact_id': args.artifact_id}
     if command == 'jobs':

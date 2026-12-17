@@ -89,6 +89,8 @@ def test_untrusted_client_never_launched(monkeypatch, code, tmp_path, capsys):
 async def test_mcp_explicit_error_not_generic(monkeypatch, tmp_path, change, expected):
     data = {"project": {"id": "proj"}, "active_document_id": "page",
             "schematics": [{"id": "group", "pages": [{"id": "page"}]}], **change}
+    monkeypatch.setattr(cli, "list_sessions", lambda: dict(sessions=[dict(
+        session_id="1", status="alive", headless=False, origin="user")]))
     monkeypatch.setattr(cli, "_command", lambda args: ("4.1.128", data))
     server = create_server(Settings(tmp_path, 18767, "offline"))
     if expected.startswith("no_"):
@@ -141,3 +143,25 @@ async def test_initial_guidance_routes_schematic_reads_without_connecting(tmp_pa
     assert all(key in guide for key in ('unsaved', 'visible', 'report_dir', 'another channel'))
     full = await server.call_tool('otool_guidance', {'topic': 'all'})
     assert full.structured_content['guidance'].count(guide) == 1
+
+
+
+@pytest.mark.parametrize('bad', [
+    dict(headless=True), dict(origin='cli'), dict(status='closed'), dict(origin='unknown'),
+])
+def test_non_user_session_never_inspected(monkeypatch, bad):
+    row = dict(session_id='42', status='alive', headless=False, origin='user', title='sensitive')
+    row.update(bad)
+    monkeypatch.setattr(cli, 'list_sessions', lambda: dict(sessions=[row], state='ready', alive=1))
+    monkeypatch.setattr(cli, '_command', lambda *_: pytest.fail('unexpected invoke'))
+    report = cli.session_report()
+    assert report['sessions'] == [] and report['alive'] == 0 and 'sensitive' not in str(report)
+    with pytest.raises(cli.JlcCliError, match='可见窗口'):
+        cli.inspect_session('42')
+
+
+async def test_inactive_diagnostic_is_not_an_mcp_escape(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, 'list_sessions', lambda: pytest.fail('unexpected list'))
+    server = create_server(Settings(tmp_path, 18767, 'offline'))
+    with pytest.raises(ToolError, match='可见窗口'):
+        await server.call_tool('jlceda_cli_sessions', {'include_inactive':True})

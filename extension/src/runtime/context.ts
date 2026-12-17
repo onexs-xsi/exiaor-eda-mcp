@@ -129,6 +129,10 @@ export function withoutNativeHandles(value: unknown): unknown {
 
 export function validatePath(path: string): void {
   if (!/^[a-z]+_[A-Za-z0-9]+\.[A-Za-z][A-Za-z0-9_]*$/.test(path)) throw new Error('Invalid official API path');
+  if ((path.startsWith('dmt_Project.') && !['dmt_Project.getCurrentProjectInfo',
+      'dmt_Project.getReadyState', 'dmt_Project.waitForReady'].includes(path))
+      || ['dmt_EditorControl.openDocument', 'lib_Cbb.openProjectInEditor'].includes(path))
+    throw new Error('Only the current project and open tabs are accessible. Use scoped document actions.');
   if (['constructor', 'prototype', '__proto__'].includes(path.split('.')[1])) throw new Error('Invalid method');
 }
 

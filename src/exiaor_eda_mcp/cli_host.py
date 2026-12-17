@@ -82,8 +82,8 @@ class EditorClient(PrivateClient):
             sid = jlc_cli._id(sid)
             _require(sid not in seen)
             seen.add(sid)
-            if row.get('status') == 'alive' and row.get('headless') is False:
-                _require(type(row.get('renderId')) is int and row.get('origin') in ('user', 'cli'))
+            if jlc_cli.user_window(row):
+                _require(type(row.get('renderId')) is int)
                 found[sid] = row['renderId']
         return found
 
@@ -107,7 +107,8 @@ class EditorClient(PrivateClient):
             self._private_window.select(rows)
         matches = [r for r in rows if str(r.get('sessionId')) == sid]
         if (len(matches) != 1 or matches[0].get('status') != 'alive'
-                or matches[0].get('renderId') != render):
+                or matches[0].get('renderId') != render
+                or (getattr(self, '_private_window', None) is None and not jlc_cli.user_window(matches[0]))):
             raise ValueError('The CLI window changed during project lookup')
         path = matches[0].get('path')
         if not isinstance(path, str) or not Path(path).is_absolute():

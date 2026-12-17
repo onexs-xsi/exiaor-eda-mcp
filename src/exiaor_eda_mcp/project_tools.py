@@ -55,7 +55,9 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
     async def jlceda_cli_sessions(include_inactive: StrictBool = False) -> dict[str, Any]:
-        """Diagnose JLCEDA Pro installation, bridge and live windows. Check state and message. By default only live visible windows are shown. Include inactive and hidden windows only for diagnosis."""
+        """Find only visible, user-opened JLCEDA windows. Hidden, CLI-created and closed windows are private."""
+        if include_inactive:
+            raise ToolError("只允许查询用户已打开的可见窗口。")
         return await asyncio.to_thread(_bounded, settings.directory, jlc_cli.session_report,
                                        include_inactive=include_inactive)
 

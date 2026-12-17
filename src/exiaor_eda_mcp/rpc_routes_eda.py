@@ -89,18 +89,6 @@ def _validate_api_call(service: Any, p: dict[str, Any]) -> dict[str, Any]:
     return p
 
 
-def _next_page(workspace):
-    page = workspace.get('project_page') or {}
-    return page if page.get('anchor') and 0 < page.get('end', 0) < page.get('total', 0) else None
-
-
-def _merge_projects(previous, result):
-    projects = {item['id']: item for item in previous['projects']}
-    for item in result['projects']:
-        projects[item['id']] = item
-    return {**result, 'projects': list(projects.values())}
-
-
 async def _selection(service: Any, p: dict[str, Any], *, replace: bool):
     for key in ('project_id', 'document_id', 'session'):
         if not isinstance(p.get(key), str) or not p[key].strip():
@@ -128,6 +116,9 @@ async def _selection(service: Any, p: dict[str, Any], *, replace: bool):
 
 
 async def _documents_list(service: Any, p: dict[str, Any]):
+    if p.get('load_more') or p.get('include_projects') or any(
+            key in p for key in ('project_offset', 'project_anchor', 'folder_id', 'workspace_id', 'team_id')):
+        raise ValueError('只允许查看当前窗口的工程和已打开的标签页。')
     if not p.get('session'):
         from . import dashboard
         from .workspace_discovery import discover_sessions
@@ -136,36 +127,15 @@ async def _documents_list(service: Any, p: dict[str, Any]):
             return await service.dispatch('documents.list', {**p, 'session': session})
 
         sessions = list(service.extensions)
-        if p.get('load_more'):
-            sessions = [s for s in sessions if _next_page(service.workspaces.get(s, {}))]
         result = await discover_sessions(sessions, fetch)
         return {**result, 'documents': dashboard.document_rows(service)}
     session = p['session']
-    previous = service.workspaces.get(session, {})
-    if p.get('load_more'):
-        page = _next_page(previous)
-        if not page:
-            raise ValueError('没有更多工程，请重新发现工程。')
-        p = {**p, 'include_projects': True, 'refresh': True, 'project_limit': 50,
-             'project_offset': page['end'], 'project_anchor': page['anchor']}
-    if not p.get('refresh', True) and session in service.workspaces:
-        return service.workspaces[session]
     if version(service.extensions[session].get('version', '0.0.0')) < (0, 1, 14):
         raise ValueError('Workspace discovery requires EDA runtime 0.1.14')
     result = await service.call(session, 'documents.list', {k: v for k, v in p.items() if not k.startswith('_')})
     if not isinstance(result, dict) or not isinstance(result.get('projects'), list):
         raise ValueError('EDA returned an invalid workspace inventory')
     result = _annotate_workspace_warnings(result)
-    if p.get('load_more'):
-        more = result.get('project_page') or {}
-        if (service.workspaces.get(session) is not previous or more.get('offset') != page['end']
-                or more.get('end', 0) <= page['end'] or more.get('total') != page['total']
-                or (previous.get('current') or {}).get('project_id') != (result.get('current') or {}).get('project_id')):
-            raise ValueError('工程目录已变化，请重新发现工程。')
-        result = _merge_projects(previous, result)
-    elif p.get('include_projects') is False and previous.get('project_page'):
-        # A focused MCP read must not reset the workbench's paged inventory.
-        return result
     service.workspaces[session] = result
     return result
 

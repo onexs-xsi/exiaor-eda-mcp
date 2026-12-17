@@ -249,6 +249,10 @@ def list_sessions() -> dict:
     return dict(result, alive=count, state="ready", message=f"桥接已连接，{count} 个可用窗口。请按会话 ID 选择。")
 
 
+def user_window(row):
+    return row.get("status") == "alive" and row.get("headless") is False and row.get("origin") == "user"
+
+
 def session_report(settings=None, *, include_inactive=False):
     """Standalone diagnosis uses only the official client."""
     try:
@@ -258,11 +262,12 @@ def session_report(settings=None, *, include_inactive=False):
                   "state": "error", "reason": exc.code, "message": str(exc)}
     result["transport"] = "official-cli"
     sessions = result["sessions"]
-    visible = [row for row in sessions if row["status"] == "alive" and row["headless"] is False]
+    visible = [row for row in sessions if user_window(row)]
     result["visible"] = len(visible)
     result["excluded"] = 0 if include_inactive else len(sessions) - len(visible)
     if not include_inactive:
         result["sessions"] = visible
+        result["alive"] = len(visible)
     if result.get("state") in ("ready", "no_windows"):
         result["state"] = "ready" if visible else "no_windows"
         result["message"] = (f"官方 CLI 已连接，{len(visible)} 个可见窗口。请按会话 ID 选择。"
@@ -318,9 +323,16 @@ def inspect_session(session_id: str, project_id: str | None = None, document_id:
     session_id = _id(session_id)
     if project_id is not None or document_id is not None:
         project_id, document_id = _id(project_id), _id(document_id)
+    def require_visible():
+        rows = list_sessions()["sessions"]
+        if not any(row["session_id"] == session_id and user_window(row) for row in rows):
+            raise JlcCliError("只能读取用户已打开的可见窗口，请刷新会话。", "window_not_visible")
+
+    require_visible()
     args = json.dumps({"project_id": project_id, "document_id": document_id})
     version, data = _command(["invoke", "--session", session_id, "--code", _INSPECT,
                               "--args", args, "--timeout", "12000"])
+    require_visible()
     if not isinstance(data, dict) or "project" not in data or not isinstance(data.get("schematics"), list):
         raise JlcCliError(_BAD_REPLY)
     project = _item(data["project"]) if data["project"] is not None else None

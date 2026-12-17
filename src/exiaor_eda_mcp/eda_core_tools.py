@@ -2,6 +2,7 @@
 from typing import Annotated, Any, Literal
 from pydantic import Field, StrictBool
 from mcp.types import ToolAnnotations
+from mcp.server.mcpserver.exceptions import ToolError
 
 from . import catalog, __version__
 from .mcp_models import WorkflowStep, JobOperation, payload
@@ -132,12 +133,12 @@ def register(registrar, settings, request):
         return await request(settings, 'job.submit', {'operation': 'documents.page_reorder', 'parameters': dict(session=session, project_id=project_id, schematic_id=schematic_id, document_id=document_id, page_ids=page_ids)})
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
-    async def eda_documents(session: str, project_id: str = '', include_projects: StrictBool = True) -> dict[str, Any]:
-        """List projects and their schematic/PCB pages for one EDA instance. Use include_projects=False for current window/tab checks to avoid an unrelated project catalog query. Select explicit project_id/document_id for engineering actions. Does not claim a document."""
-        parameters = dict(session=session, project_id=project_id)
-        if include_projects is False:
-            parameters['include_projects'] = False
-        return await request(settings, 'documents.list', parameters)
+    async def eda_documents(session: str, project_id: str = '', include_projects: StrictBool = False) -> dict[str, Any]:
+        """Read only this user's visible window, current project and open tabs. No catalog or automatic project opening."""
+        if include_projects or not session.strip():
+            raise ToolError('请指定已打开的用户窗口，不支持跨工程目录查询。')
+        return await request(settings, 'documents.list', dict(session=session, project_id=project_id,
+                                                              include_projects=False, refresh=True))
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
     async def eda_selection(session: str, project_id: str, document_id: str, details: StrictBool = False,

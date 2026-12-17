@@ -20,21 +20,23 @@ async def test_documents_schema_exposes_optional_boolean_catalog_option(routes):
     tool = next(tool for tool in await server.list_tools() if tool.name == 'eda_documents')
     schema = tool.input_schema
     assert schema['properties']['include_projects']['type'] == 'boolean'
-    assert schema['properties']['include_projects']['default'] is True
+    assert schema['properties']['include_projects']['default'] is False
     assert 'include_projects' not in schema.get('required', [])
 
 
-@pytest.mark.parametrize('extra', [{}, {'include_projects': True}])
-async def test_documents_default_keeps_original_backend_parameters(routes, extra):
+@pytest.mark.parametrize('args', [{'session':'s','include_projects':True}, {'session':' '}])
+async def test_documents_no_catalog_or_cross_window_discovery(routes, args):
+    server, calls = routes
+    with pytest.raises(Exception, match='用户窗口'):
+        await server.call_tool('eda_documents', args)
+    assert calls == []
+
+
+@pytest.mark.parametrize('extra', [{}, {'include_projects':False}])
+async def test_documents_false_omits_unrelated_project_catalog(routes, extra):
     server, calls = routes
     await server.call_tool('eda_documents', {'session': 's', 'project_id': 'p', **extra})
-    assert calls == [('documents.list', {'session': 's', 'project_id': 'p'})]
-
-
-async def test_documents_false_omits_unrelated_project_catalog(routes):
-    server, calls = routes
-    await server.call_tool('eda_documents', {'session': 's', 'project_id': 'p', 'include_projects': False})
-    assert calls == [('documents.list', {'session': 's', 'project_id': 'p', 'include_projects': False})]
+    assert calls == [('documents.list', {'session': 's', 'project_id': 'p', 'include_projects': False, 'refresh': True})]
 
 
 @pytest.mark.parametrize('invalid', ['false', 'true', 0, 1, None, [], {}])

@@ -126,7 +126,7 @@ export async function schematicNative(ctx: RuntimeContext, p: Data): Promise<Dat
   return result;
 }
 
-export async function listDocuments(ctx: RuntimeContext, p: Data): Promise<Data> {
+export async function listDocuments(ctx: RuntimeContext, _p: Data): Promise<Data> {
   const warnings: string[] = [];
   const current = await ctx.currentDocument();
   const optionalRead = async (path: string, args: unknown[] = []): Promise<unknown> => {
@@ -246,71 +246,21 @@ export async function listDocuments(ctx: RuntimeContext, p: Data): Promise<Data>
   if (current?.id && current?.project_id && !documents.has(`${current.project_id}\u0000${current.id}`)) {
     addDocument({ ...current, name: current.id, opened: true, active: true });
   }
-  let project_page: Data | undefined;
-  if (p.include_projects !== false) {
-    const limit = Math.max(1, Math.min(100, Number(p.project_limit) || 50));
-    const values = await optionalRead('dmt_Project.getAllProjectsUuid', [
-      textField(p.team_id) ?? textField(projectInfo.teamUuid) ?? undefined,
-      textField(p.folder_id) ?? undefined, textField(p.workspace_id) ?? undefined,
-    ]);
-    const ids = Array.isArray(values) ? [...new Set(values.filter((id): id is string => typeof id === 'string' && !!id))] : [];
-    const offset = Number(p.project_offset ?? 0);
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > ids.length ||
-        (offset && (!p.project_anchor || ids[offset - 1] !== p.project_anchor)))
-      throw new Error('工程列表已变化，请重新发现工程。');
-    const end = Math.min(offset + Math.floor(limit), ids.length);
-    if (Array.isArray(values)) {
-      project_page = { offset, end, total: ids.length, anchor: ids[end - 1] };
-      if (ids.length > end) warnings.push(`仅列出前 ${end} 个项目，共 ${ids.length} 个项目。`);
-    }
-    const needed = [...new Set([...projects.keys(), ...ids.slice(offset, end)])]
-      .filter(id => id !== currentProjectId);
-    await mapReads(needed, async id => {
-      const info = objectData(await optionalRead('dmt_Project.getProjectInfo', [id]));
-      const existing = projects.get(id);
-      if (existing) {
-        existing.name = textField(info.friendlyName) ?? existing.name;
-        existing.team_id = textField(info.teamUuid) ?? existing.team_id;
-      } else addProject({ ...info, uuid: id });
-    });
-  }
+  // Only the current project and open tabs belong to this window.
   const after = await ctx.currentDocument();
   if (after?.id !== current?.id || after?.project_id !== current?.project_id) {
     throw new Error('EDA 焦点在读取文档列表期间发生变化，请刷新列表。');
   }
-  return { current, projects: [...projects.values()], tabs, warnings, ...(project_page ? { project_page } : {}) };
+  return { current, projects: [...projects.values()], tabs, warnings };
 }
 
 export async function activateDocument(ctx: RuntimeContext, p: Data): Promise<Data> {
   const id = textField(p.document_id), projectId = textField(p.project_id), tabId = textField(p.tab_id);
   if (!id) throw new Error('document_id 必须是明确的图页或 PCB UUID。');
-  let listing = await listDocuments(ctx, { include_projects: false });
-  let projects = listing.projects as Data[];
-  let matches = projects.flatMap(project => project.documents as Data[])
+  const listing = await listDocuments(ctx, { include_projects: false });
+  const projects = listing.projects as Data[];
+  const matches = projects.flatMap(project => project.documents as Data[])
     .filter(doc => doc.id === id && (!projectId || doc.project_id === projectId) && (!tabId || doc.tab_id === tabId));
-  const coldStart = (value: Data): boolean => objectData(value.current).type === -1
-    && !objectData(value.current).project_id && Array.isArray(value.projects) && value.projects.length === 0
-    && Array.isArray(value.tabs) && value.tabs.length > 0 && value.tabs.every((tab: Data) => tab.type === -1);
-  if (!matches.length && projectId && coldStart(listing)) {
-    const requested = objectData(await ctx.invoke('dmt_Project.getProjectInfo', [projectId]));
-    if (requested.uuid !== projectId) throw new Error('Requested project identity could not be verified; no project was opened.');
-    // Only an empty start page may open a project. Never switch away from any
-    // engineering/library tab or an already active project as a routing shortcut.
-    if (!coldStart(await listDocuments(ctx, { include_projects: false })))
-      throw new Error('EDA left the empty start page; no project was opened.');
-    if (await eda.dmt_Project.openProject(projectId) !== true)
-      throw new Error('EDA did not confirm opening the requested project; do not replay the open call.');
-    await nativeReady(ctx, projectId);
-    for (let attempt = 0; attempt < 12; attempt++) {
-      listing = await listDocuments(ctx, { include_projects: false });
-      projects = listing.projects as Data[];
-      matches = projects.flatMap(project => project.documents as Data[])
-        .filter(doc => doc.id === id && doc.project_id === projectId && (!tabId || doc.tab_id === tabId));
-      if (matches.length) break;
-      await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`otool-project-ready-${Date.now()}-${attempt}`, 100, resolve,
-        () => reject(new Error('EXIAOR stopped while waiting for the opened project; do not replay openProject.'))));
-    }
-  }
   if (matches.length !== 1) {
     throw new Error(matches.length ? '文档目标不唯一，请同时指定 project_id 和 document_id。'
       : '目标不在当前项目或已打开的标签页中。请先在 EDA 打开对应项目，再刷新列表。');

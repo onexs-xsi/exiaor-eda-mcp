@@ -59,6 +59,8 @@ def _inspection():
 
 
 def test_query_is_fixed_and_only_scoped_read_returns_evidence(monkeypatch):
+    monkeypatch.setattr(cli, "list_sessions", lambda: dict(sessions=[dict(
+        session_id="s1", status="alive", headless=False, origin="user")]))
     data = _inspection()
     calls = []
 
@@ -92,6 +94,8 @@ def test_query_is_fixed_and_only_scoped_read_returns_evidence(monkeypatch):
     {"source": _source() + "|\n" + _source()}, {"source": "private malformed source"},
 ])
 def test_focus_or_source_mismatch_is_an_error(monkeypatch, patch):
+    monkeypatch.setattr(cli, "list_sessions", lambda: dict(sessions=[dict(
+        session_id="s1", status="alive", headless=False, origin="user")]))
     monkeypatch.setattr(cli, "_command", lambda args: ("4.1.126", {**_inspection(), **patch}))
     with pytest.raises(cli.JlcCliError) as exc:
         cli.inspect_session("s1", "project", "page")
