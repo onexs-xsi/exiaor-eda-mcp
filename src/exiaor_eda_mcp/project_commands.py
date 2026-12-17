@@ -119,7 +119,7 @@ def project_command(argv, profile):
             if args.report_dir:
                 export_report(result, args.report_dir)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
-        return {'failed': 1, 'error': 2, 'bridge_mismatch': 2, 'incomplete': 3}.get(result.get('state'), 0)
+        return {'failed': 1, 'blocked': 1, 'error': 2, 'bridge_mismatch': 2, 'incomplete': 3}.get(result.get('state'), 0)
     except jlc_cli.JlcCliError as exc:
         print(json.dumps({'state': 'error', 'reason': exc.code, 'message': str(exc)}, ensure_ascii=False))
         return 2

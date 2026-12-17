@@ -10,6 +10,7 @@ from pydantic import Field, ValidationError, model_validator
 from . import (copy_steps, eprj3, jlc_hidden as host, project_assets as assets, project_edit,
                project_net_diff, project_pages, project_proof)
 from .build_info import runtime_build_info
+from .project_checks import Intent
 from .cli_host import adapter_source
 from .mcp_models import Contract, Identifier, payload
 from .project_edit_session import CopyError
@@ -30,6 +31,7 @@ class Block(Contract):
 
 
 class Request(Contract):
+    checks: Intent | None = None
     layout: project_pages.Layout | None = None
     edits: list[Block] = Field(default_factory=list, max_length=24)
 
@@ -83,9 +85,12 @@ def prepare(source, files, request, seed):
 def edit_blocks(profile, name, files, targets, check, cancel, version, deadline):
     exports = project_net_diff.BlockExports(deadline)
     reviewed, receipts, last = [], [], {}
-    verified = {}
+    verified, spent = {}, {}
     for visit, (doc, module) in enumerate(targets, 1):
         check()
+        start = monotonic()
+        exports.deadline = min(deadline, start + 600 - spent.get(doc, 0))
+        host.checkpoint(cancel, exports.deadline)
         with TemporaryDirectory(prefix='exiaor-block-') as tmp:
             root = Path(tmp)/'input'
             assets.write(files, root)
@@ -98,6 +103,8 @@ def edit_blocks(profile, name, files, targets, check, cancel, version, deadline)
                                                           _transaction=exports)
             except CopyError as exc:
                 raise CopyError(f'Block {visit}: {exc}') from None
+        host.checkpoint(cancel, exports.deadline)
+        spent[doc] = spent.get(doc, 0) + monotonic() - start
         if (result['eda_version'] != version or result['state'] != 'planned'
                 or hashlib.sha256(raw).hexdigest() != result['verified_page_sha256']
                 or len(result['step_receipts']) != len(module['steps'])):
@@ -157,7 +164,8 @@ def deliver(profile, path, data, *, token=None, output=None, allow_remove=False,
         reviewed, receipts, last = edit_blocks(profile, source.name, prepared, targets, check, cancel,
                                                before['version'], deadline)
         check()
-        after = project_proof.measure(source.name, prepared, cancel, deadline, visual=True)
+        options = {'intent': request['checks']} if 'checks' in request else {}
+        after = project_proof.measure(source.name, prepared, cancel, deadline, visual=True, **options)
     changed = {doc for doc,_ in targets} | set(request.get('layout', {}).get('remove_ids',[]))
     delta = project_proof.compare(before, after, changed, last)
     current = assets.manifest(prepared)
@@ -168,6 +176,14 @@ def deliver(profile, path, data, *, token=None, output=None, allow_remove=False,
                 default_page_id=metadata['config'].get('defaultSheet'), edits=reviewed, changed_files=differences,
                 project_files=sorted(k for k in current if not k.endswith('/')), net_changes=delta,
                 electrical=after['electrical'], pdf_labels=after['labels'])
+    check()
+    if 'checks' in request:
+        plan['checks'] = after['checks']
+        if not plan['checks']['matched']:
+            if token:
+                raise CopyError('Electrical requirements did not match. No package published')
+            return dict(state='blocked', plan=plan, source_unchanged=assets.manifest(assets.scan(source)) == previous,
+                        reason='design_mismatch')
     expected = signature+fingerprint(plan)[:32]
     if token and expected != token:
         raise CopyError('Native result differs from the reviewed project. No package published')
@@ -179,7 +195,7 @@ def deliver(profile, path, data, *, token=None, output=None, allow_remove=False,
                     layout_review_required=any(s['needs_layout'] for b in reviewed for s in b['plan']['steps']),
                     label_review_required=any(r['review_required'] for rows in after['labels'].values() for r in rows),
                     scope='All saved local project files. Schematic checks cover manufacturing pins. '
-                          'No ERC, PCB synchronization, hierarchy expansion or linked external assets.')
+                          'Only requested schematic checks. No board synchronization, hierarchy expansion or linked assets.')
     if runtime_build_info()['source_sha256'] != build:
         raise CopyError('The project editor build changed during execution')
     check()

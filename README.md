@@ -260,7 +260,27 @@ $preview.plan | ConvertTo-Json -Depth 45
 - `edits` 按顺序执行，可按 A → B → A 的顺序再次编辑同一图页，重访前检查上次已验证的内容。已有页用 `document_id`，在本次布局中新建的页用 `new_page` 标题。每段至少 1 步，同一页累计最多 12 步，总计最多 24 步。每页编辑限时 600 秒，整项事务限时 2,400 秒，复杂操作可能先达到时间限制。
 - 每次预览或应用独立启动校验。连续编辑多页时，只有前一步导出的原理图清单、全部图页内容与顺序以及 EDA 版本完全匹配，下一页才沿用该网表作为编辑前的对照。编辑后重新导出，交付前再用完整工程独立复核。核对窗口归属或关闭状态失败时停止交付。
 - 核对 `plan.project_files`、`changed_files`、`edits` 和 `approvals`。查看 `electrical.pages` 各页制造引脚和标记，`electrical.shared_nets` 按原理图汇总分布在多页的同名制造网络，`net_changes` 列出端点、实例变化和排除项。未编辑页的端点或制造身份意外改变时会拒绝交付。重复位号、共享实例或无法核实的器件范围可能阻止导出。
-- `pdf_labels` 将保存的线网名可见性与实际导出 PDF 中的独立文本行比对。出现 `label_review_required` 或 `layout_review_required` 时请复查图面。同名端口文字、字形转曲或拆分文本都可能影响匹配。总线和端口计数仅供定位，不能据此推断层次连接。板卡、PCB、拼板、规则、变体、设置和附件随工程保留，交付时不执行 PCB 同步或 ERC。
+- `pdf_labels` 将保存的线网名可见性与实际导出 PDF 中的独立文本行比对。出现 `label_review_required` 或 `layout_review_required` 时请复查图面。同名端口文字、字形转曲或拆分文本都可能影响匹配。总线和端口计数仅供定位，不能据此推断层次连接。板卡、PCB、拼板、规则、变体、设置和附件随工程保留，交付时不执行 PCB 同步。可在工程输入中增加 `checks` 调用原生原理图规则检查。
+
+#### 声明交付所需的网络和器件
+
+将以下字段与 `layout`、`edits` 放在同一层。只核对已保存的工程时，可以单独提交 `checks`。请换成实际原理图 ID 和设计要求。
+
+```json
+{
+  "checks": {
+    "schematic_id": "replace_with_schematic_id",
+    "pins": {"R1.1": "VCC", "R1.2": "VOUT"},
+    "devices": {"R1": {"supplier": "C22775", "footprint": "R0603", "bom": true}},
+    "native_drc": "report"
+  }
+}
+```
+
+- `pins` 用位号和引脚编号定位，空字符串要求该制造引脚存在且未分配网络，不能证明已有 NC 标记。`exact: true` 要求列出该原理图的全部制造引脚，并拒绝排除在制造网表之外的器件。器件还可声明 `manufacturer_part`、`value` 和 `pin_names`，按导出的实际文本逐项核对。
+- `native_drc` 默认关闭。`report` 在隔离窗口调用原生原理图 DRC 并列出计数，有告警也可交付。`clean` 要求完整且没有违规。请查看 `plan.checks`。指定的要求不满足时，预览返回 `blocked`，没有审批令牌。规则计数和制造网表不能验证全部电路功能。
+- `electrical.signals` 分原理图列出端口方向、电源标志和实测引脚页。仅在已识别的符号中标注方向。多个输出端口、缺少跨页接点等会提示人工检查。同名端口不证明层次连接。
+- MCP 请求 `eda_sessions` 可对照 `mcp_version`、后台 `version` 和 `reconnect_required`。工作台显示最近五分钟主动查询过状态的新客户端版本。没有版本记录时不能推断所有客户端都已切换。
 
 确认后按 `plan.approvals` 选择对应选项。此例只需批准连接变化。输出目录必须在原工程外且尚不存在。
 

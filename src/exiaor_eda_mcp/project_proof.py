@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from . import eprj3, jlc_hidden as host, jlc_review, project_assets, project_edit, project_net_diff, project_pages
 from .project_edit_session import CopyError
+from . import project_checks
 
 
 def pdf_labels(page, data, pdf):
@@ -38,10 +39,13 @@ def page_nets(report, files, groups):
         attrs = eprj3._attrs(rows, {'Symbol','Global Net Name','Name'})
         for pid in rows.get('COMPONENT', {}):
             values = attrs[pid]
-            kind = eprj3._meta(docs['SYMBOL'].get(values.get('Symbol'), {})).get('docType')
+            symbol = eprj3._meta(docs['SYMBOL'].get(values.get('Symbol'), {}))
+            kind = symbol.get('docType')
             if kind in (18,19) or values.get('Global Net Name'):
                 markers.append(dict(kind={18:'flag',19:'port'}.get(kind,'marker'),
                                     name=values.get('Global Net Name') or values.get('Name')))
+                if kind == 19 and symbol.get('title') in ('Netport-IN', 'Netport-OUT', 'Netport-BI'):
+                    markers[-1]['direction'] = symbol['title'].split('-')[-1]
         refs = sorted(c['ref'] for c in page['components'])
         pins = {k:v for k,v in groups[group]['pins'].items() if k.split('.')[0] in refs}
         for terminal, net in pins.items():
@@ -52,10 +56,10 @@ def page_nets(report, files, groups):
                            buses=len(rows.get('BUS', {})), port_records=len(rows.get('PORT', {}))))
     shared = [dict(schematic_id=group, net=net, pages={k:sorted(v) for k,v in items.items()})
               for (group,net),items in sorted(endpoints.items()) if len(items) > 1]
-    return dict(pages=result, shared_nets=shared)
+    return dict(pages=result, shared_nets=shared, signals=project_checks.signals(result))
 
 
-def measure(name, files, cancel, deadline, *, visual=False):
+def measure(name, files, cancel, deadline, *, visual=False, intent=None):
     with TemporaryDirectory(prefix='exiaor-inspect-') as tmp:
         root = Path(tmp)/'native'
         project_assets.write(files, root)
@@ -68,6 +72,9 @@ def measure(name, files, cancel, deadline, *, visual=False):
             formats = ('pdf','netlist') if visual else ('netlist',)
             jlc_review._inspect(invoke, report, formats, exports, None,
                                 check_tree=lambda tree: project_pages.check_tree(tree, data))
+            native = None
+            if intent and intent.get('native_drc', 'off') != 'off':
+                native = project_checks.native(invoke, report, intent)
         closed = project_edit._inspect(index)
         expected = {p['id']:p['sha256'] for p in report['pages']}
         if {p['id']:p['sha256'] for p in closed['pages']} != expected:
@@ -77,7 +84,11 @@ def measure(name, files, cancel, deadline, *, visual=False):
     if visual:
         for n,page in enumerate(report['pages'],1):
             labels[page['id']] = pdf_labels(page, files[page['file']], exports[f'page-{n:03d}.pdf'])
-    return dict(version=version, groups=groups, electrical=page_nets(report,files,groups),
+    checks = None
+    if intent:
+        inventory = project_checks.devices(report, exports, intent['schematic_id'])
+        checks = project_checks.evaluate(intent, groups, inventory, native)
+    return dict(version=version, checks=checks, groups=groups, electrical=page_nets(report,files,groups),
                 labels=labels, verified_pages=expected, fingerprint=report['fingerprint'])
 
 

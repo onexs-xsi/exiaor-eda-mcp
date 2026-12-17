@@ -30,7 +30,7 @@ def _bounded(directory, function, *args, **kwargs):
                 packed[key] = result[key]
         if function in (project_edit.edit,project_delivery.deliver):
             # Keep retrieval and handoff possible even when the plan exceeds the response budget.
-            for key in ('document_id', 'review_token', 'output', 'output_fingerprint', 'verified_page_sha256',
+            for key in ('reason', 'document_id', 'review_token', 'output', 'output_fingerprint', 'verified_page_sha256',
                         'source_unchanged', 'private_window_closed', 'receipt_sha256', 'source_fingerprint',
                         'net_display_review', 'layout_review_required', 'label_review_required', 'native_verified',
                         'source_manifest_sha256', 'output_manifest_sha256', 'private_windows_closed', 'receipt'):
@@ -179,7 +179,8 @@ def register(registrar, settings, request):
         Ordered edits may revisit a document_id or new_page title (12 steps per page, 24 total). Preview executes on temporary
         copies. Inspect all files, steps, pins, PDF evidence and approvals via artifact_slice if needed. After
         approval resend the same changes with review_token, NEW output_dir and the exact plan.approvals flags.
-        Use eprj3_audit on output_dir with the independent receipt_sha256. No PCB sync or ERC."""
+        Use eprj3_audit on output_dir with the independent receipt_sha256. Optional checks: schematic_id, pins {ref.pin: net}, devices {ref:
+        {supplier, footprint, pin_names}}, exact, native_drc (report or clean). Mismatches block delivery."""
         cancel = Event()
         try:
             return await asyncio.to_thread(
