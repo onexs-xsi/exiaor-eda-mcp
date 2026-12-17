@@ -258,6 +258,7 @@ $preview.plan | ConvertTo-Json -Depth 45
 
 - `layout` 可省略。提供时，按最终顺序列出指定原理图的图页。已有页用 `document_id` 和新标题，新增页只填 `name`。原页必须保留或在 `remove_ids` 中明确列出。删除图页须同时批准移除和连接变化。删除默认页时指定新的 `default_page` 标题。
 - `edits` 按顺序执行，每张目标页只能出现一次。已有页用 `document_id`，在本次布局中新建的页用 `new_page` 标题。每页 1 至 12 步，总计最多 24 步。每页编辑限时 600 秒，整项事务限时 2,400 秒，复杂操作可能先达到时间限制。
+- 每次预览或应用独立启动校验。连续编辑多页时，只有前一步导出的原理图清单、全部图页内容与顺序以及 EDA 版本完全匹配，下一页才沿用该网表作为编辑前的对照。编辑后重新导出，交付前再用完整工程独立复核。核对窗口归属或关闭状态失败时停止交付。
 - 核对 `plan.project_files`、`changed_files`、`edits` 和 `approvals`。查看 `electrical.pages` 各页制造引脚和标记，`electrical.shared_nets` 按原理图汇总分布在多页的同名制造网络，`net_changes` 列出端点、实例变化和排除项。未编辑页的端点或制造身份意外改变时会拒绝交付。重复位号、共享实例或无法核实的器件范围可能阻止导出。
 - `pdf_labels` 将保存的线网名可见性与实际导出 PDF 中的独立文本行比对。出现 `label_review_required` 或 `layout_review_required` 时请复查图面。同名端口文字、字形转曲或拆分文本都可能影响匹配。总线和端口计数仅供定位，不能据此推断层次连接。板卡、PCB、拼板、规则、变体、设置和附件随工程保留，交付时不执行 PCB 同步或 ERC。
 
@@ -358,7 +359,7 @@ $request | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 .\preview.json
 & $eda eprj3-diff --source .\empty --copy .\divider
 ```
 
-`eprj3_diff(source, copy)` 通过两个隔离窗口重新读取各张图页、按原理图导出官方制造网表。允许输入已保存且只有画布和页信息的空白页。两侧都必须保留有效的目录工程索引。每侧最多 16 页，执行时需要官方 CLI。
+`eprj3_diff(source, copy)` 通过两个隔离窗口重新读取各张图页、按原理图导出官方制造网表。两个窗口共用本次验签的私有 CLI 进程，各自检查窗口编号、渲染进程编号和副本路径。允许输入已保存且只有画布和页信息的空白页。两侧都必须保留有效的目录工程索引。每侧最多 16 页，执行时需要官方 CLI。
 
 结果为 `state=compared` 时，请查看 `coverage.changed_terminals` 和 `groups`。按原理图 UUID 分组，同名的不同原理图不会合并。每个分组内的 `pins` 按位号和引脚号列出网络变化，`instances` 比较器件 Unique ID，`excluded_before` 和 `excluded_after` 列出未转入 PCB 的位号。未出现的端点为 `null`，存在但网络名为空的端点为 `""`。相同网名不证明电气规则通过。若仅需离线核对文件和回执，使用 `eprj3-verify`。
 

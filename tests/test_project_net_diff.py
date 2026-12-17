@@ -102,3 +102,71 @@ def test_blank_input_and_module_example(tmp_path):
     example=json.loads((root/'voltage_divider.json').read_bytes())
     assert project_edit.validate(example)==example
     assert [s['operation'] for s in example['steps']]==['place','connect','markers']
+
+
+def test_block_exports_reuse_only_the_immediately_preceding_result(pair, exports):
+    from time import monotonic
+    deadline = monotonic()+20
+    transaction = nets.BlockExports(deadline)
+    def sample(index, initial, current=transaction):
+        return current.snapshot(index, project_edit._inspect(index), None, deadline, '4.1.128', initial)[1]
+
+    first = sample(pair[0], False)
+    group = next(iter(first))
+    first[group]['pins'].clear()
+    prior = sample(pair[1], True)
+    assert len(exports) == 1 and prior[group]['pins']['TP1.1'] == 'ONE'
+    assert sample(pair[1], True)[group]['pins']['TP1.1'] == 'TWO'
+    assert len(exports) == 2
+    sample(pair[0], False)
+    sample(pair[0], False)
+    sample(pair[1], True, nets.BlockExports(deadline))
+    assert len(exports) == 5
+
+
+@pytest.mark.parametrize('change', ['digest','order','path','title','schematic','version','deadline','cancel'])
+def test_changed_block_inputs_miss_or_reject_previous_export(change, monkeypatch):
+    from copy import deepcopy
+    from time import monotonic
+    calls = []
+    version = '4.1.128'
+    def export(index, report, cancel, deadline):
+        calls.append(index)
+        return version, {'a':dict(pins={},excluded=[],parts={})}
+
+    monkeypatch.setattr(nets, '_snapshot', export)
+    deadline = monotonic()+20
+    transaction = nets.BlockExports(deadline)
+    original = dict(schematics=[{'id':'a','name':'main'}], pages=[
+        dict(id=uid,file=f'sch/a/{uid}.esch2',sha256=uid*64,schematic='a',name=uid) for uid in '12'])
+    event = Event()
+    transaction.snapshot('first', original, event, deadline, version, False)
+    other = deepcopy(original)
+    sibling = other['pages'][1]
+    if change == 'digest':
+        sibling['sha256'] = '0'*64
+    elif change == 'order':
+        other['pages'].reverse()
+    elif change == 'path':
+        sibling['file'] = 'sch/a/new.esch2'
+    elif change == 'title':
+        sibling['name'] = 'new'
+    elif change == 'schematic':
+        other['schematics'][0]['name'] = 'new'
+    elif change == 'deadline':
+        transaction.deadline = 0
+    elif change == 'cancel':
+        event.set()
+
+    if change == 'version':
+        with pytest.raises(ValueError, match='version'):
+            transaction.snapshot('second', other, event, deadline, 'other', True)
+    elif change in ('deadline','cancel'):
+        with pytest.raises(jlc_cli.JlcCliError) as err:
+            transaction.snapshot('second', other, event, deadline, version, True)
+        assert err.value.code == ('cancelled' if change == 'cancel' else 'time_limit')
+        assert calls == ['first']
+        return
+    else:
+        transaction.snapshot('second', other, event, deadline, version, True)
+    assert calls == ['first','second']

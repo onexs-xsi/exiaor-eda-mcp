@@ -1,4 +1,5 @@
 """Compare verified manufacturing endpoints of every schematic in two saved projects."""
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -21,6 +22,30 @@ def _snapshot(source, report, cancel, deadline):
         clean = [{k:v for k,v in page.items() if k != 'editor'} for page in report['pages']]
         project_edit._compare({**report, 'pages':clean}, observed)
     return version, groups_from_exports(report, files)
+
+
+class BlockExports:
+    """Carry the last verified schematic-only export to the next block of one delivery."""
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.previous = None
+
+    def snapshot(self, index, report, cancel, deadline, version, initial):
+        host.checkpoint(cancel, min(deadline, self.deadline))
+        # These are all inputs to jlc_review._copy, including ordered sheet paths,
+        # byte digests and embedded libraries. The editor may reserialize its own
+        # unrelated window settings, which the exporter never receives.
+        key = fingerprint([version, report['schematics'], report['pages']])
+        previous, self.previous = self.previous, None
+        if initial and previous is not None and previous[0] == key:
+            return version, previous[1]
+        # Always obtain a new native export after editing, even for a no-op.
+        actual, groups = _snapshot(index, report, cancel, min(deadline, self.deadline))
+        if actual != version:
+            raise CopyError('Editor version changed between project blocks')
+        if not initial:
+            self.previous = key, deepcopy(groups)
+        return actual, groups
 
 
 def groups_from_exports(report, files):

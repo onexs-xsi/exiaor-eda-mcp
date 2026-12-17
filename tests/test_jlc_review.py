@@ -183,3 +183,25 @@ async def test_cli_does_not_accept_plugin_session(tmp_path):
     tools = {t.name: t for t in await create_server(Settings(tmp_path, 0, 'test')).list_tools()}
     assert 'plugin_session' not in tools['jlceda_cli_inspect'].input_schema['properties']
     assert not any(t.startswith('extension_') for t in tools)
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_check_tree_uses_both_native_identity_observations(demo, editor, changed):
+    report = review.analyze_project(demo)
+    report['exports'] = []
+    checks = []
+    def validate(tree):
+        checks.append(tree['project']['id'])
+        if changed and len(checks) == 2:
+            raise ValueError('Renamed page')
+
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=demo.parent.parent) as temporary:
+        index = review._copy(demo, report, Path(temporary))
+        with host.renderer(index, None, monotonic()+5) as (_, invoke):
+            if changed:
+                with pytest.raises(ValueError, match='Renamed page'):
+                    review._inspect(invoke, report, (), {}, None, check_tree=validate)
+            else:
+                review._inspect(invoke, report, (), {}, None, check_tree=validate)
+    assert checks == ['proj', 'proj'] and editor['calls'].count(host._TREE) == 2

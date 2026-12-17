@@ -65,10 +65,9 @@ def measure(name, files, cancel, deadline, *, visual=False):
         report['exports'] = []
         exports = {}
         with host.renderer(index, cancel, deadline) as (version, invoke):
-            project_pages.check_tree(invoke(host._TREE), data)
             formats = ('pdf','netlist') if visual else ('netlist',)
-            jlc_review._inspect(invoke, report, formats, exports, None)
-            project_pages.check_tree(invoke(host._TREE), data)
+            jlc_review._inspect(invoke, report, formats, exports, None,
+                                check_tree=lambda tree: project_pages.check_tree(tree, data))
         closed = project_edit._inspect(index)
         expected = {p['id']:p['sha256'] for p in report['pages']}
         if {p['id']:p['sha256'] for p in closed['pages']} != expected:

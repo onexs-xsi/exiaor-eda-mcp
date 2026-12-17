@@ -173,8 +173,10 @@ def _publish(index, completed, destination, source, evidence, authorized):
 
 
 def edit(profile, path, document, *, data=None, token=None, output=None, allow_remove=False,
-         allow_connectivity=False, cancel=None, expected_source_fingerprint=None, _transaction=False):
+         allow_connectivity=False, cancel=None, expected_source_fingerprint=None, _transaction=None):
     deadline = monotonic() + 600
+    if _transaction is not None:
+        deadline = min(deadline, _transaction.deadline)
     grant = identity(profile)
     def authorized():
         return bool(grant and (cancel is None or not cancel.is_set()) and monotonic() < deadline
@@ -238,7 +240,7 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
                         source_fingerprint=original['fingerprint'], source_page_sha256=page['sha256'])
             result = asyncio.run(project_edit_session.run(
                 window, private / 'service', authorized, deadline, base, project, tab,
-                request, token, allow_remove, allow_connectivity))
+                request, token, allow_remove, allow_connectivity, _transaction))
             host.checkpoint(cancel, deadline)
             if token is not None or module:
                 # Before closing the renderer, pin the exact bytes that passed native readback.
@@ -256,7 +258,7 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
             raise CopyError('Original index or schematic sheets changed during the operation')
         evidence = dict(**base, **result, **_display_review(result), source_unchanged=True, private_window_closed=True,
                         scope='Schematic sheets only. No PCB, attachments, settings or unsaved editor changes.')
-        if _transaction:
+        if _transaction is not None:
             if not module or destination or token:
                 raise CopyError('Expected a disposable project block')
             return evidence, page['file'], eprj3.read_sheet(index.parent/page['file'])

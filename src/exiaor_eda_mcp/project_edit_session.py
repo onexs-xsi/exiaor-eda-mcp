@@ -107,7 +107,8 @@ async def _inventory(service, client, target):
                 graphics=graphics, annotations=labels, inventory=result)
 
 
-async def run(window, root, authorized, deadline, base, project, tab, request, token, allow_remove, allow_connectivity):
+async def run(window, root, authorized, deadline, base, project, tab, request, token,
+              allow_remove, allow_connectivity, exports=None):
     from .service import Service
     if not authorized():
         raise PermissionError('Authorization withdrawn before copy inspection')
@@ -133,7 +134,7 @@ async def run(window, root, authorized, deadline, base, project, tab, request, t
         from . import copy_steps
         if operation in copy_steps.OPERATIONS:
             from .copy_module import ModuleEditor, run as run_module
-            editor = ModuleEditor(service, client, target, base, authorized, deadline, window.index)
+            editor = ModuleEditor(service, client, target, base, authorized, deadline, window.index, exports)
             return await run_module(editor, request, token, allow_connectivity)
         report, status = await fixed(service, client, target, request, base, authorized, deadline,
                                      token, allow_remove, allow_connectivity)

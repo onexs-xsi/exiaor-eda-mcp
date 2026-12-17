@@ -138,8 +138,15 @@ def _collect(report, files, data, prefix, scope=None):
                                       bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(), **details))
 
 
-def _inspect(invoke, report, formats, files, progress):
-    project = _tree(invoke(host._TREE), report)
+def _inspect(invoke, report, formats, files, progress, *, check_tree=None):
+    def inspect_tree():
+        tree = invoke(host._TREE)
+        project = _tree(tree, report)
+        if check_tree:
+            check_tree(tree)
+        return project
+
+    project = inspect_tree()
     graphics = [k for k in GRAPHICS if k in formats]
     groups = [k for k in GROUP if k in formats]
     parts = defaultdict(list)
@@ -158,7 +165,7 @@ def _inspect(invoke, report, formats, files, progress):
             scope = _scope(parts[group], groups)
             data = _read(invoke, host._GROUP, project, page, groups)
             _collect(report, files, data, f'schematic-{n:03d}', scope)
-    if _tree(invoke(host._TREE), report) != project:
+    if inspect_tree() != project:
         raise cli.JlcCliError('复核期间工程身份变更。', 'project_mismatch')
 
 

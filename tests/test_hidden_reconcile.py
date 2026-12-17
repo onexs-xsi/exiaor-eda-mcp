@@ -5,7 +5,7 @@ import pytest
 from exiaor_eda_mcp import jlc_cli as cli, jlc_hidden as host
 
 
-@pytest.mark.parametrize('mode', ['list', 'tree', 'page', 'changed', 'close', 'missing', 'late'])
+@pytest.mark.parametrize('mode', ['list', 'idle', 'tree', 'page', 'changed', 'close', 'missing', 'late'])
 def test_timeout_only_repeats_read_only_probes(tmp_path, monkeypatch, mode):
     index = tmp_path/'private.eprj3'
     row = dict(sessionId='123', renderId=8, headless=True, origin='cli', path=str(index), status='alive')
@@ -14,6 +14,8 @@ def test_timeout_only_repeats_read_only_probes(tmp_path, monkeypatch, mode):
         op = name.removeprefix('session.')
         calls.append(op)
         if op == 'list':
+            if mode == 'idle' and calls[-2:] == ['invoke', 'list']:
+                raise cli.JlcCliError('process gone', 'process_exit')
             if mode == 'list' and len(calls) == 1:
                 raise cli.JlcCliError('timeout', 'timeout')
             if 'open' not in calls or mode == 'missing' and 'close' in calls:
@@ -131,3 +133,28 @@ def test_renderer_timeout_error_does_not_echo_payload(monkeypatch):
         client.request('session.list', {})
     assert exc.value.code == 'request_timeout'
     assert 'private data' not in str(exc.value)
+
+
+def test_cancellation_during_startup_still_destroys_only_owned_renderer(monkeypatch, tmp_path):
+    from threading import Event
+    index = tmp_path/'editor.eprj3'
+    cancel = Event()
+    row = dict(sessionId='111', renderId=3, headless=True, origin='cli', path=str(index), status='alive')
+    calls = []
+    def command(self, stage, name, **fields):
+        calls.append(name)
+        if name == 'session.list':
+            return [row.copy()] if 'open' in calls else []
+        if name == 'open':
+            self.version = '4.1.128'
+            return row.copy()
+        assert name == 'session.close' and fields == dict(session='111', destroy=True)
+        row['status'] = 'closed'
+        return row.copy()
+    monkeypatch.setattr(host._Channel, 'command', command)
+    monkeypatch.setattr(host, 'sleep', lambda _: cancel.set())
+    with pytest.raises(cli.JlcCliError) as exc:
+        with host.renderer(index, cancel, monotonic()+10) as (_,invoke):
+            invoke(host._TREE)
+    assert exc.value.code == 'cancelled'
+    assert calls == ['session.list','open','session.list','session.close','session.list']

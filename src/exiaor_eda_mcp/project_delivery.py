@@ -7,7 +7,8 @@ from time import monotonic
 
 from pydantic import Field, ValidationError, model_validator
 
-from . import copy_steps, eprj3, jlc_hidden as host, project_assets as assets, project_edit, project_pages, project_proof
+from . import (copy_steps, eprj3, jlc_hidden as host, project_assets as assets, project_edit,
+               project_net_diff, project_pages, project_proof)
 from .build_info import runtime_build_info
 from .cli_host import adapter_source
 from .mcp_models import Contract, Identifier, payload
@@ -77,7 +78,8 @@ def prepare(source, files, request, seed):
     return data, targets
 
 
-def edit_blocks(profile, name, files, targets, check, cancel, version):
+def edit_blocks(profile, name, files, targets, check, cancel, version, deadline):
+    exports = project_net_diff.BlockExports(deadline)
     reviewed, receipts, last = [], [], {}
     for doc, module in targets:
         check()
@@ -85,7 +87,7 @@ def edit_blocks(profile, name, files, targets, check, cancel, version):
             root = Path(tmp)/'input'
             assets.write(files, root)
             result, relative, raw = project_edit.edit(profile, root/name, doc, data=module, cancel=cancel,
-                                                      _transaction=True)
+                                                      _transaction=exports)
         if (result['eda_version'] != version or result['state'] != 'planned'
                 or hashlib.sha256(raw).hexdigest() != result['verified_page_sha256']
                 or len(result['step_receipts']) != len(module['steps'])):
@@ -141,7 +143,8 @@ def deliver(profile, path, data, *, token=None, output=None, allow_remove=False,
         before = project_proof.measure(source.name, files, cancel, deadline)
         if before['fingerprint'] != original['fingerprint']:
             raise CopyError('Source changed while preparing the isolated project')
-        reviewed, receipts, last = edit_blocks(profile, source.name, prepared, targets, check, cancel, before['version'])
+        reviewed, receipts, last = edit_blocks(profile, source.name, prepared, targets, check, cancel,
+                                               before['version'], deadline)
         check()
         after = project_proof.measure(source.name, prepared, cancel, deadline, visual=True)
     changed = {doc for doc,_ in targets} | set(request.get('layout', {}).get('remove_ids',[]))

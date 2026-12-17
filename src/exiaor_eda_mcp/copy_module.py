@@ -8,7 +8,8 @@ from .store import fingerprint
 
 
 class ModuleEditor:
-    def __init__(self, service, client, target, base, authorized, deadline, index):
+    def __init__(self, service, client, target, base, authorized, deadline, index, exports=None):
+        self.exports = exports
         self.index = index
         self.service, self.client, self.target = service, client, target
         self.w = service.workflows
@@ -46,7 +47,7 @@ class ModuleEditor:
         if (await self.w.capture(self.target))['fingerprint'] != self.current:
             raise CopyError('Module source changed between measurements')
 
-    async def nets(self):
+    async def nets(self, *, initial=False):
         self.check()
         # The V4 getter can Save All. Only call inside the disposable project.
         from . import project_edit, project_net_diff
@@ -54,8 +55,12 @@ class ModuleEditor:
         if len(report['pages']) > 1 or getattr(self, 'external_export', False):
             # Keep extra tabs out of the editor's save scope. The independent exporter
             # checks actual PCB membership and all pages of each schematic.
-            version, groups = await asyncio.to_thread(project_net_diff._snapshot, self.index, report,
-                                                      self, self.deadline)
+            if self.exports is None:
+                version, groups = await asyncio.to_thread(project_net_diff._snapshot, self.index, report,
+                                                          self, self.deadline)
+            else:
+                version, groups = await asyncio.to_thread(self.exports.snapshot, self.index, report, self,
+                                                          self.deadline, self.base['eda_version'], initial)
             if (version != self.base['eda_version']
                     or project_edit._inspect(self.index)['fingerprint'] != report['fingerprint']):
                 raise CopyError('Native window or project changed during independent netlist export')
@@ -162,7 +167,7 @@ class ModuleEditor:
         actions = dict(place=self.place, replace=self.replace, markers=self.markers,
                        connect=self.connect, no_connect=self.no_connect)
         initial = before = await self.sample()
-        prior = await self.nets()
+        prior = await self.nets(initial=True)
         steps, receipts = [], []
         for i, step in enumerate(copy_steps.steps(request), 1):
             op = step['operation']
