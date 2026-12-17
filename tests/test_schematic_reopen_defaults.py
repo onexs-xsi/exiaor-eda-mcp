@@ -217,3 +217,57 @@ def test_empty_port_template_linkage_has_a_fixed_position_and_independent_disk_m
             serialized_defaults(*args)
     else:
         assert serialized_defaults(*args)['attributes'][0]['new_z'] == 4
+
+
+
+@pytest.mark.parametrize('fault',[None,'unplaced','unbound','layer','order','visibility','text','disk','motion',
+                                  'parent','partial','hole','extra','missing','type'])
+def test_placed_template_requires_complete_disk_verified_shift(stored, fault):
+    original,observed,disk,owners=stored
+    original.pop('c')
+    observed.pop('c')
+    disk['COMPONENT']={'r1':{}}
+    for i,key in enumerate(('LCSC Part Name','Supplier Part','Name','Description'),12):
+        aid = 'b' if key == 'Name' else str(i)
+        row = dict(original['b'],zIndex=i) if aid == 'b' else dict(key=key,parentId='r1',zIndex=i,value='test')
+        original[aid]=row
+        observed[aid]=dict(row,zIndex=i-1)
+        disk['ATTR'][aid]=dict(row,yAxisDirection='up')
+        if aid=='b':
+            disk['ATTR'][aid]['y']=-row['y']
+    if fault=='layer':
+        observed['b']['zIndex']=12
+    if fault=='order':
+        observed['a']['zIndex']=13
+    if fault=='visibility':
+        observed['b']['valueVisible']=False
+    if fault=='text':
+        observed['13']['value']='changed'
+    if fault=='disk':
+        disk['ATTR']['13']['value']='changed'
+    if fault=='motion':
+        observed['b']['x']+=1
+    if fault=='parent':
+        observed['13']['parentId']='other'
+    if fault=='partial':
+        observed['12']['zIndex']=12
+    if fault=='hole':
+        original['13']['zIndex']=11
+    if fault=='extra':
+        observed['13']['extra']=0
+    if fault=='type':
+        observed['13']['zIndex']=12.0
+    if fault=='missing':
+        disk['COMPONENT']={}
+    kwargs=dict(references={} if fault=='unbound' else {'r1':dict(uuid='resistor')},
+                placements=[] if fault=='unplaced' else ['r1'])
+    def sample(rows):
+        return snapshot('{"type":"COMPONENT","id":"r1"}||{}|\n'+source(rows)['source'])
+    args=(sample(original),sample(observed),disk,owners)
+    if fault:
+        with pytest.raises(ValueError):
+            serialized_defaults(*args,**kwargs)
+    else:
+        proof=serialized_defaults(*args,**kwargs)
+        assert len(proof['attributes'])==5
+        assert any(r['key']=='Name' and r['old_z']==14 and r['new_z']==13 for r in proof['attributes'])

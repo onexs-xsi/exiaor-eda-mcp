@@ -7,6 +7,33 @@ from uuid import uuid4
 from .workflow_helpers import finite, plain
 
 
+async def _designators(workflow, target):
+    from .jlc_hidden import PrivateWindow
+    host = getattr(getattr(workflow, 'service', None), 'cli_host', None)
+    window = getattr(host, '_private_window', None)
+    if isinstance(window, PrivateWindow):
+        # Full manufacturing preflight has already run in ModuleEditor.nets.
+        # Re-exporting here would open siblings in the editor and expand Save All.
+        from .project_edit import _inspect
+        pages = _inspect(window.index)['pages']
+        if (window.session_id != target['session']
+                or target['document_id'] not in {page['id'] for page in pages}):
+            raise ValueError('Private placement does not match the target project')
+        refs = [c['ref'] for page in pages for c in page['components']]
+        if (any(not ref or '?' in ref or '？' in ref for ref in refs)
+                or len({ref.casefold() for ref in refs}) != len(refs)):
+            raise ValueError('Missing or shared designators in the private project')
+        reserved = {ref.casefold() for ref in refs}
+        for item in target['components']:
+            ref = item.get('designator')
+            if not isinstance(ref, str) or not ref or ref.casefold() in reserved:
+                raise ValueError('Private placement requires distinct explicit designators')
+            reserved.add(ref.casefold())
+        return set(refs)
+    project_netlist = await workflow.netlist(target)
+    return {part.get('props', {}).get('Designator') for part in project_netlist.get('components', {}).values()}
+
+
 class PlacementWorkflows:
     async def component_place(self, p):
         components = p.get('components', [])
@@ -67,9 +94,7 @@ class PlacementWorkflows:
                     raise ValueError(f'Library {key} must be boolean, yes/no, or absent')
             library_flags[identity] = defaults
             checked.add(identity)
-        project_netlist = await self.netlist(p)
-        project_designators = {part.get('props', {}).get('Designator')
-                               for part in project_netlist.get('components', {}).values()}
+        project_designators = await _designators(self, p)
         existing = await self.api(p, 'sch_PrimitiveComponent.getAll', [{'$undefined': True}, True])
         designators = project_designators | {c.get('Designator') for c in existing or [] if c.get('Designator')}
         requested = [item['designator'] for item, *_ in prepared if item.get('designator')]

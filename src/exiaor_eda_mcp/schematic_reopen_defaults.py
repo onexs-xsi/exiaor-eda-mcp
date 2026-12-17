@@ -61,7 +61,35 @@ def _replacement_disk_match(old, stored):
     return _disk_match(expected, stored)
 
 
-def serialized_defaults(saved, current, disk, owners, references=None, replacements=()):
+def _placed_layers(old, new, disk, placements, references):
+    """Authenticate a contiguous V4 template shift, restricted to newly placed native parts."""
+    result = set()
+    for owner in set(placements).intersection(references):
+        if ('COMPONENT', owner) not in old or owner not in disk.get('COMPONENT', {}):
+            continue
+        rows = [(row['zIndex'], aid, row) for (kind, aid),row in old.items()
+                if kind == 'ATTR' and row.get('parentId') == owner
+                and type(row.get('zIndex')) is int and row['zIndex'] >= 12]
+        rows.sort(key=lambda item:item[0])
+        keys = [r['key'] for _,_,r in rows]
+        if (not rows or keys[0] != 'LCSC Part Name' or len(set(keys)) != len(keys)
+                or not {'Name','Description','Supplier Part'} <= set(keys)):
+            continue
+        for expected, (z, aid, row) in enumerate(rows, 12):
+            visible = row['key'] == 'Name'
+            if (z != expected or 'strikeout' in row
+                    or visible and (row.get('valueVisible') is not True or row.get('value') is not None
+                                   or not all(type(row.get(k)) in (int,float) for k in ('x','y')))
+                    or not visible and any(row.get(k) is not None for k in ('x','y','valueVisible','keyVisible'))
+                    or fingerprint({**row,'zIndex':z-1}) != fingerprint(new['ATTR',aid])
+                    or not _disk_match(row, disk['ATTR'].get(aid, {}))):
+                break
+        else:
+            result.update(aid for _,aid,_ in rows)
+    return result
+
+
+def serialized_defaults(saved, current, disk, owners, references=None, replacements=(), placements=()):
     """Do not weaken normal fingerprints, preflight or collateral-change checks."""
     old = {r['key']: r['properties'] for r in source_records(saved['source'])}
     new = {r['key']: r['properties'] for r in source_records(current['source'])}
@@ -79,6 +107,7 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
     materialized, companions, device_ids = set(), set(), set()
     references = references or {}
     replacement_defaults = set()
+    shifted = _placed_layers(old, new, disk, placements, references)
     for r in clean['records']:
         if r['type'] != 'ATTR':
             continue
@@ -96,7 +125,7 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
             changes.append(dict(primitive_id=aid, parent_id=owner, key=key, old_z=a['zIndex'], new_z=1))
             b['zIndex'] = a['zIndex']
             continue
-        if owner not in owners or key not in owners[owner]:
+        if owner not in owners or (key not in owners[owner] and aid not in shifted):
             continue
         if fingerprint(a) != fingerprint(b):
             # The host emits these hidden grouping fields with no text style.
@@ -104,6 +133,8 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
                          and all(a.get(f) is None for f in ('x', 'y', 'value', 'keyVisible', 'valueVisible')))
             if ('Relevance' in owners[owner] and key in MARKER_TEMPLATE and 'strikeout' not in b
                     and not any(a.get(k) for k in ('keyVisible','valueVisible'))):
+                companion = True
+            if aid in shifted:
                 companion = True
             default = 'strikeout' not in a and b.get('strikeout') is False
             intended = a
@@ -177,7 +208,7 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
                 materialized_device_ids=sorted(device_ids), replacement_layers=sorted(replacement_defaults))
 
 
-async def compare(w, p, group, saved, current, owners, references=None, replacements=()):
+async def compare(w, p, group, saved, current, owners, references=None, replacements=(), placements=()):
     from . import schematic_project_evidence as evidence
     page = await evidence.page(w, p, group)
-    return await asyncio.to_thread(serialized_defaults, saved, current, page, owners, references, replacements)
+    return await asyncio.to_thread(serialized_defaults, saved, current, page, owners, references, replacements, placements)
