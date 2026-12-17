@@ -18,6 +18,12 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
    with expected_receipt_sha256 for a local disk comparison. If interrupted, inspect output before retrying.
    eprj3_diff compares fresh manufacturing exports of two saved projects in private renderers.
    Check groups, changed terminals and exclusions. The comparison is independent of the offline receipt.
+   eprj3_create builds a blank named folder with ordered pages. Use its page IDs and schematic ID.
+   eprj3_project reads every asset in a dedicated trusted project folder. Preview changes.layout and
+   changes.edits, or use {} for an unchanged handoff. Inspect project_files, pdf_labels, shared_nets
+   and approvals. After approval resend with a new output_dir and review_token. Use eprj3_audit
+   on that directory with the separately kept receipt_sha256. Pass output_manifest_sha256 as
+   expected_source_manifest_sha256 when starting another transaction on its project subdirectory.
 3. Live schematic tree or active page evidence: jlceda_cli_sessions then jlceda_cli_inspect.
    Use an explicit alive CLI session_id. For page evidence also pass project_id and document_id.
 4. For live actions and selection use eda_sessions then eda_documents. Choose an explicit visible

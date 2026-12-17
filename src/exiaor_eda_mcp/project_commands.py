@@ -8,11 +8,26 @@ from . import jlc_cli
 from .project_check import analyze_project, export_report
 from .jlc_review import FORMATS, review_project
 
-COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit', 'eprj3-verify', 'eprj3-diff', 'eprj3-create')
+COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit', 'eprj3-verify', 'eprj3-diff',
+            'eprj3-create', 'eprj3-project', 'eprj3-audit')
 
 
 def project_command(argv, profile):
     parser = argparse.ArgumentParser(prog=f'exiaor-eda-mcp {argv[0]}', allow_abbrev=False)
+    if argv[0] == 'eprj3-project':
+        parser.description = 'Review and deliver an entire trusted folder project including all local assets.'
+        parser.add_argument('--source', type=Path, required=True)
+        parser.add_argument('--input', required=True, help='JSON changes file or - for stdin. Use {} for no edits')
+        parser.add_argument('--expected-source-manifest-sha256')
+        parser.add_argument('--apply', metavar='REVIEW_TOKEN')
+        parser.add_argument('--output-dir', help='New delivery directory outside the source')
+        parser.add_argument('--allow-remove', action='store_true')
+        parser.add_argument('--allow-connectivity-change', action='store_true')
+    if argv[0] == 'eprj3-audit':
+        parser.description = 'Recheck every file against the portable delivery receipt offline.'
+        parser.add_argument('--package', required=True)
+        parser.add_argument('--source', help='Optionally also check all original files')
+        parser.add_argument('--expected-receipt-sha256')
     if argv[0] == 'eprj3-create':
         parser.description = 'Create and verify a new blank folder project with ordered schematic pages.'
         parser.add_argument('--name', required=True)
@@ -59,11 +74,7 @@ def project_command(argv, profile):
     if not identity(profile):
         parser.error('请先在工作台阅读使用统计说明并确认授权。')
     try:
-        if argv[0] == 'eprj3-create':
-            from .project_pages import create
-            result = create(profile, args.output_dir, args.name, args.schematic, args.page)
-        elif argv[0] == 'eprj3-edit':
-            from .project_edit import edit
+        if argv[0] in ('eprj3-edit', 'eprj3-project'):
             from .tool_commands import _read_json, INPUT_LIMIT
             request = None
             if args.input == '-':
@@ -71,6 +82,19 @@ def project_command(argv, profile):
             elif args.input is not None:
                 with Path(args.input).open('rb') as stream:
                     request = _read_json(stream.read(INPUT_LIMIT+1))
+        if argv[0] == 'eprj3-project':
+            from .project_delivery import deliver
+            result = deliver(profile, args.source, request, token=args.apply, output=args.output_dir,
+                             allow_remove=args.allow_remove, allow_connectivity=args.allow_connectivity_change,
+                             expected_source_manifest_sha256=args.expected_source_manifest_sha256)
+        elif argv[0] == 'eprj3-audit':
+            from .project_assets import audit
+            result = audit(args.package, args.expected_receipt_sha256, source=args.source)
+        elif argv[0] == 'eprj3-create':
+            from .project_pages import create
+            result = create(profile, args.output_dir, args.name, args.schematic, args.page)
+        elif argv[0] == 'eprj3-edit':
+            from .project_edit import edit
             result = edit(profile, args.source, args.document_id, data=request, token=args.apply,
                           output=args.output_dir, allow_remove=args.allow_remove,
                           allow_connectivity=args.allow_connectivity_change,

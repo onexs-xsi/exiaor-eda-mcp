@@ -6,7 +6,7 @@ from mcp.types import ToolAnnotations
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field, StrictBool
 
-from . import jlc_cli, project_edit, responses
+from . import jlc_cli, project_assets, project_delivery, project_edit, responses
 from .mcp_models import payload
 from .project_check import analyze_project
 from .jlc_review import review_project
@@ -28,11 +28,12 @@ def _bounded(directory, function, *args, **kwargs):
         for key in ('data_source', 'coverage', 'message', 'transport', 'alive', 'visible', 'excluded', 'active_document_id', 'review'):
             if key in result:
                 packed[key] = result[key]
-        if function is project_edit.edit:
+        if function in (project_edit.edit,project_delivery.deliver):
             # Keep retrieval and handoff possible even when the plan exceeds the response budget.
             for key in ('document_id', 'review_token', 'output', 'output_fingerprint', 'verified_page_sha256',
                         'source_unchanged', 'private_window_closed', 'receipt_sha256', 'source_fingerprint',
-                        'net_display_review', 'layout_review_required'):
+                        'net_display_review', 'layout_review_required', 'label_review_required', 'native_verified',
+                        'source_manifest_sha256', 'output_manifest_sha256', 'private_windows_closed', 'receipt'):
                 if key in result:
                     packed[key] = result[key]
         return packed
@@ -162,3 +163,39 @@ def register(registrar, settings, request):
                                            output_dir, name, schematic, pages, cancel=cancel)
         finally:
             cancel.set()
+
+    @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def eprj3_project(
+        source: Annotated[str, Field(min_length=1, max_length=4096)], changes: project_delivery.Request,
+        expected_source_manifest_sha256: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
+        review_token: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
+        output_dir: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
+        allow_remove: StrictBool = False, allow_connectivity_change: StrictBool = False,
+    ) -> dict[str, Any]:
+        """Review or deliver a complete trusted local folder. Includes ALL files. Use a dedicated project.
+        Supply changes={} for an unedited delivery. Optional layout lists the final page order of one schematic.
+        List existing document IDs, new titles, explicit remove_ids and optional default_page title.
+        Each edits block addresses one surviving document_id or new_page title. Preview executes on temporary
+        copies. Inspect all files, steps, pins, PDF evidence and approvals via artifact_slice if needed. After
+        approval resend the same changes with review_token, NEW output_dir and the exact plan.approvals flags.
+        Use eprj3_audit on output_dir with the independent receipt_sha256. No PCB sync or ERC."""
+        cancel = Event()
+        try:
+            return await asyncio.to_thread(
+                _bounded, settings.directory, project_delivery.deliver, settings.directory, source, payload(changes),
+                token=review_token, output=output_dir, allow_remove=allow_remove, allow_connectivity=allow_connectivity_change,
+                expected_source_manifest_sha256=expected_source_manifest_sha256, cancel=cancel)
+        finally:
+            cancel.set()
+
+    @registrar.tool(domain='review', annotations=read, structured_output=True)
+    async def eprj3_audit(
+        package: Annotated[str, Field(min_length=1, max_length=4096)],
+        expected_receipt_sha256: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
+        source: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
+    ) -> dict[str, Any]:
+        """Compare a delivery directory against its manifest offline. Pin receipt_sha256 independently.
+        Optionally supply the original project to check its assets and the exact change list too."""
+        return await asyncio.to_thread(_bounded, settings.directory, project_assets.audit, package,
+                                       expected_receipt_sha256, source=source)

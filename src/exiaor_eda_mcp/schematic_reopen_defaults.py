@@ -61,6 +61,36 @@ def _replacement_disk_match(old, stored):
     return _disk_match(expected, stored)
 
 
+def _flag_layers(old, new, disk, owners):
+    """V4 can reuse a flag template with empty device and model fields across sheets."""
+    templates = defaultdict(dict)
+    for (kind, aid), row in old.items():
+        owner = row.get('parentId')
+        if kind == 'ATTR' and 'Relevance' in owners.get(owner, ()):
+            templates[owner][row.get('key')] = (aid, row)
+    result = set()
+    for owner, fields in templates.items():
+        if (owner not in disk.get('COMPONENT', {}) or ('COMPONENT',owner) not in old
+                or not {'Global Net Name', 'Name', 'Relevance'} <= fields.keys()
+                or not fields['Name'][1].get('value')
+                or fields['Name'][1]['value'] != fields['Global Net Name'][1].get('value')
+                or fields['Relevance'][1].get('value') != '[]'):
+            continue
+        changes = set()
+        for key, before, after, value in [('Device',18,8,''), ('Description',19,10,None),
+                ('3D Model',20,11,None), ('3D Model Title',21,12,None), ('3D Model Transform',22,13,None)]:
+            aid, row = fields.get(key, (None, {}))
+            if (row.get('zIndex') != before or 'value' not in row or row['value'] != value
+                    or any(row.get(k) is not None for k in ('x','y','keyVisible','valueVisible'))
+                    or fingerprint({**row,'zIndex':after}) != fingerprint(new['ATTR',aid])
+                    or not _disk_match(row, disk['ATTR'].get(aid, {}))):
+                break
+            changes.add(aid)
+        else:
+            result.update(changes)
+    return result
+
+
 def _placed_layers(old, new, disk, placements, references):
     """Authenticate a contiguous V4 template shift, restricted to newly placed native parts."""
     result = set()
@@ -108,6 +138,7 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
     references = references or {}
     replacement_defaults = set()
     shifted = _placed_layers(old, new, disk, placements, references)
+    shifted.update(_flag_layers(old, new, disk, owners))
     for r in clean['records']:
         if r['type'] != 'ATTR':
             continue
@@ -158,7 +189,8 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
                     companion = True
             if key == 'Relevance':
                 unlinked = a.get('value') == '[]' and a.get('x') is None and a.get('y') is None
-                template = (a.get('value') == '' and a.get('zIndex') == 10 and a.get('align') in ('RIGHT_MIDDLE', 'LEFT_MIDDLE')
+                template = (a.get('value') == '' and a.get('align') in ('RIGHT_MIDDLE', 'LEFT_MIDDLE')
+                            and (a.get('zIndex') == 10 or (a.get('zIndex') == 13 and b.get('zIndex') == 4))
                             and type(a.get('rotation')) in (int,float) and a['rotation'] % 90 == 0
                             and all(type(a.get(k)) in (int,float) for k in ('x','y'))
                             and all(k in a and a[k] is None for k in ('keyVisible','valueVisible'))

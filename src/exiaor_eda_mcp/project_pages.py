@@ -177,13 +177,14 @@ def create(profile, output, name, schematic, pages, *, cancel=None):
     files[name+'.eprj3'] = encode(data)
     with TemporaryDirectory(dir=dest.parent, prefix='exiaor-create-') as tmp:
         staged = Path(tmp)/'project'
-        for root in (staged, Path(tmp)/'native'):
+        native = Path(tmp)/'native'
+        for root in (staged, native):
             for relative, raw in files.items():
                 path = root/relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open('xb') as stream:
                     stream.write(raw)
-        index = root/(name+'.eprj3')
+        index = native/(name+'.eprj3')
         report = project_edit._inspect(index)
         report['exports'] = []
         check()
@@ -192,7 +193,7 @@ def create(profile, output, name, schematic, pages, *, cancel=None):
             jlc_review._inspect(invoke, report, (), {}, None)
         check()
         if (project_edit._inspect(staged)['fingerprint'] != report['fingerprint']
-                or any(hashlib.sha256(eprj3.read_sheet(root/p['file'])).hexdigest() != p['sha256']
+                or any(hashlib.sha256(eprj3.read_sheet(native/p['file'])).hexdigest() != p['sha256']
                        for p in report['pages']) or os.path.lexists(dest)):
             raise CopyError('New project changed during native verification')
         check()

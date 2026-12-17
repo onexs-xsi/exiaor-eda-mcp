@@ -173,7 +173,7 @@ def _publish(index, completed, destination, source, evidence, authorized):
 
 
 def edit(profile, path, document, *, data=None, token=None, output=None, allow_remove=False,
-         allow_connectivity=False, cancel=None, expected_source_fingerprint=None):
+         allow_connectivity=False, cancel=None, expected_source_fingerprint=None, _transaction=False):
     deadline = monotonic() + 600
     grant = identity(profile)
     def authorized():
@@ -256,7 +256,12 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
             raise CopyError('Original index or schematic sheets changed during the operation')
         evidence = dict(**base, **result, **_display_review(result), source_unchanged=True, private_window_closed=True,
                         scope='Schematic sheets only. No PCB, attachments, settings or unsaved editor changes.')
+        if _transaction:
+            if not module or destination or token:
+                raise CopyError('Expected a disposable project block')
+            return evidence, page['file'], eprj3.read_sheet(index.parent/page['file'])
         if not destination:
+            evidence.pop('step_receipts', None)
             return evidence
         if evidence['state'] != 'verified' or evidence.get('acceptance') != 'verified_persistence':
             raise CopyError('Cannot export an unverified edit')

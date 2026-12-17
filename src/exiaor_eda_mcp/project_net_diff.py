@@ -20,10 +20,16 @@ def _snapshot(source, report, cancel, deadline):
         observed = project_edit._inspect(index)
         clean = [{k:v for k,v in page.items() if k != 'editor'} for page in report['pages']]
         project_edit._compare({**report, 'pages':clean}, observed)
+    return version, groups_from_exports(report, files)
+
+
+def groups_from_exports(report, files):
     groups = {}
     for item in report['exports']:
         group = item['schematic']
-        if item['kind'] != 'netlist' or group in groups:
+        if item['kind'] != 'netlist':
+            continue
+        if group in groups:
             raise CopyError('Ambiguous native netlist export')
         data = schematic_documents._netlist_json(files[item['file']])
         parts = {c['props']['Designator']: uid for uid,c in data['components'].items()}
@@ -33,7 +39,7 @@ def _snapshot(source, report, cancel, deadline):
         groups[group] = dict(pins=netlist(data), parts=parts, excluded=sorted(refs-parts.keys()))
     if groups.keys() != {page['schematic'] for page in report['pages']}:
         raise CopyError('Incomplete schematic coverage in native exports')
-    return version, groups
+    return groups
 
 
 def _delta(a, b, field):

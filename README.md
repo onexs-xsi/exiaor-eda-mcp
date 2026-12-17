@@ -220,6 +220,60 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 **带线器件变换**　仅在单张可编辑本地原理图上操作。用 `schematic_component_transform_plan` 预览绝对位置、整 90° 旋转和镜像，检查引脚位移与相连正交导线。核对无误后，在有效租约和独占编辑条件下使用同一调用方执行 `schematic_component_transform_apply`，查询保存、重开和电气接触读回。单引脚网络端口和电源、地标记可随接点移动、旋转，并校验方向和网络。无法判定连接或包含总线时停止。
 
+### 独立创建、管理多页并交付整个目录工程
+
+以下命令用于已授权的源码环境。先在本地新建一个独立工程。每个 `--page` 对应一张空白页，默认打开第一张。新建命令会在隔离窗口核对工程树、页序和各页内容。保存返回的原理图 ID 和图页 ID，后续编辑按 ID 定位。
+
+```powershell
+$eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
+$project = & $eda eprj3-create --name Sense --schematic Signal --page Input --page Load --output-dir .\sense-source | ConvertFrom-Json
+if ($project.state -ne 'created') { throw '未成功创建工程' }
+$group = $project.schematics[0]
+$group.pages | Format-Table
+```
+
+`eprj3-project` 会读取并复制所选工程文件夹内的**所有文件**，并在临时目录里用官方编辑器打开工程。只选择已保存、可信且专用的本地工程目录。请先移走无关文件和私密资料。隐藏文件、其他工程索引、常见密钥文件、软硬链接、目录联接和缺失的板卡文件会阻止交付。文件和目录合计最多 8,192 项，总大小最多 256 MiB，原理图最多 16 页。引用的外部文件、云端状态和未保存的修改不在范围内。
+
+下面把 Load 调到第一页，把 Input 改名为 Divider，并在 Divider 中搭建分压模块。预览会真实操作临时工程，执行完才返回结果。只需交付现有工程时，输入文件写 `{}` 即可。
+
+```powershell
+$module = Get-Content .\examples\voltage_divider.json -Raw -Encoding utf8 | ConvertFrom-Json
+$change = @{
+  layout = @{
+    schematic_id = $group.schematic_id
+    default_page = 'Divider'
+    pages = @(
+      @{ document_id = $group.pages[1].document_id; name = 'Load' }
+      @{ document_id = $group.pages[0].document_id; name = 'Divider' }
+    )
+  }
+  edits = @(@{ document_id = $group.pages[0].document_id; steps = $module.steps })
+}
+$change | ConvertTo-Json -Depth 40 | Set-Content -Encoding utf8 .\changes.json
+$cmd = @('eprj3-project', '--source', $project.output, '--input', '.\changes.json')
+$preview = & $eda @cmd | ConvertFrom-Json
+if ($preview.state -ne 'planned') { throw '预览失败' }
+$preview.plan | ConvertTo-Json -Depth 45
+```
+
+- `layout` 可省略。提供时，按最终顺序列出指定原理图的图页。已有页用 `document_id` 和新标题，新增页只填 `name`。原页必须保留或在 `remove_ids` 中明确列出。删除图页须同时批准移除和连接变化。删除默认页时指定新的 `default_page` 标题。
+- `edits` 按顺序执行，每张目标页只能出现一次。已有页用 `document_id`，在本次布局中新建的页用 `new_page` 标题。每页 1 至 12 步，总计最多 24 步。每页编辑限时 600 秒，整项事务限时 2,400 秒，复杂操作可能先达到时间限制。
+- 核对 `plan.project_files`、`changed_files`、`edits` 和 `approvals`。查看 `electrical.pages` 各页制造引脚和标记，`electrical.shared_nets` 按原理图汇总分布在多页的同名制造网络，`net_changes` 列出端点、实例变化和排除项。未编辑页的端点或制造身份意外改变时会拒绝交付。重复位号、共享实例或无法核实的器件范围可能阻止导出。
+- `pdf_labels` 将保存的线网名可见性与实际导出 PDF 中的独立文本行比对。出现 `label_review_required` 或 `layout_review_required` 时请复查图面。同名端口文字、字形转曲或拆分文本都可能影响匹配。总线和端口计数仅供定位，不能据此推断层次连接。板卡、PCB、拼板、规则、变体、设置和附件随工程保留，交付时不执行 PCB 同步或 ERC。
+
+确认后按 `plan.approvals` 选择对应选项。此例只需批准连接变化。输出目录必须在原工程外且尚不存在。
+
+```powershell
+$delivery = & $eda @cmd --apply $preview.review_token --allow-connectivity-change --output-dir .\handoff | ConvertFrom-Json
+if ($delivery.state -ne 'delivered') { throw '没有完成交付' }
+$delivery.receipt_sha256 | Set-Content -Encoding ascii .\handoff.sha256
+& $eda eprj3-audit --package .\handoff --source $project.output --expected-receipt-sha256 $delivery.receipt_sha256
+```
+
+交付目录含可直接打开的 `project/` 和单独的 `receipt.json`。回执记录逐文件 SHA-256 和各步读回结果。接收方可整体搬移目录，省略 `--source`，用独立收到的摘要核对交付物。提供 `--source` 会同时检查原件和变更清单。结果应为 `state=consistent` 且 `receipt_hash_checked=true`。摘要不提供作者签名。后续编辑用 `$delivery.output` 作为来源，传入 `--expected-source-manifest-sha256 $delivery.output_manifest_sha256` 可在打开前拦截附件或工程文件变化。
+
+MCP、`call` 和 `pipe` 对应工具为 `eprj3_create`、`eprj3_project` 和 `eprj3_audit`。预览时将上述输入对象放在 `changes` 字段，执行时再传 `review_token`、`output_dir` 和明确批准的布尔字段。大结果通过 `artifact_slice` 取回，审阅完整内容后再批准。
+
 ### 从文件编辑原理图副本
 
 在已授权的 Windows 环境中，`eprj3-edit` 通过官方 CLI 单独打开临时原理图，无需默认后台或手动打开图页。请先把需要的手工编辑保存到磁盘。这个命令只读取目录工程的索引和列入清单的原理图，最多 16 页。输出不含 PCB、板卡归属、附件或工程设置。请保留原工程用于整板设计。
@@ -252,7 +306,7 @@ $saved | Select-Object state, acceptance, output, receipt_sha256
 
 ### 从空白图页生成分压模块
 
-`eprj3-edit` 和 `eprj3_edit` 支持单独执行 `place`、`replace`、`connect`、`markers`、`no_connect`，也可用 `module.steps` 组合 1 至 12 步。每一步都针对同一张目标页。预览会在临时工程内真实执行这些步骤，包括查库、保存、关闭重开及导出网表。预览结束会丢弃临时工程。批准后会新建隔离工程，并再次核对请求、程序构建、逐步读回摘要及最终网表。只有全部通过才交付一份副本。请为涉及官方库的操作准备可用的 EDA 登录环境。
+`eprj3-edit` 和 `eprj3_edit` 支持单独执行 `place`、`replace`、`connect`、`markers`、`no_connect`，也可与 `graphics`、`annotation`、`transform`、`wire`、`remove` 一起用 `module.steps` 组合 1 至 12 步。每一步都针对同一张目标页。预览会在临时工程内真实执行这些步骤，包括查库、保存、关闭重开及导出网表。预览结束会丢弃临时工程。批准后会新建隔离工程，并再次核对请求、程序构建、逐步读回摘要及最终网表。只有全部通过才交付一份副本。请为涉及官方库的操作准备可用的 EDA 登录环境。
 
 以下示例使用两只 C22775 电阻。仅适用于已安装当前源码及官方 CLI 的开发环境。在仓库目录使用 PowerShell 运行。
 
@@ -274,7 +328,7 @@ $saved = & $eda @cmd --apply $review.review_token --allow-connectivity-change --
 
 - 放置需要官方设备和库的真实 UUID、明确位号及坐标。替换通过 `ref` 指定位号，使用 `device_uuid` 和 `library_uuid` 指定新器件。确认引脚功能和焊盘兼容后才能显式选择 `allow_staged_same_anchor`。
 - 引脚由 `{"ref":"R1","pin":"2"}` 指定。连接的 `ends` 有两个端点，`via` 为中间拐点。电源、地和边界端口可以通过空闲引脚引出，或放在同名导线的现有节点。信号端口要求 `scope="boundary"`。无连接操作要求明确的 `enabled` 布尔值。
-- 连线、标记和 NC 修改在交付时都需要显式批准连接变化。审阅 `plan.electrical` 中目标原理图制造网表的变化与排除项，以及 `plan.after` 的实际图页接点。每步回执位于 `step_receipts`。当 `layout_review_required=true` 时，还需要检查图面。原生读回成功不代表通过 ERC 或 PCB 验收。
+- 连线、标记和 NC 修改在交付时都需要显式批准连接变化。移除器件需要单独批准。审阅 `plan.electrical` 中目标原理图制造网表的变化与排除项，以及 `plan.after` 的实际图页接点。每步回执位于 `step_receipts`。当 `layout_review_required=true` 时，还需要检查图面。原生读回成功不代表通过 ERC 或 PCB 验收。
 
 ### 在 MCP 或批处理里编辑副本
 

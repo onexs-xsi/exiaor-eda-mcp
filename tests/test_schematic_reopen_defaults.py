@@ -196,9 +196,10 @@ def test_new_wire_allows_only_one_empty_net_display_renumbered_on_reload(fault):
 
 @pytest.mark.parametrize('fault',[None,'saved','align','linked','rotation','visible','moved','identity'])
 @pytest.mark.parametrize('alignment',['RIGHT_MIDDLE','LEFT_MIDDLE'])
-def test_empty_port_template_linkage_has_a_fixed_position_and_independent_disk_match(fault, alignment):
+@pytest.mark.parametrize('layer',[10,13])
+def test_empty_port_template_linkage_has_a_fixed_position_and_independent_disk_match(fault, alignment, layer):
     owner = dict(PrimitiveId='m', ComponentType='netport', Component=dict(libraryUuid='public'))
-    old = dict(parentId='m',key='Relevance',value='',zIndex=10,align=alignment,x=200,y=-70,
+    old = dict(parentId='m',key='Relevance',value='',zIndex=layer,align=alignment,x=200,y=-70,
                rotation=90,keyVisible=None,valueVisible=None)
     if fault == 'align': old['align'] = 'LEFT'
     if fault == 'linked': old['value'] = '[]'
@@ -271,3 +272,44 @@ def test_placed_template_requires_complete_disk_verified_shift(stored, fault):
         proof=serialized_defaults(*args,**kwargs)
         assert len(proof['attributes'])==5
         assert any(r['key']=='Name' and r['old_z']==14 and r['new_z']==13 for r in proof['attributes'])
+
+
+@pytest.mark.parametrize('fault',[None,'device','model','net','link','layer','moved','missing','disk','part','visible'])
+def test_reused_flag_template_needs_matching_marker_and_all_hidden_fields(fault):
+    owner=dict(PrimitiveId='g',ComponentType='netflag',Component=dict(libraryUuid='lib'))
+    if fault=='part':
+        owner['ComponentType']='part'
+    attrs=[('Name','GND',3,6),('Global Net Name','GND',17,7),('Relevance','[]',0,9),
+           ('Device','',18,8),('Description',None,19,10),('3D Model',None,20,11),
+           ('3D Model Title',None,21,12),('3D Model Transform',None,22,13)]
+    old,observed,disk={},{},dict(COMPONENT={'g':{}},ATTR={})
+    for i,(key,value,z,target) in enumerate(attrs):
+        if fault=='missing' and key=='3D Model':
+            continue
+        if fault=='model' and key=='3D Model':
+            value='model'
+        if fault=='device' and key=='Device':
+            value='other'
+        if fault=='net' and key=='Global Net Name':
+            value='VCC'
+        if fault=='link' and key=='Relevance':
+            value='["not-empty"]'
+        v=dict(parentId='g',key=key,value=value,zIndex=z,keyVisible=None,valueVisible=None,x=None,y=None,rotation=None)
+        if fault=='visible' and key=='3D Model Title':
+            v['valueVisible']=True
+        old[str(i)]=v
+        observed[str(i)]=dict(v,zIndex=target)
+        if i<3:
+            observed[str(i)]['strikeout']=False
+        disk['ATTR'][str(i)]=dict(v,yAxisDirection='up')
+    if fault=='layer':observed['7']['zIndex']=99
+    if fault=='moved':observed['3']['x']=0
+    if fault=='disk':disk['ATTR']['6']['value']='changed'
+    def sample(rows):
+        return snapshot('{"type":"COMPONENT","id":"g"}||{}|\n'+source(rows)['source'])
+    args=(sample(old),sample(observed),disk,attribute_owners([owner]))
+    if fault:
+        with pytest.raises(ValueError):
+            serialized_defaults(*args)
+    else:
+        assert len(serialized_defaults(*args)['attributes'])==8

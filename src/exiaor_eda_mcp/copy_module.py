@@ -14,6 +14,9 @@ class ModuleEditor:
         self.w = service.workflows
         self.base, self.authorized, self.deadline = base, authorized, deadline
 
+    def is_set(self):
+        return not self.authorized()
+
     def check(self):
         checkpoint(None, self.deadline)
         if not self.authorized():
@@ -52,7 +55,7 @@ class ModuleEditor:
             # Keep extra tabs out of the editor's save scope. The independent exporter
             # checks actual PCB membership and all pages of each schematic.
             version, groups = await asyncio.to_thread(project_net_diff._snapshot, self.index, report,
-                                                      None, self.deadline)
+                                                      self, self.deadline)
             if (version != self.base['eda_version']
                     or project_edit._inspect(self.index)['fingerprint'] != report['fingerprint']):
                 raise CopyError('Native window or project changed during independent netlist export')
@@ -238,7 +241,7 @@ async def run(editor, request, token, allow_connectivity):
     result = dict(state='planned', review_token=reviewed, plan=plan,
                   layout_review_required=any(step['needs_layout'] for step in plan['steps']))
     if token is None:
-        return result
+        return dict(**result, step_receipts=receipts)
     if token != reviewed:
         raise CopyError('Module readback differs from the reviewed result. No output published')
     return {**result, 'state':'verified', 'acceptance':'verified_persistence',
