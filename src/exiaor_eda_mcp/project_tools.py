@@ -102,6 +102,9 @@ def register(registrar, settings, request):
         10mil units, Y up). Review the entire plan via artifact_slice if needed. Only after approval resend
         the same edit with review_token and a NEW output_dir outside the source. Explicitly approve removal
         or connectivity changes with the corresponding flag. Check verified_persistence, output and receipt.json.
+        Use module.steps for 1..12 ordered place, replace, connect, markers or no_connect steps.
+        Preview runs native actions on a disposable copy. Inspect plan.electrical, plan.after and
+        layout_review_required. Connect, markers and no_connect require allow_connectivity_change on apply.
         For subsequent edits pass the last output as source and output_fingerprint as expected_source_fingerprint.
         Inspect net_display_review counts against plan/readback net_visibility_differences if present.
         The original project stays untouched. No PCB, attachments, settings or unsaved changes are copied."""
@@ -127,3 +130,19 @@ def register(registrar, settings, request):
         file agreement only. It does not authenticate the author, rerun native checks or assess electrical rules."""
         return await asyncio.to_thread(_bounded, settings.directory, project_edit.verify, source, copy,
                                        expected_receipt_sha256)
+
+    @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
+    async def eprj3_diff(
+        source: Annotated[str, Field(min_length=1, max_length=4096)],
+        copy: Annotated[str, Field(min_length=1, max_length=4096)],
+    ) -> dict[str, Any]:
+        """Compare native manufacturing pins of every schematic in two trusted saved folder projects.
+        Each export uses a disposable private window. Compare by schematic UUID, reference and pin.
+        Inspect excluded parts, component instance changes and unmatched groups. Does not check ERC."""
+        from .project_net_diff import diff
+        cancel = Event()
+        try:
+            return await asyncio.to_thread(_bounded, settings.directory, diff, source, copy, cancel=cancel)
+        finally:
+            cancel.set()

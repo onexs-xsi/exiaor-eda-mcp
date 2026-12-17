@@ -8,7 +8,7 @@ from . import jlc_cli
 from .project_check import analyze_project, export_report
 from .jlc_review import FORMATS, review_project
 
-COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit', 'eprj3-verify')
+COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit', 'eprj3-verify', 'eprj3-diff')
 
 
 def project_command(argv, profile):
@@ -23,6 +23,10 @@ def project_command(argv, profile):
         parser.add_argument('--output-dir', help='New folder for the schematic-only project and receipt')
         parser.add_argument('--allow-remove', action='store_true')
         parser.add_argument('--allow-connectivity-change', action='store_true')
+    if argv[0] == 'eprj3-diff':
+        parser.description = 'Compare native manufacturing netlists using two temporary schematic projects.'
+        parser.add_argument('--source', type=Path, required=True)
+        parser.add_argument('--copy', type=Path, required=True)
     if argv[0] == 'eprj3-verify':
         parser.description = 'Compare the saved source and exported schematic copy against receipt.json offline.'
         parser.add_argument('--source', type=Path, required=True, help='Original .eprj3 file or single-project folder')
@@ -62,6 +66,9 @@ def project_command(argv, profile):
                           output=args.output_dir, allow_remove=args.allow_remove,
                           allow_connectivity=args.allow_connectivity_change,
                           expected_source_fingerprint=args.expected_source_fingerprint)
+        elif argv[0] == 'eprj3-diff':
+            from .project_net_diff import diff
+            result = diff(args.source, args.copy)
         elif argv[0] == 'eprj3-verify':
             from .project_edit import verify
             result = verify(args.source, args.copy, args.expected_receipt_sha256)

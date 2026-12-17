@@ -21,7 +21,7 @@
           "designator": "R2",
           "supplierId": "C22775",
           "x": 460,
-          "y": 200,
+          "y": 140,
           "rotation": 0,
           "addIntoBom": true,
           "addIntoPcb": true
@@ -50,10 +50,6 @@
             ],
             [
               330,
-              140
-            ],
-            [
-              440,
               140
             ]
           ],
@@ -95,7 +91,7 @@
           "style": "port",
           "scope": "boundary",
           "direction": "OUT",
-          "rotation": 90
+          "rotation": 270
         }
       ]
     }

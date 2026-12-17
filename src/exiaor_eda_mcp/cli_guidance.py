@@ -9,11 +9,15 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
    For a new schematic-only output use eprj3_edit with source and document_id from eprj3_check.
    Omit edit for inventory, add one edit for preview. Inspect the full plan (artifact_slice if needed).
    After approval send that same edit with review_token and a new output_dir outside the original.
+   A module request runs its steps on a disposable copy for preview. Review the netlist delta, terminal
+   contacts and layout hints. Use explicit allow_connectivity_change for connect, markers or no_connect.
    Pin the last output_fingerprint via expected_source_fingerprint when editing a copy again. Inspect
    net_display_review against net_visibility_differences in plan/readback. Visibility can differ on disk.
    Removal and net changes also need allow_remove or allow_connectivity_change. Retain the source.
    Check verified_persistence and keep receipt_sha256 separately. Use eprj3_verify on source and copy
    with expected_receipt_sha256 for a local disk comparison. If interrupted, inspect output before retrying.
+   eprj3_diff compares fresh manufacturing exports of two saved projects in private renderers.
+   Check groups, changed terminals and exclusions. The comparison is independent of the offline receipt.
 3. Live schematic tree or active page evidence: jlceda_cli_sessions then jlceda_cli_inspect.
    Use an explicit alive CLI session_id. For page evidence also pass project_id and document_id.
 4. For live actions and selection use eda_sessions then eda_documents. Choose an explicit visible

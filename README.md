@@ -298,6 +298,16 @@ $request | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 .\preview.json
 
 对应 MCP 工具为 `eprj3_verify(source, copy, expected_receipt_sha256)`。检查覆盖原工程和副本索引、目标页身份与内容、其他图页和保存重开记录。成功时返回 `state=consistent`，`unchanged_pages` 为未变图页数。未提供独立摘要时，`receipt_hash_checked=false`，只能核对文件间的一致性。文件不符、缺少回执或旧回执缺少退出时的校验信息时，命令退出码为 `2`。这项检查不验证作者身份，也不会重新打开图纸或执行电气规则检查。
 
+### 比较两个目录工程的制造网表
+
+```powershell
+& $eda eprj3-diff --source .\empty --copy .\divider
+```
+
+`eprj3_diff(source, copy)` 通过两个隔离窗口重新读取各张图页、按原理图导出官方制造网表。允许输入已保存且只有画布和页信息的空白页。两侧都必须保留有效的目录工程索引。每侧最多 16 页，执行时需要官方 CLI。
+
+结果为 `state=compared` 时，请查看 `coverage.changed_terminals` 和 `groups`。按原理图 UUID 分组，同名的不同原理图不会合并。每个分组内的 `pins` 按位号和引脚号列出网络变化，`instances` 比较器件 Unique ID，`excluded_before` 和 `excluded_after` 列出未转入 PCB 的位号。未出现的端点为 `null`，存在但网络名为空的端点为 `""`。相同网名不证明电气规则通过。若仅需离线核对文件和回执，使用 `eprj3-verify`。
+
 ## 系统架构
 
 ```mermaid
@@ -390,7 +400,7 @@ $LASTEXITCODE  # 0
 .\OTool-EDA-CLI.exe jlc-inspect --session 12345
 ```
 
-MCP 对应工具为 `eprj3_check`、`eprj3_review`、`eprj3_edit`、`eprj3_verify`、`jlceda_cli_sessions` 和 `jlceda_cli_inspect`。详见[图文示例](https://exiaor.onexs.xyz/wiki/#project-check)。
+MCP 对应工具为 `eprj3_check`、`eprj3_review`、`eprj3_edit`、`eprj3_verify`、`eprj3_diff`、`jlceda_cli_sessions` 和 `jlceda_cli_inspect`。详见[图文示例](https://exiaor.onexs.xyz/wiki/#project-check)。
 
 在工作台「工程检查」勾选「隔离复核」，可选 PDF、SVG、PNG、BOM、网表。安装带官方 CLI 的专业版后即可检查已保存的本地文件。命令行示例使用上面创建的示例工程。
 

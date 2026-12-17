@@ -28,7 +28,7 @@ async def request(*args, **kwargs):
 
 
 INSTRUCTIONS = '''EXIAOR controls JLCEDA Pro from Codex. Read otool_guidance(topic="cli") for source selection.
-Use eprj3_check or eprj3_review for a saved local folder project, eprj3_edit for a reviewed schematic copy, eprj3_verify for receipt checks. For the active schematic, use jlceda_cli_sessions then jlceda_cli_inspect.
+Use eprj3_check or eprj3_review for a saved local folder project, eprj3_edit for a reviewed schematic copy, eprj3_verify for receipt checks and eprj3_diff for manufacturing net changes. For the active schematic, use jlceda_cli_sessions then jlceda_cli_inspect.
 Use eda_sessions to select a visible CLI window and an explicit project and document.
 Read an engineering snapshot and rules before planning changes. Snapshots and artifacts persist outside the conversation.
 Schematic readability is required in addition to electrical correctness. Use schematic_visual_review to measure
@@ -103,7 +103,7 @@ INSTRUCTIONS += '''\nLayout comparison captures can explicitly select capture_me
 
 
 DETAILED_INSTRUCTIONS = INSTRUCTIONS
-INSTRUCTIONS = '''Saved .eprj3: eprj3_check, eprj3_review (exports), eprj3_edit (copy), eprj3_verify (receipt). Live reads: jlceda_cli_sessions then jlceda_cli_inspect. See otool_guidance(topic='cli'). Live CLI actions: eda_sessions then eda_documents. Use explicit targets and otool_tool_catalog. Before writes read otool_guidance (units, selection), claim documents for multi-call work, refresh fingerprints, preserve identity/backups and verify native results/images. Never replay uncertain writes or auto-resume interrupted jobs. Use jobs for long work. Inspect result_state, warnings and steps even if finished. Use artifact_slice, performance_read, storage_usage. If otool_guidance.mcp_version differs from eda_sessions.version, reconnect stale MCP. Keep stdout for MCP only.'''
+INSTRUCTIONS = '''Saved .eprj3: eprj3_check, eprj3_review (exports), eprj3_edit (copy), eprj3_verify (receipt), eprj3_diff (nets). Live reads: jlceda_cli_sessions then jlceda_cli_inspect. See otool_guidance(topic='cli'). Live CLI actions: eda_sessions then eda_documents. Use explicit targets and otool_tool_catalog. Before writes read otool_guidance (units, selection), claim documents for multi-call work, refresh fingerprints, preserve identity/backups and verify native results/images. Never replay uncertain writes or auto-resume interrupted jobs. Use jobs for long work. Inspect result_state, warnings and steps even if finished. Use artifact_slice, performance_read, storage_usage. If otool_guidance.mcp_version differs from eda_sessions.version, reconnect stale MCP. Keep stdout for MCP only.'''
 
 
 class FeatureGatedMCPServer(MCPServer):

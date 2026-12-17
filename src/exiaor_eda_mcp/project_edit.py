@@ -229,6 +229,8 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
             or allow_connectivity and (not token or not (
                 request['operation'] == 'wire' or module and copy_steps.changes_connections(request)))):
         raise CopyError('Approval flags are valid only when applying the corresponding operation')
+    if module and token and copy_steps.changes_connections(request) and not allow_connectivity:
+        raise CopyError('Explicit connectivity approval is required to publish this module')
     source = eprj3.resolve_project_file(path)
     destination = _destination(source,output) if output is not None else None
     original = _inspect(source)

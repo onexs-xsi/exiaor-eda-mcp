@@ -134,16 +134,28 @@ class ModuleEditor:
                     raise CopyError('Cannot mark a wired pin as unconnected')
                 status = await actions[op](step)
                 proof = jobs.verified(status, self.target['document_id'], self.base['schematic_id'])
+                required = {'place':'placement_receipt_verified', 'replace':'replacement_on_disk_verified',
+                            'connect':'terminal_contacts_verified'}.get(op)
+                if required and proof.get(required) is not True:
+                    raise CopyError('The host did not confirm the operation-specific receipt')
                 after = await self.sample()
                 if self.current != proof['fingerprint']:
                     raise CopyError('Native inventory differs from the verified reopen result')
                 electrical.check_step(step, before, after)
             except CopyError as exc:
                 raise CopyError(f'Step {i} ({op}): {exc}') from None
+            except ValueError as exc:
+                from .jlc_cli import JlcCliError
+                if isinstance(exc, JlcCliError):
+                    raise
+                raise CopyError(f'Step {i} ({op}): native preflight or verification failed. No copy published') from exc
             steps.append(dict(operation=op, result_digest=fingerprint(after), needs_layout=self.layout))
             receipts.append(dict(operation=op, readback=proof))
             before = after
         current = await self.nets()
+        # A manufacturing export can save. Recheck native and disk-backed terminals after it.
+        if await self.sample() != after or self.current != proof['fingerprint']:
+            raise CopyError('Netlist export changed the last verified result')
         diff = electrical.compare(initial, after, prior, current)
         self.check()
         plan = dict(state='planned', verification='folder', steps=steps, request=request,
