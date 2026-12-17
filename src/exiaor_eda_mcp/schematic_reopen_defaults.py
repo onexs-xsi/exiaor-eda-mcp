@@ -76,9 +76,21 @@ def _flag_layers(old, new, disk, owners):
                 or fields['Name'][1]['value'] != fields['Global Net Name'][1].get('value')
                 or fields['Relevance'][1].get('value') != '[]'):
             continue
+        # The power and ground templates do not share layer numbers. Match the
+        # complete visible header before accepting either hidden-field sequence.
+        header = tuple((fields[key][1].get('zIndex'), new['ATTR', fields[key][0]].get('zIndex'))
+                       for key in ('Name', 'Global Net Name', 'Relevance'))
+        if header == ((3, 6), (17, 7), (0, 9)):
+            start, target = 18, 8
+        elif header == ((9, 4), (11, 5), (0, 7)):
+            start, target = 12, 6
+        else:
+            continue
         changes = set()
-        for key, before, after, value in [('Device',18,8,''), ('Description',19,10,None),
-                ('3D Model',20,11,None), ('3D Model Title',21,12,None), ('3D Model Transform',22,13,None)]:
+        for offset, key in enumerate(('Device', 'Description', '3D Model', '3D Model Title', '3D Model Transform')):
+            before = start + offset
+            after = target + offset + int(offset > 0)  # The linkage field follows Device on reload.
+            value = '' if key == 'Device' else None
             aid, row = fields.get(key, (None, {}))
             if (row.get('zIndex') != before or 'value' not in row or row['value'] != value
                     or any(row.get(k) is not None for k in ('x','y','keyVisible','valueVisible'))

@@ -275,13 +275,18 @@ def test_placed_template_requires_complete_disk_verified_shift(stored, fault):
 
 
 @pytest.mark.parametrize('fault',[None,'device','model','net','link','layer','moved','missing','disk','part','visible'])
-def test_reused_flag_template_needs_matching_marker_and_all_hidden_fields(fault):
+@pytest.mark.parametrize('power',[False,True])
+def test_reused_flag_template_needs_matching_marker_and_all_hidden_fields(fault,power):
     owner=dict(PrimitiveId='g',ComponentType='netflag',Component=dict(libraryUuid='lib'))
     if fault=='part':
         owner['ComponentType']='part'
     attrs=[('Name','GND',3,6),('Global Net Name','GND',17,7),('Relevance','[]',0,9),
            ('Device','',18,8),('Description',None,19,10),('3D Model',None,20,11),
            ('3D Model Title',None,21,12),('3D Model Transform',None,22,13)]
+    if power:
+        attrs=[('Name','VIN',9,4),('Global Net Name','VIN',11,5),('Relevance','[]',0,7),
+               ('Device','',12,6),('Description',None,13,8),('3D Model',None,14,9),
+               ('3D Model Title',None,15,10),('3D Model Transform',None,16,11)]
     old,observed,disk={},{},dict(COMPONENT={'g':{}},ATTR={})
     for i,(key,value,z,target) in enumerate(attrs):
         if fault=='missing' and key=='3D Model':
