@@ -195,9 +195,10 @@ def test_new_wire_allows_only_one_empty_net_display_renumbered_on_reload(fault):
 
 
 @pytest.mark.parametrize('fault',[None,'saved','align','linked','rotation','visible','moved','identity'])
-def test_empty_port_template_linkage_has_a_fixed_position_and_independent_disk_match(fault):
+@pytest.mark.parametrize('alignment',['RIGHT_MIDDLE','LEFT_MIDDLE'])
+def test_empty_port_template_linkage_has_a_fixed_position_and_independent_disk_match(fault, alignment):
     owner = dict(PrimitiveId='m', ComponentType='netport', Component=dict(libraryUuid='public'))
-    old = dict(parentId='m',key='Relevance',value='',zIndex=10,align='RIGHT_MIDDLE',x=200,y=-70,
+    old = dict(parentId='m',key='Relevance',value='',zIndex=10,align=alignment,x=200,y=-70,
                rotation=90,keyVisible=None,valueVisible=None)
     if fault == 'align': old['align'] = 'LEFT'
     if fault == 'linked': old['value'] = '[]'

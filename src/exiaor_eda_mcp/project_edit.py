@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, ValidationError
 
-from . import eprj3, jlc_cli, jlc_hidden as host, jlc_review, project_edit_session
+from . import copy_steps, eprj3, jlc_cli, jlc_hidden as host, jlc_review, project_edit_session
 from .build_info import runtime_build_info
 from .mcp_models import ComponentTransform, Contract, GraphicEdit, Identifier, WireEdit, payload
 from .project_edit_session import CopyError
@@ -55,7 +55,8 @@ class Annotations(Contract):
     changes: list[AnnotationChange] = Field(min_length=1, max_length=32)
 
 
-EditRequest = Annotated[Graphics | Wires | Transform | Remove | Annotations, Field(discriminator='operation')]
+EditRequest = Annotated[Graphics | Wires | Transform | Remove | Annotations | copy_steps.Module
+                        | copy_steps.Step, Field(discriminator='operation')]
 EDIT = TypeAdapter(EditRequest)
 
 
@@ -223,8 +224,10 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
     if ((token is None) != (output is None) or token is not None and (
             request is None or not isinstance(token,str) or not re.fullmatch('[0-9a-f]{64}',token))):
         raise CopyError('Apply requires input, --apply REVIEW_TOKEN and --output-dir together')
+    module = bool(request and request['operation'] in copy_steps.OPERATIONS)
     if (allow_remove and (not token or request['operation'] != 'remove')
-            or allow_connectivity and (not token or request['operation'] != 'wire')):
+            or allow_connectivity and (not token or not (
+                request['operation'] == 'wire' or module and copy_steps.changes_connections(request)))):
         raise CopyError('Approval flags are valid only when applying the corresponding operation')
     source = eprj3.resolve_project_file(path)
     destination = _destination(source,output) if output is not None else None
@@ -269,7 +272,7 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
                 window, private / 'service', authorized, deadline, base, project, tab,
                 request, token, allow_remove, allow_connectivity))
             host.checkpoint(cancel, deadline)
-            if token is not None:
+            if token is not None or module:
                 # Before closing the renderer, pin the exact bytes that passed native readback.
                 verified = _inspect(index)
                 _compare(original, verified, page_id)
@@ -278,8 +281,8 @@ def edit(profile, path, document, *, data=None, token=None, output=None, allow_r
         if not authorized():
             raise PermissionError('Authorization withdrawn')
         completed = _inspect(index)
-        _compare(original, completed, page_id if token else None)
-        if token is not None and _target_digest(completed, page_id) != result['verified_page_sha256']:
+        _compare(original, completed, page_id if token or module else None)
+        if (token is not None or module) and _target_digest(completed, page_id) != result['verified_page_sha256']:
             raise CopyError('Verified page changed during renderer shutdown. No copy published')
         if _inspect(source)['fingerprint'] != original['fingerprint']:
             raise CopyError('Original index or schematic sheets changed during the operation')

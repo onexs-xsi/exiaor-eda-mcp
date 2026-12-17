@@ -30,7 +30,8 @@ async def test_registered_copy_editor(editor, tmp_path):
     assert not tool.annotations.read_only_hint and not tool.annotations.destructive_hint
     assert set(tool.input_schema['required']) == set(target)
     variants = tool.input_schema['properties']['edit']['anyOf'][0]['discriminator']['mapping']
-    assert set(variants) == {'annotation', 'graphics', 'wire', 'transform', 'remove'}
+    from exiaor_eda_mcp.copy_steps import OPERATIONS
+    assert set(variants) == {'annotation', 'graphics', 'wire', 'transform', 'remove'} | OPERATIONS
     assert (await server.call_tool(tool.name, target)).structured_content['state'] == 'inspected'
     request = dict(**target, edit=GRAPHIC)
     preview = (await server.call_tool(tool.name, request)).structured_content

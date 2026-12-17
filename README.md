@@ -246,13 +246,39 @@ $saved | Select-Object state, acceptance, output, receipt_sha256
 
 - 省略 `--input` 会返回器件、标注、图形、引脚和线网清单。`--input -` 从标准输入读取一个 UTF-8 JSON 对象。执行时会重新核对输入、源路径、工程指纹、图页、预览、编辑器和程序构建。移动工程或更换程序后请重新预览。
 - `operation` 可以是 `graphics`、`annotation`、`transform`、`wire` 或 `remove`。前三种分别使用 `schematic_graphics_plan`、`schematic_annotation_plan`、`schematic_component_transform_plan` 的 `changes`。器件变换还可指定 `routing`。用 `schema 工具名` 查看字段。修改位号时会先检查各页上的当前位号和新位号是否唯一，再由编辑器核对器件和属性的归属。
-- `wire` 使用 `schematic_wire_plan` 的 `changes`，连接、删除、改名需在执行时加 `--allow-connectivity-change`。`remove` 使用 `primitive_ids`，执行时加 `--allow-remove`。一次只执行一类操作。连续编辑时将上次返回的 `output` 作为下一次的 `--source`，并在预览和执行时传入 `--expected-source-fingerprint $saved.output_fingerprint`。如果索引或任一图页已改变，程序会在打开隐藏窗口前停止。
+- `wire` 使用 `schematic_wire_plan` 的 `changes`，连接、删除、改名需在执行时加 `--allow-connectivity-change`。`remove` 使用 `primitive_ids`，执行时加 `--allow-remove`。上述操作可独立执行。连续编辑时将上次返回的 `output` 作为下一次的 `--source`，并在预览和执行时传入 `--expected-source-fingerprint $saved.output_fingerprint`。如果索引或任一图页已改变，程序会在打开隐藏窗口前停止。
 - 保存、关闭、重开、稳定读回和其余图页核对全部通过后，才导出可打开的 `review.eprj3`、配套的 `sch/` 和 `receipt.json`。隐藏窗口退出前后及交付暂存时会比对目标页字节摘要，回执的 `verified_page_sha256` 对应实际输出图页。验收看 `acceptance=verified_persistence`。电气规则、整板同步和制造网表需要单独检查。
 - 若出现 `net_display_review`，请检查对应的 `plan.net_visibility_differences` 和 `readback.net_visibility_differences`。其中 `plan` 和 `readback` 分别统计预览、重开时发现的显示差异数，同一标签可能在两次检查中都出现。宿主可能显示文件里隐藏的网络名，导图前请核对显示效果。
 
+### 从空白图页生成分压模块
+
+`eprj3-edit` 和 `eprj3_edit` 支持单独执行 `place`、`replace`、`connect`、`markers`、`no_connect`，也可用 `module.steps` 组合 1 至 12 步。每一步都针对同一张目标页。预览会在临时工程内真实执行这些步骤，包括查库、保存、关闭重开及导出网表。预览结束会丢弃临时工程。批准后会新建隔离工程，并再次核对请求、程序构建、逐步读回摘要及最终网表。只有全部通过才交付一份副本。请为涉及官方库的操作准备可用的 EDA 登录环境。
+
+以下示例使用两只 C22775 电阻。仅适用于已安装当前源码及官方 CLI 的开发环境。在仓库目录使用 PowerShell 运行。
+
+```powershell
+$eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
+.\.venv\Scripts\python.exe examples/create_demo_project.py .\empty --blank
+$page = (Get-Content .\empty\demo.eprj3 -Raw -Encoding utf8 | ConvertFrom-Json).config.defaultSheet
+$cmd = @('eprj3-edit', '--source', '.\empty', '--document-id', $page, '--input', '.\examples\voltage_divider.json')
+$review = & $eda @cmd | ConvertFrom-Json
+$review.plan | ConvertTo-Json -Depth 30
+```
+
+核对器件、引脚、布局提示和接线。预期 R1.1 为 VCC，R1.2 和 R2.1 为 VOUT，R2.2 为 GND。确认后执行下列命令。
+
+```powershell
+$saved = & $eda @cmd --apply $review.review_token --allow-connectivity-change --output-dir .\divider | ConvertFrom-Json
+& $eda eprj3-verify --source .\empty --copy .\divider --expected-receipt-sha256 $saved.receipt_sha256
+```
+
+- 放置需要官方设备和库的真实 UUID、明确位号及坐标。替换通过 `ref` 指定位号，使用 `device_uuid` 和 `library_uuid` 指定新器件。确认引脚功能和焊盘兼容后才能显式选择 `allow_staged_same_anchor`。
+- 引脚由 `{"ref":"R1","pin":"2"}` 指定。连接的 `ends` 有两个端点，`via` 为中间拐点。电源、地和边界端口可以通过空闲引脚引出，或放在同名导线的现有节点。信号端口要求 `scope="boundary"`。无连接操作要求明确的 `enabled` 布尔值。
+- 连线、标记和 NC 修改在交付时都需要显式批准连接变化。审阅 `plan.electrical` 中目标原理图制造网表的变化与排除项，以及 `plan.after` 的实际图页接点。每步回执位于 `step_receipts`。当 `layout_review_required=true` 时，还需要检查图面。原生读回成功不代表通过 ERC 或 PCB 验收。
+
 ### 在 MCP 或批处理里编辑副本
 
-`eprj3_edit` 与 `eprj3-edit` 使用同一预览和验收流程。`& $eda schema eprj3_edit` 列出五类操作的完整字段。仅传 `source` 和 `document_id` 可以读取清单。加入 `edit` 可预览，内容与上例的 `edit.json` 相同。
+`eprj3_edit` 与 `eprj3-edit` 使用同一预览和验收流程。`& $eda schema eprj3_edit` 列出各类操作的完整字段。仅传 `source` 和 `document_id` 可以读取清单。加入 `edit` 可预览，内容与上例的 `edit.json` 相同。
 
 ```powershell
 $request = @{source = (Resolve-Path .\demo).Path; document_id = $page; edit = Get-Content .\edit.json -Raw -Encoding utf8 | ConvertFrom-Json}

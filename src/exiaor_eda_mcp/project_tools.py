@@ -32,7 +32,7 @@ def _bounded(directory, function, *args, **kwargs):
             # Keep retrieval and handoff possible even when the plan exceeds the response budget.
             for key in ('document_id', 'review_token', 'output', 'output_fingerprint', 'verified_page_sha256',
                         'source_unchanged', 'private_window_closed', 'receipt_sha256', 'source_fingerprint',
-                        'net_display_review'):
+                        'net_display_review', 'layout_review_required'):
                 if key in result:
                     packed[key] = result[key]
         return packed

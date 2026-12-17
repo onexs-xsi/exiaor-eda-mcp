@@ -14,7 +14,7 @@ def _json(data: dict) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def create_demo_project(destination: Path) -> Path:
+def create_demo_project(destination: Path, *, blank: bool = False) -> Path:
     """Create a new project directory, returning the path of its .eprj3 index."""
     board, schematic, page, symbol, device, client = (token_hex(8) for _ in range(6))
     index = {
@@ -52,6 +52,10 @@ def create_demo_project(destination: Path) -> Path:
             "fontFamily": None, "fontSize": 10, "underline": False,
             "italic": False, "fontWeight": False, **extra,
         })
+
+    if blank:
+        document("SCH_PAGE", page, title="Signal", schematic=schematic, source="", zIndex=1)
+        return _write(destination, index, lines)
 
     # Symbols and devices travel with the sheet. No client library is needed.
     name = "Demo test point"
@@ -91,6 +95,10 @@ def create_demo_project(destination: Path) -> Path:
                         yAxisDirection="up", **stroke))
     attribute(wire, "NET", "DEMO_SIGNAL", (left + right) // 2, height)
 
+    return _write(destination, index, lines)
+
+
+def _write(destination, index, lines):
     destination.mkdir(parents=True, exist_ok=False)
     sheet = destination / "sch" / "Demo" / "Signal.esch2"
     sheet.parent.mkdir(parents=True)
@@ -106,7 +114,9 @@ def create_demo_project(destination: Path) -> Path:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="New project directory (must not exist)")
+    parser.add_argument("--blank", action="store_true", help="Create an empty page without embedded test points")
+    args = parser.parse_args()
     try:
-        print(create_demo_project(parser.parse_args().destination).resolve())
+        print(create_demo_project(args.destination, blank=args.blank).resolve())
     except OSError as exc:
         parser.error(str(exc))

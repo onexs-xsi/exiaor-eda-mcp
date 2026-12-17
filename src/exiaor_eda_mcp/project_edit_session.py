@@ -48,6 +48,7 @@ def verified(status, page, group):
     keys = ('fingerprint', 'expected_fingerprint', 'persistence_verified', 'closed', 'reopened',
             'current_state_verified', 'terminal_contacts_preserved', 'terminal_contacts_verified',
             'parts_and_pins_unchanged', 'components_and_pins_unchanged', 'connectivity_changed',
+            'placement_receipt_verified', 'replacement_on_disk_verified', 'placement_layout_review_required',
             'network_names_on_disk_verified', 'renamed_marker_ids', 'removed_ids', 'net_visibility_differences')
     proof = {key: data[key] for key in keys if key in data}
     measured = data.get('embedded_devices') or {}
@@ -126,8 +127,13 @@ async def run(window, root, authorized, deadline, base, project, tab, request, t
             return await _inventory(service, client, target)
         operation = request['operation']
         params = {k: v for k, v in request.items() if k != 'operation'}
-        method = OPERATIONS[operation]
         lease = await service.dispatch('document.claim', dict(**target, ttl_seconds=600, _client=client))
+        from . import copy_steps
+        if operation in copy_steps.OPERATIONS:
+            from .copy_module import ModuleEditor, run as run_module
+            editor = ModuleEditor(service, client, target, base, authorized, deadline)
+            return await run_module(editor, request, token, allow_connectivity)
+        method = OPERATIONS[operation]
         snapshot = await service.workflows.capture(target)
         preview = (await _job(service, client, method+'_plan',
                               dict(**target, **params, expected_fingerprint=snapshot['fingerprint'],

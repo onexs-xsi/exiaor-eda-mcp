@@ -127,7 +127,7 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
                     companion = True
             if key == 'Relevance':
                 unlinked = a.get('value') == '[]' and a.get('x') is None and a.get('y') is None
-                template = (a.get('value') == '' and a.get('zIndex') == 10 and a.get('align') == 'RIGHT_MIDDLE'
+                template = (a.get('value') == '' and a.get('zIndex') == 10 and a.get('align') in ('RIGHT_MIDDLE', 'LEFT_MIDDLE')
                             and type(a.get('rotation')) in (int,float) and a['rotation'] % 90 == 0
                             and all(type(a.get(k)) in (int,float) for k in ('x','y'))
                             and all(k in a and a[k] is None for k in ('keyVisible','valueVisible'))

@@ -1,0 +1,103 @@
+{
+  "operation": "module",
+  "steps": [
+    {
+      "operation": "place",
+      "components": [
+        {
+          "uuid": "5303080f43d74b41ae76fc5142aa97e5",
+          "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+          "designator": "R1",
+          "supplierId": "C22775",
+          "x": 200,
+          "y": 200,
+          "rotation": 0,
+          "addIntoBom": true,
+          "addIntoPcb": true
+        },
+        {
+          "uuid": "5303080f43d74b41ae76fc5142aa97e5",
+          "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+          "designator": "R2",
+          "supplierId": "C22775",
+          "x": 460,
+          "y": 200,
+          "rotation": 0,
+          "addIntoBom": true,
+          "addIntoPcb": true
+        }
+      ]
+    },
+    {
+      "operation": "connect",
+      "connections": [
+        {
+          "ends": [
+            {
+              "ref": "R1",
+              "pin": "2"
+            },
+            {
+              "ref": "R2",
+              "pin": "1"
+            }
+          ],
+          "net": "VOUT",
+          "via": [
+            [
+              330,
+              200
+            ],
+            [
+              330,
+              140
+            ],
+            [
+              440,
+              140
+            ]
+          ],
+          "label": [
+            290,
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "markers",
+      "placements": [
+        {
+          "terminal": {
+            "ref": "R1",
+            "pin": "1"
+          },
+          "style": "flag",
+          "net": "VCC",
+          "kind": "power"
+        },
+        {
+          "terminal": {
+            "ref": "R2",
+            "pin": "2"
+          },
+          "style": "flag",
+          "net": "GND",
+          "kind": "ground"
+        },
+        {
+          "point": [
+            330,
+            140
+          ],
+          "net": "VOUT",
+          "kind": "signal",
+          "style": "port",
+          "scope": "boundary",
+          "direction": "OUT",
+          "rotation": 90
+        }
+      ]
+    }
+  ]
+}
