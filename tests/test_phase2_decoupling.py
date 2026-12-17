@@ -22,7 +22,7 @@ EXPECTED_CORE_DOMAIN_COUNTS = {
     'selection': 14,
     'schematic': 24,
     'layout': 24,
-    'review': 17,
+    'review': 18,
     'pcb': 18,
     'library': 25,
     'jobs': 6,
@@ -48,9 +48,9 @@ async def test_tool_directory_has_zero_hardcoded_tools_and_catalog_covers_all_do
     config = Settings(tmp_path, 18767, 'offline')
     server = mcp_server.create_server(config)
 
-    # Default OFF: 177 core tools, exact per-domain counts, zero 'other'
+    # Default OFF: 178 core tools, exact per-domain counts, zero 'other'
     tools_off = await server.list_tools()
-    assert len(tools_off) == 177
+    assert len(tools_off) == 178
     assert server._tool_domains['eprj3_review'] == 'review'
     assert server._tool_domains['eprj3_edit'] == 'review'
     assert server._tool_domains['eprj3_verify'] == 'review'
@@ -64,17 +64,17 @@ async def test_tool_directory_has_zero_hardcoded_tools_and_catalog_covers_all_do
     catalog_off = (await server.call_tool('otool_tool_catalog', {'domain': 'all', 'limit': 1})).structured_content
     counts_off = {row['id']: row['tools'] for row in catalog_off['domains']}
     assert counts_off == EXPECTED_CORE_DOMAIN_COUNTS
-    assert sum(counts_off.values()) == 177
+    assert sum(counts_off.values()) == 178
 
-    # Experimental board_lab ON: 201 tools, pcb domain grows 18 -> 42, zero 'other'
+    # Experimental board_lab ON: 202 tools, pcb domain grows 18 -> 42, zero 'other'
     save_flags(tmp_path, {'board_lab': True})
     tools_on = await server.list_tools()
-    assert len(tools_on) == 201
+    assert len(tools_on) == 202
     assert all(tool.name in server._tool_domains for tool in tools_on)
     catalog_on = (await server.call_tool('otool_tool_catalog', {'domain': 'all', 'limit': 1})).structured_content
     counts_on = {row['id']: row['tools'] for row in catalog_on['domains']}
     assert counts_on == {**EXPECTED_CORE_DOMAIN_COUNTS, 'pcb': 42}
-    assert sum(counts_on.values()) == 201
+    assert sum(counts_on.values()) == 202
 
 
 def test_service_and_jobs_eliminate_inline_dispatch_and_hardcoded_whitelists(tmp_path):

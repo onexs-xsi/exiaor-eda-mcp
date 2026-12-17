@@ -19,6 +19,8 @@ CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
    eprj3_diff compares fresh manufacturing exports of two saved projects in private renderers.
    Check groups, changed terminals and exclusions. The comparison is independent of the offline receipt.
    eprj3_create builds a blank named folder with ordered pages. Use its page IDs and schematic ID.
+   eprj3_design compiles selected component_inspect records for blank sheets. Review the draft first.
+   Pass its changes to eprj3_project. Set checks with exact pins, devices and native_drc as appropriate.
    eprj3_project reads every asset in a dedicated trusted project folder. Preview changes.layout and
    changes.edits, or use {} for an unchanged handoff. Inspect project_files, pdf_labels, shared_nets
    and approvals. After approval resend with a new output_dir and review_token. Use eprj3_audit

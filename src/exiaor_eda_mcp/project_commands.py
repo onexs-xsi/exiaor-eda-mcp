@@ -9,11 +9,14 @@ from .project_check import analyze_project, export_report
 from .jlc_review import FORMATS, review_project
 
 COMMANDS = ('jlc-sessions', 'jlc-inspect', 'eprj3-check', 'eprj3-review', 'eprj3-edit', 'eprj3-verify', 'eprj3-diff',
-            'eprj3-create', 'eprj3-project', 'eprj3-audit')
+            'eprj3-create', 'eprj3-project', 'eprj3-audit', 'eprj3-design')
 
 
 def project_command(argv, profile):
     parser = argparse.ArgumentParser(prog=f'exiaor-eda-mcp {argv[0]}', allow_abbrev=False)
+    if argv[0] == 'eprj3-design':
+        parser.description = 'Compile inspected components and connections into a project draft, without writing.'
+        parser.add_argument('--input', required=True, help='Circuit JSON or - for stdin')
     if argv[0] == 'eprj3-project':
         parser.description = 'Review and deliver an entire trusted folder project including all local assets.'
         parser.add_argument('--source', type=Path, required=True)
@@ -74,7 +77,7 @@ def project_command(argv, profile):
     if not identity(profile):
         parser.error('请先在工作台阅读使用统计说明并确认授权。')
     try:
-        if argv[0] in ('eprj3-edit', 'eprj3-project'):
+        if argv[0] in ('eprj3-edit', 'eprj3-project', 'eprj3-design'):
             from .tool_commands import _read_json, INPUT_LIMIT
             request = None
             if args.input == '-':
@@ -82,7 +85,10 @@ def project_command(argv, profile):
             elif args.input is not None:
                 with Path(args.input).open('rb') as stream:
                     request = _read_json(stream.read(INPUT_LIMIT+1))
-        if argv[0] == 'eprj3-project':
+        if argv[0] == 'eprj3-design':
+            from .schematic_design import compile_design
+            result = compile_design(request)
+        elif argv[0] == 'eprj3-project':
             from .project_delivery import deliver
             result = deliver(profile, args.source, request, token=args.apply, output=args.output_dir,
                              allow_remove=args.allow_remove, allow_connectivity=args.allow_connectivity_change,

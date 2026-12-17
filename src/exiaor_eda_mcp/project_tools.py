@@ -8,6 +8,7 @@ from pydantic import Field, StrictBool
 
 from . import jlc_cli, project_assets, project_delivery, project_edit, responses
 from .mcp_models import payload
+from .schematic_design import Circuit, compile_design
 from .project_check import analyze_project
 from .jlc_review import review_project
 from .store import Store
@@ -43,6 +44,14 @@ def _bounded(directory, function, *args, **kwargs):
 
 def register(registrar, settings, request):
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+
+    @registrar.tool(domain='review', annotations=read, structured_output=True)
+    async def eprj3_design(circuit: Circuit) -> dict[str, Any]:
+        """Draft changes for new blank sheets from exact component_inspect results keyed by supplier ID.
+        Use schematic_id, pages[{document_id,parts:[{ref,supplier}]}], nets[{name,kind,ends}], optional
+        NC pins and nominal rules. No writes. Review unassigned pins, calculations and estimated layout.
+        Pass only changes to eprj3_project for native verification. Retrieve large drafts via artifact_slice."""
+        return await asyncio.to_thread(_bounded, settings.directory, compile_design, payload(circuit))
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
     async def jlceda_cli_sessions(include_inactive: StrictBool = False) -> dict[str, Any]:

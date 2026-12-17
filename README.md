@@ -262,6 +262,44 @@ $preview.plan | ConvertTo-Json -Depth 45
 - 核对 `plan.project_files`、`changed_files`、`edits` 和 `approvals`。查看 `electrical.pages` 各页制造引脚和标记，`electrical.shared_nets` 按原理图汇总分布在多页的同名制造网络，`net_changes` 列出端点、实例变化和排除项。未编辑页的端点或制造身份意外改变时会拒绝交付。重复位号、共享实例或无法核实的器件范围可能阻止导出。
 - `pdf_labels` 将保存的线网名可见性与实际导出 PDF 中的独立文本行比对。出现 `label_review_required` 或 `layout_review_required` 时请复查图面。同名端口文字、字形转曲或拆分文本都可能影响匹配。总线和端口计数仅供定位，不能据此推断层次连接。板卡、PCB、拼板、规则、变体、设置和附件随工程保留，交付时不执行 PCB 同步。可在工程输入中增加 `checks` 调用原生原理图规则检查。
 
+#### 从已核对的器件生成草稿
+
+`eprj3-design` 和 MCP 工具 `eprj3_design` 只计算草稿，不操作 EDA。先用 `component_search` 筛选，再用 `component_inspect` 核对选中的库、符号、引脚和封装。把单个器件的完整检查结果存为 JSON，按商城编号传入 `catalog`。以下示例使用同一型号的两只电阻，以相对引脚直连。假定上文已创建空白工程。
+
+```powershell
+$device = Get-Content .\inspected-resistor.json -Raw -Encoding utf8 | ConvertFrom-Json
+$circuit = @{
+  schematic_id = $group.schematic_id
+  catalog = @{ C22775 = $device }
+  pages = @(@{ document_id = $group.pages[0].document_id; parts = @(
+    @{ ref = 'R1'; supplier = 'C22775' }
+    @{ ref = 'R2'; supplier = 'C22775' }
+  ) })
+  nets = @(@{ name = 'MID'; kind = 'wire'; ends = @('R1.2','R2.1') })
+}
+$circuit | ConvertTo-Json -Depth 50 | Set-Content -Encoding utf8 .\circuit.json
+$draft = & $eda eprj3-design --input .\circuit.json | ConvertFrom-Json
+if ($draft.state -ne 'draft') { throw '核对器件身份、连接和计算结果' }
+$draft.unassigned
+$draft.changes | ConvertTo-Json -Depth 50 | Set-Content -Encoding utf8 .\changes.json
+```
+
+在对应的空白原理图上使用 `eprj3-project` 预览生成的 changes。该示例保留两个外部端点，不是完整电源电路。检查 `unassigned`，只有确认故意悬空的引脚才写入 `no_connect` 数组。器件按输入顺序分行摆放，也可指定 `position: [x,y]`。预留区是符号包围框、引脚和文字间距的估算，最终以宿主读回及导出图面为准。当前仅接受一组无重复编号的引脚。草稿会检查传入记录的一致性，无法验证记录来源或替代封装焊盘审核。
+
+网络名使用大写字母、数字和下划线并以字母开头。`wire` 仅连接同一行相对的两个引脚。`power` 和 `ground` 使用电源符号，`signal` 使用边界端口，可用 `directions` 按端点指定 IN、OUT 或 BI。生成的检查要求覆盖整张原理图的制造引脚，不适合直接追加到已有电路。复杂导线路径请用 `connect` 并列出转折点。
+
+可选的 `rules` 数组按下表对照引脚网络和器件标称值。每条还需填写 `kind`、`minimum` 和 `maximum`。超出范围时返回 `blocked`，不生成可提交的 changes。
+
+| kind | 额外输入字段 | 核对量 |
+|---|---|---|
+| divider | high、output、ground、upper、lower、input_v，可选 load | 并联负载下的分压，V |
+| led | drive、ground、anode、cathode、resistor、input_v、forward_v | 串联电流，A |
+| pullup | pin、rail、resistor | 上拉阻值，Ω |
+| bypass | supply_pin、return_pin、capacitor | 同一器件供电与回流引脚间的电容，F |
+| regulator | vin、vout、ground、input_v、output_v、dropout_v、load_a | 线性稳压器估算损耗，W，同时核对压差余量 |
+
+电压、电流和压差使用调用方给出的假设。引脚字段用 `U1.1`，阻容字段用位号，供电网络字段用网络名。检查结果只适用于声明的拓扑和标称参数，不含容差、温升、动态仿真或器件安全认证。
+
 #### 声明交付所需的网络和器件
 
 将以下字段与 `layout`、`edits` 放在同一层。只核对已保存的工程时，可以单独提交 `checks`。请换成实际原理图 ID 和设计要求。
