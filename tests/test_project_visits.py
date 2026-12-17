@@ -55,3 +55,49 @@ async def test_sessions_detect_live_version_mismatch():
     response = await handlers['eda_sessions']()
     assert response['mcp_version'] == __version__
     assert not response['version_match'] and response['reconnect_required']
+
+
+def test_twenty_four_ordered_blocks_use_previous_page_bytes(monkeypatch):
+    import hashlib
+    import time
+    calls = []
+    files = {f'sch/{n}.esch2':bytes([n]) for n in range(16)}
+    before = files.copy()
+    modules = [(str(i%16),dict(operation='module', steps=[GRAPHIC])) for i in range(24)]
+    def edit(profile,index,doc,**kw):
+        rel = f'sch/{doc}.esch2'
+        data = (index.parent/rel).read_bytes()
+        assert data == before[rel] + b'a' * calls.count(doc)
+        calls.append(doc)
+        new = data + b'a'
+        response = dict(eda_version='v', state='planned', verified_page_sha256=hashlib.sha256(new).hexdigest(),
+                        schematic_id='g', plan=dict(electrical=dict(before={},after={})), step_receipts=[{}])
+        return response, rel, new
+    monkeypatch.setattr(delivery.project_edit,'edit',edit)
+    plans, receipts, _ = delivery.edit_blocks(None,'demo.eprj3',files,modules,lambda:None,None,
+                                             'v',time.monotonic()+20)
+    assert calls == [uid for uid,_ in modules] == [r['document_id'] for r in plans]
+    assert len(receipts)==24 and files['sch/0.esch2']==before['sch/0.esch2']+b'aa'
+
+
+def test_revisit_cannot_reset_page_timeout(monkeypatch):
+    import hashlib
+    import time
+    start = time.monotonic()
+    now = [start]
+    calls = []
+    files = {'sch/a.esch2':b'a', 'sch/b.esch2':b'b'}
+    def edit(profile,index,doc,**kw):
+        calls.append(doc)
+        rel = f'sch/{doc}.esch2'
+        new = files[rel]+b'x'
+        now[0]+=301
+        return dict(eda_version='v',state='planned',verified_page_sha256=hashlib.sha256(new).hexdigest(),
+                    schematic_id='g',plan=dict(electrical=dict(before={},after={})),step_receipts=[{}]),rel,new
+    monkeypatch.setattr(delivery,'monotonic',lambda:now[0])
+    monkeypatch.setattr(delivery.host,'monotonic',lambda:now[0])
+    monkeypatch.setattr(delivery.project_edit,'edit',edit)
+    modules=[(doc,dict(steps=[GRAPHIC])) for doc in 'aba']
+    with pytest.raises((TimeoutError,ValueError)):
+        delivery.edit_blocks(None,'demo.eprj3',files,modules,lambda:None,None,'v',start+2400)
+    assert calls==list('aba')

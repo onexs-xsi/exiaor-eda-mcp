@@ -74,7 +74,20 @@ async def _job(service, client, operation, params):
             'reading_reopened_page', 'checking_readback', 'checking_reopened_export', 'verified',
         }:
             stage = 'job'
-        raise CopyError(f'Native {operation} failed at {stage}. No copy published')
+        causes = {
+            'Reopened source has different record identities': 'record_identity',
+            'Unexpected empty wire attribute on reload': 'wire_attribute',
+            'Unexpected marker linkage attribute': 'marker_link',
+            'Unexpected attribute change on first reload': 'attribute_change',
+            'Reopened source differs from the saved source': 'source_mismatch',
+            'Native attribute order changed on reload': 'label_order',
+            'Reopened schematic identity or save scope changed': 'save_scope',
+            'Reopened components differ from the edited native model': 'device_identity',
+            'Reopened model did not yield two stable reads': 'unstable_readback',
+        }
+        error = str(status.get('error') or '').partition(': ')[2]
+        reason = causes.get(error, 'native_failure')
+        raise CopyError(f'Native {operation} failed at {stage} [{reason}]. No copy published')
     return status
 
 
