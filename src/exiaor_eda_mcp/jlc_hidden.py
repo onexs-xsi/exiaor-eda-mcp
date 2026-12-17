@@ -8,6 +8,7 @@ from time import monotonic, sleep
 
 from . import jlc_cli as cli
 from .jlc_cli import JlcCliError
+from .local_project_access import check_open
 from .jlc_stdio import PrivateClient, _require
 
 # The open acknowledgement precedes project assignment. waitForReady takes
@@ -127,9 +128,14 @@ class _RendererClient(PrivateClient):
     # The nested JSON envelope can escape the bounded editor source and exported files.
     reply_limit = 48 * 1024 * 1024
 
+    def __enter__(self):
+        check_open()
+        return super().__enter__()
+
     def request(self, name, fields):
         _require(name in self.commands and fields.keys() == self.commands[name])
         if name == 'open':
+            check_open()
             _require(fields['headless'] is True and Path(fields['path']).is_absolute())
         if name == 'session.close':
             _require(fields['destroy'] is True)

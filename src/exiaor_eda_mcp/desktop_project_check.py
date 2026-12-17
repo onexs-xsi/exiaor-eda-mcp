@@ -13,6 +13,7 @@ from . import jlc_cli
 from .desktop_dialog_widgets import label, page, panel, role
 from .desktop_widgets import button
 from .project_check import analyze_project, coverage_text, export_report, STATES
+from .local_project_access import NOTICE, run_native
 from .jlc_review import FORMATS, review_project
 from .usage_reporting import identity
 
@@ -92,8 +93,8 @@ class ProjectCheckDialog(QDialog):
         actions.addWidget(self.check)
         local.addLayout(actions)
         review = QHBoxLayout()
-        self.hidden_review = QCheckBox('隔离复核')
-        self.hidden_review.setToolTip('在官方隐藏窗口中逐页检查临时副本，最多 16 页。勾选导出项后选择输出位置。')
+        self.hidden_review = QCheckBox('打开本地副本复核（可能切换到半离线）')
+        self.hidden_review.setToolTip(NOTICE + '在官方隐藏窗口中逐页检查临时副本，最多 16 页。勾选导出项后选择输出位置。')
         review.addWidget(self.hidden_review)
         self.formats = {}
         for key, title in zip(FORMATS, ('PDF', 'SVG', 'PNG', 'BOM', '网表')):
@@ -104,6 +105,7 @@ class ProjectCheckDialog(QDialog):
             review.addWidget(option)
         review.addStretch()
         self.hidden_review.toggled.connect(self._review_options)
+        self.source.textChanged.connect(lambda _: self.hidden_review.setChecked(False))
         local.addLayout(review)
 
         live = panel(body)
@@ -222,11 +224,14 @@ class ProjectCheckDialog(QDialog):
         self._reset()
         for control in self.inputs:
             control.setEnabled(False)
-        self._message('正在准备隔离复核，请稍候…' if mode == 'review' else '正在读取，请稍候…')
+        self._message(NOTICE if mode == 'review' else '正在读取，请稍候…')
 
         def worker():
             try:
-                data = function(*args, **kwargs)
+                if mode == 'review':
+                    data = run_native('user_requested', function, *args, **kwargs)
+                else:
+                    data = function(*args, **kwargs)
                 error = ''
             except Exception as exc:
                 data, error = None, str(exc) or type(exc).__name__
@@ -243,6 +248,8 @@ class ProjectCheckDialog(QDialog):
         if not self.grant or identity(self.profile) != self.grant:
             self.reject()
             return
+        if mode == 'review':
+            self.hidden_review.setChecked(False)
         for control in self.inputs:
             control.setEnabled(True)
         for option in self.formats.values():

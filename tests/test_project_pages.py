@@ -45,7 +45,7 @@ async def test_new_ordered_mcp_project(native, tmp_path):
     profile, _ = native
     server = create_server(Settings(profile,18767,'test'))
     server.bind_authorization()
-    args = dict(output_dir=str(tmp_path/'new'), name='独立', schematic='输入', pages=['Z', 'A'])
+    args = dict(local_open='user_confirmed', output_dir=str(tmp_path/'new'), name='独立', schematic='输入', pages=['Z', 'A'])
     result = (await server.call_tool('eprj3_create', args)).structured_content
     assert result['state'] == 'created'
     order = result['schematics'][0]['pages']

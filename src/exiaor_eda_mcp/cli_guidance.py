@@ -1,6 +1,13 @@
 """Official editor and command-line tool guidance."""
 
-CLI_GUIDANCE = """Use the official JLCEDA Pro CLI for live editor actions.
+CLI_GUIDANCE = """Prefer the user's open, visible online window. Never switch modes, list unrelated projects or
+open by guessing an ID/path. If a project is absent ask the user to specify it.
+Disk tools require local_files=user_selected or user_confirmed for ALL input paths.
+Before opening any local project or copy (including previews, native inspections and creation),
+warn that EDA may change ALL windows from online to half-offline. For an explicit request to
+OPEN the exact project, notify without asking again and set local_open=user_requested.
+Otherwise ask, wait for consent and set local_open=user_confirmed. A path alone is not open consent.
+Never automatically retry a refusal or treat approval of a write as permission to open other projects.
 1. Saved local .eprj3 inventory or rules: eprj3_check. Set validate=true for official format checks.
    Check state and coverage. An incomplete check cannot pass. Disk data excludes unsaved changes.
 2. Native comparison or exports of a trusted saved schematic: eprj3_review on a temporary copy.

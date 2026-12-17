@@ -38,7 +38,7 @@ async def test_verify_cli_mcp_and_moved_copy(exported, demo, tmp_path, copy_host
     server.bind_authorization()
     tool = next(t for t in await server.list_tools() if t.name == 'eprj3_verify')
     assert tool.annotations.read_only_hint and not tool.annotations.destructive_hint and not tool.annotations.open_world_hint
-    response = await server.call_tool(tool.name, dict(source=str(demo), copy=str(folder/'review.eprj3'),
+    response = await server.call_tool(tool.name, dict(local_files='user_selected', source=str(demo), copy=str(folder/'review.eprj3'),
                                                         expected_receipt_sha256=digest))
     assert response.structured_content == checked and calls == ['open', 'write', 'closed']
     assert project_command(cmd+['--expected-receipt-sha256', 'f'*64], profile) == 2
@@ -113,7 +113,7 @@ def test_staged_receipt_must_pass_before_export(demo, tmp_path, copy_host, monke
 def test_followup_pins_previous_output_before_open(exported, demo, copy_host, capsys):
     folder, result = exported
     profile, page, calls = copy_host
-    cmd = ['eprj3-edit', '--source', str(folder), '--document-id', page['id'],
+    cmd = ['eprj3-edit', '--open-local', '--source', str(folder), '--document-id', page['id'],
            '--expected-source-fingerprint', result['output_fingerprint']]
     sheet = folder / page['file']
     sheet.write_bytes(sheet.read_bytes()+b'\n')
@@ -127,7 +127,7 @@ async def test_editor_matches_input_fingerprint_on_every_request(demo, copy_host
     profile, page, calls = copy_host
     server = create_server(Settings(profile, 18767, 'offline'))
     server.bind_authorization()
-    args = dict(source=str(demo), document_id=page['id'], edit=GRAPHIC,
+    args = dict(local_open='user_confirmed', source=str(demo), document_id=page['id'], edit=GRAPHIC,
                 expected_source_fingerprint=edit._inspect(demo)['fingerprint'])
     plan = (await server.call_tool('eprj3_edit', args)).structured_content
     assert plan['source_fingerprint'] == args['expected_source_fingerprint']
@@ -169,7 +169,7 @@ async def test_verify_reports_expected_errors_without_disclosing_private_excepti
     folder, _ = exported
     server = create_server(Settings(profile, 18767, 'offline'))
     server.bind_authorization()
-    args = dict(source=str(demo), copy=str(folder), expected_receipt_sha256='0'*64)
+    args = dict(local_files='user_selected', source=str(demo), copy=str(folder), expected_receipt_sha256='0'*64)
     with pytest.raises(ToolError, match='Receipt SHA-256 mismatch'):
         await server.call_tool('eprj3_verify', args)
 

@@ -4,7 +4,10 @@ from threading import Event
 from typing import Annotated, Any, Literal
 from mcp.types import ToolAnnotations
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool
+from mcp.server.mcpserver import Context
+
+from . import local_project_access as access
 
 from . import jlc_cli, project_assets, project_delivery, project_edit, responses
 from .mcp_models import payload
@@ -12,6 +15,43 @@ from .schematic_design import Circuit, compile_design
 from .project_check import analyze_project
 from .jlc_review import review_project
 from .store import Store
+
+
+OpenDecision = Annotated[Literal['user_requested', 'user_confirmed'] | None, Field(
+    description="First warn that a local open can change all online EDA windows to half-offline. "
+    "Use user_requested only for an explicit request to OPEN these exact targets, without asking again. "
+    "Otherwise ask first and use user_confirmed only after consent. No implicit local fallback.")]
+FileDecision = Annotated[Literal['user_selected', 'user_confirmed'] | None, Field(
+    description="Disk only. The user must name or approve every input path. Never scan for projects.")]
+
+
+class _Consent(BaseModel):
+    allow: bool = Field(title="允许本次打开指定的本地工程副本", default=False)
+
+
+def _selected(decision):
+    if decision not in ('user_selected', 'user_confirmed'):
+        raise ToolError('local_files_required · 请用户指定或确认每一个本地文件或工程目录。未读取磁盘工程。')
+
+
+async def _authorize(ctx, decision, *paths):
+    import json
+    try:
+        capabilities = ctx.session.client_capabilities
+    except ValueError:  # Direct/in-process callers have no MCP session.
+        capabilities = None
+    if decision in ('user_requested', 'user_confirmed'):
+        if capabilities is not None:
+            await ctx.info(access.NOTICE)
+        return decision
+    elicitation = getattr(capabilities, 'elicitation', None)
+    if elicitation is None or (elicitation.form is None and elicitation.url is not None):
+        raise ToolError('local_open_required · ' + access.ASK)
+    targets = json.dumps(paths, ensure_ascii=False)
+    consent = await ctx.elicit(access.NOTICE + ' 允许本次打开以下目标的本地副本吗？ ' + targets, _Consent)
+    if consent.action != 'accept' or not consent.data or consent.data.allow is not True:
+        raise ToolError('local_open_declined · 未获同意，已停止。请勿自动重试。')
+    return 'user_confirmed'
 
 
 def _bounded(directory, function, *args, **kwargs):
@@ -70,25 +110,34 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
-    async def eprj3_review(source: Annotated[str, Field(min_length=1, max_length=4096)],
-                           report_dir: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
-                           formats: Annotated[list[Literal['pdf', 'svg', 'png', 'bom', 'netlist']],
-                                              Field(max_length=5)] | None = None) -> dict[str, Any]:
-        """Review up to 16 saved pages in a temporary JLCEDA CLI renderer. No plugin needed. Use only an authorized local .eprj3. Optional native exports require a NEW report_dir outside the project. BOM and netlist cover a schematic copy, graphics cover one page. Does not prove connectivity."""
+    async def eprj3_review(ctx: Context,
+        source: Annotated[str, Field(min_length=1, max_length=4096)],
+        report_dir: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
+        formats: Annotated[list[Literal['pdf', 'svg', 'png', 'bom', 'netlist']],
+                                 Field(max_length=5)] | None = None,
+        local_open: OpenDecision = None,
+    ) -> dict[str, Any]:
+        """Local open can change ALL windows to half-offline. Warn first. Ask unless explicitly requested.
+        Review up to 16 saved pages in a temporary JLCEDA CLI renderer. No plugin needed. Use only an authorized local .eprj3. Optional native exports require a NEW report_dir outside the project. BOM and netlist cover a schematic copy, graphics cover one page. Does not prove connectivity."""
+        decision = await _authorize(ctx, local_open, source)
         cancel = Event()
         try:
-            return await asyncio.to_thread(_bounded, settings.directory, review_project, source,
+            return await asyncio.to_thread(access.run_native, decision, _bounded, settings.directory, review_project, source,
                                            report_dir=report_dir, formats=formats or (), cancel=cancel)
         finally:
             cancel.set()
 
     @registrar.tool(domain='review', annotations=read, structured_output=True)
-    async def eprj3_check(source: Annotated[str, Field(min_length=1, max_length=4096)],
-                          validate: bool = False,
-                          min_pages: Annotated[int, Field(ge=1, le=10000)] = 1,
-                          required_refs: Annotated[list[str], Field(max_length=64)] | None = None,
-                          required_nets: Annotated[list[str], Field(max_length=64)] | None = None) -> dict[str, Any]:
+    async def eprj3_check(
+        source: Annotated[str, Field(min_length=1, max_length=4096)],
+        validate: bool = False,
+        min_pages: Annotated[int, Field(ge=1, le=10000)] = 1,
+        required_refs: Annotated[list[str], Field(max_length=64)] | None = None,
+        required_nets: Annotated[list[str], Field(max_length=64)] | None = None,
+        local_files: FileDecision = None,
+    ) -> dict[str, Any]:
         """Inspect saved .eprj3 on disk. validate adds official format checks (private stdio batch for multiple files). Check state and coverage; incomplete is not a pass. Labels do not prove connectivity. Use artifact_slice for large reports."""
+        _selected(local_files)
         cancel = Event()
         try:
             return await asyncio.to_thread(_bounded, settings.directory, analyze_project, source,
@@ -99,7 +148,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
-    async def eprj3_edit(
+    async def eprj3_edit(ctx: Context,
         source: Annotated[str, Field(min_length=1, max_length=4096)],
         document_id: Annotated[str, Field(min_length=1, max_length=128)],
         edit: project_edit.EditRequest | None = None,
@@ -108,8 +157,10 @@ def register(registrar, settings, request):
         output_dir: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
         allow_remove: StrictBool = False,
         allow_connectivity_change: StrictBool = False,
+        local_open: OpenDecision = None,
     ) -> dict[str, Any]:
-        """Inspect or edit a private schematic-only copy of a trusted local .eprj3, up to 16 saved pages.
+        """Local open can change ALL windows to half-offline. Warn first. Ask unless explicitly requested.
+        Inspect or edit a private schematic-only copy of a trusted local .eprj3, up to 16 saved pages.
         Use a page ID from eprj3_check. Omit edit to inspect. Supply edit to preview one operation (native
         10mil units, Y up). Review the entire plan via artifact_slice if needed. Only after approval resend
         the same edit with review_token and a NEW output_dir outside the source. Explicitly approve removal
@@ -120,9 +171,10 @@ def register(registrar, settings, request):
         For subsequent edits pass the last output as source and output_fingerprint as expected_source_fingerprint.
         Inspect net_display_review counts against plan/readback net_visibility_differences if present.
         The original project stays untouched. No PCB, attachments, settings or unsaved changes are copied."""
+        decision = await _authorize(ctx, local_open, source)
         cancel = Event()
         try:
-            return await asyncio.to_thread(
+            return await asyncio.to_thread(access.run_native, decision,
                 _bounded, settings.directory, project_edit.edit, settings.directory, source, document_id,
                 data=payload(edit) if edit is not None else None, token=review_token, output=output_dir,
                 allow_remove=allow_remove, allow_connectivity=allow_connectivity_change, cancel=cancel,
@@ -136,55 +188,65 @@ def register(registrar, settings, request):
         source: Annotated[str, Field(min_length=1, max_length=4096)],
         copy: Annotated[str, Field(min_length=1, max_length=4096)],
         expected_receipt_sha256: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
+        local_files: FileDecision = None,
     ) -> dict[str, Any]:
         """Compare the original saved source, exported schematic copy and its receipt.json without opening EDA.
         Pass the independent receipt_sha256 from eprj3_edit when available. A consistent result confirms
         file agreement only. It does not authenticate the author, rerun native checks or assess electrical rules."""
+        _selected(local_files)
         return await asyncio.to_thread(_bounded, settings.directory, project_edit.verify, source, copy,
                                        expected_receipt_sha256)
 
     @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
-    async def eprj3_diff(
+    async def eprj3_diff(ctx: Context,
         source: Annotated[str, Field(min_length=1, max_length=4096)],
         copy: Annotated[str, Field(min_length=1, max_length=4096)],
+        local_open: OpenDecision = None,
     ) -> dict[str, Any]:
-        """Compare native manufacturing pins of every schematic in two trusted saved folder projects.
+        """Local open can change ALL windows to half-offline. Warn first. Ask unless explicitly requested.
+        Compare native manufacturing pins of every schematic in two trusted saved folder projects.
         Each export uses a disposable private window. Compare by schematic UUID, reference and pin.
         Inspect excluded parts, component instance changes and unmatched groups. Does not check ERC."""
         from .project_net_diff import diff
+        decision = await _authorize(ctx, local_open, source, copy)
         cancel = Event()
         try:
-            return await asyncio.to_thread(_bounded, settings.directory, diff, source, copy, cancel=cancel)
+            return await asyncio.to_thread(access.run_native, decision, _bounded, settings.directory, diff, source, copy, cancel=cancel)
         finally:
             cancel.set()
 
     @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
-    async def eprj3_create(
+    async def eprj3_create(ctx: Context,
         output_dir: Annotated[str, Field(min_length=1, max_length=4096)],
         name: str, schematic: str, pages: Annotated[list[str], Field(min_length=1, max_length=16)],
+        local_open: OpenDecision = None,
     ) -> dict[str, Any]:
-        """Create a new local project in an absent directory. Supply ordered, distinct blank page titles.
+        """Local open can change ALL windows to half-offline. Warn first. Ask unless explicitly requested.
+        Create a new local project in an absent directory. Supply ordered, distinct blank page titles.
         Verify inventory and order in a private official CLI window. Use returned IDs for editing."""
         from .project_pages import create
+        decision = await _authorize(ctx, local_open, output_dir)
         cancel = Event()
         try:
-            return await asyncio.to_thread(_bounded, settings.directory, create, settings.directory,
+            return await asyncio.to_thread(access.run_native, decision, _bounded, settings.directory, create, settings.directory,
                                            output_dir, name, schematic, pages, cancel=cancel)
         finally:
             cancel.set()
 
     @registrar.tool(domain='review', structured_output=True, annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
-    async def eprj3_project(
+    async def eprj3_project(ctx: Context,
         source: Annotated[str, Field(min_length=1, max_length=4096)], changes: project_delivery.Request,
         expected_source_manifest_sha256: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
         review_token: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
         output_dir: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
         allow_remove: StrictBool = False, allow_connectivity_change: StrictBool = False,
+        local_open: OpenDecision = None,
     ) -> dict[str, Any]:
-        """Review or deliver a complete trusted local folder. Includes ALL files. Use a dedicated project.
+        """Local open can change ALL windows to half-offline. Warn first. Ask unless explicitly requested.
+        Review or deliver a complete trusted local folder. Includes ALL files. Use a dedicated project.
         Supply changes={} for an unedited delivery. Optional layout lists the final page order of one schematic.
         List existing document IDs, new titles, explicit remove_ids and optional default_page title.
         Ordered edits may revisit a document_id or new_page title (12 steps per page, 24 total). Preview executes on temporary
@@ -192,9 +254,10 @@ def register(registrar, settings, request):
         approval resend the same changes with review_token, NEW output_dir and the exact plan.approvals flags.
         Use eprj3_audit on output_dir with the independent receipt_sha256. Optional checks: schematic_id, pins {ref.pin: net}, devices {ref:
         {supplier, footprint, pin_names}}, exact, native_drc (report or clean). Mismatches block delivery."""
+        decision = await _authorize(ctx, local_open, source)
         cancel = Event()
         try:
-            return await asyncio.to_thread(
+            return await asyncio.to_thread(access.run_native, decision,
                 _bounded, settings.directory, project_delivery.deliver, settings.directory, source, payload(changes),
                 token=review_token, output=output_dir, allow_remove=allow_remove, allow_connectivity=allow_connectivity_change,
                 expected_source_manifest_sha256=expected_source_manifest_sha256, cancel=cancel)
@@ -206,8 +269,10 @@ def register(registrar, settings, request):
         package: Annotated[str, Field(min_length=1, max_length=4096)],
         expected_receipt_sha256: Annotated[str, Field(pattern='^[0-9a-f]{64}$')] | None = None,
         source: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
+        local_files: FileDecision = None,
     ) -> dict[str, Any]:
         """Compare a delivery directory against its manifest offline. Pin receipt_sha256 independently.
         Optionally supply the original project to check its assets and the exact change list too."""
+        _selected(local_files)
         return await asyncio.to_thread(_bounded, settings.directory, project_assets.audit, package,
                                        expected_receipt_sha256, source=source)

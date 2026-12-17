@@ -57,7 +57,7 @@ async def test_diff_official_cli_and_mcp(pair, exports, tmp_path, capsys):
     profile=tmp_path/'profile'
     usage_reporting.consent(profile,True)
     a,b=map(str,pair)
-    assert project_command(['eprj3-diff','--source',a,'--copy',b],profile)==0
+    assert project_command(['eprj3-diff','--open-local','--source',a,'--copy',b],profile)==0
     result=json.loads(capsys.readouterr().out)
     assert result['coverage']['changed_terminals']==2
     assert not result['coverage']['identical']
@@ -66,7 +66,7 @@ async def test_diff_official_cli_and_mcp(pair, exports, tmp_path, capsys):
     exports.clear()
     server=create_server(Settings(profile,18767,'offline'))
     server.bind_authorization()
-    response=await server.call_tool('eprj3_diff',{'source':a,'copy':b})
+    response=await server.call_tool('eprj3_diff',{'local_open':'user_confirmed','source':a,'copy':b})
     assert response.structured_content==result
 
 

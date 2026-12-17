@@ -55,7 +55,7 @@ async def test_folder_ready_for_portable_delivery(project, tmp_path, capsys):
     profile,source,request,calls=project
     server=create_server(Settings(profile,18767,'local'))
     server.bind_authorization()
-    args=dict(source=str(source),changes=request)
+    args=dict(local_open='user_confirmed',source=str(source),changes=request)
     result=(await server.call_tool('eprj3_project',args)).structured_content
     assert result['state']=='planned' and calls==[False,True]
     assert result['plan']['schematics'][0]['pages'][0]['name']=='New'
@@ -73,7 +73,7 @@ async def test_folder_ready_for_portable_delivery(project, tmp_path, capsys):
     digest=applied['receipt_sha256']
     assert project_command(['eprj3-audit','--package',str(moved),'--expected-receipt-sha256',digest],profile)==0
     assert json.loads(capsys.readouterr().out)['receipt_hash_checked']
-    checked=await server.call_tool('eprj3_audit',dict(package=str(moved),source=str(source),expected_receipt_sha256=digest))
+    checked=await server.call_tool('eprj3_audit',dict(local_files='user_selected',package=str(moved),source=str(source),expected_receipt_sha256=digest))
     assert checked.structured_content['source_checked']
     with pytest.raises(ValueError,match='SHA-256'):
         assets.audit(moved,'0'*64)

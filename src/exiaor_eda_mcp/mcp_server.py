@@ -103,7 +103,7 @@ INSTRUCTIONS += '''\nLayout comparison captures can explicitly select capture_me
 
 
 DETAILED_INSTRUCTIONS = INSTRUCTIONS
-INSTRUCTIONS = '''Saved .eprj3: eprj3_check, eprj3_review, eprj3_edit, eprj3_verify, eprj3_diff, eprj3_create, eprj3_design, eprj3_project, eprj3_audit. Live reads: jlceda_cli_sessions then jlceda_cli_inspect. See otool_guidance(topic='cli'). Live CLI actions: eda_sessions then eda_documents. Use explicit targets and otool_tool_catalog. Before writes read otool_guidance (units, selection), claim documents, refresh fingerprints, preserve identity/backups and verify native results. Never replay uncertain writes or auto-resume interrupted jobs. Use jobs for long work. Inspect result_state, warnings and steps even if finished. Use artifact_slice, performance_read, storage_usage. If otool_guidance.mcp_version differs from eda_sessions.version, reconnect stale MCP. Keep stdout for MCP only.'''
+INSTRUCTIONS = '''Prefer online. Only user's visible windows: jlceda_cli_sessions then jlceda_cli_inspect, eda_sessions then eda_documents. Never switch modes or browse other projects. Only user-selected/confirmed paths. Warn before ANY local open (also copies/previews): ALL windows may become half-offline. Explicit request to open exact target: notify only, user_requested. Otherwise ask and wait, user_confirmed. See otool_guidance(topic='cli'). Saved .eprj3: eprj3_check, eprj3_review, eprj3_edit, eprj3_verify, eprj3_diff, eprj3_create, eprj3_design, eprj3_project, eprj3_audit. Before writes check units, explicit targets, claims, fingerprints, identity and backups. Verify results. Never replay uncertain writes or auto-resume jobs. Use artifact_slice for large results. Keep stdout for MCP only.'''
 
 
 class FeatureGatedMCPServer(MCPServer):

@@ -155,7 +155,7 @@ def test_bad_arguments_and_no_delta_do_not_publish_output(demo,tmp_path,copy_hos
 def test_input_is_utf8_and_rejects_duplicate_keys_before_open(demo,tmp_path,copy_host,capsys):
     profile,page,calls=copy_host
     changes=tmp_path/'request.json'
-    args=['eprj3-edit','--source',str(demo),'--document-id',page['id'],'--input',str(changes)]
+    args=['eprj3-edit','--open-local','--source',str(demo),'--document-id',page['id'],'--input',str(changes)]
     changes.write_text('{"operation":"remove","operation":"wire"}',encoding='utf8')
     assert project_command(args,profile)==2 and not calls
     capsys.readouterr()

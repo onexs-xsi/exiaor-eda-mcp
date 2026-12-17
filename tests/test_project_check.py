@@ -65,7 +65,7 @@ async def test_tools_work_without_plugin(demo, tmp_path, monkeypatch):
     monkeypatch.setattr(check.jlc_cli, 'list_sessions', lambda: {'sessions': []})
     monkeypatch.setattr(check.jlc_cli, 'inspect_session', lambda s, p, d: {'session_id': s})
     for name, args, key, expected in (
-        ('eprj3_check', {'source': str(demo), 'required_nets': ['DEMO_SIGNAL']}, 'state', 'passed'),
+        ('eprj3_check', {'local_files':'user_selected', 'source': str(demo), 'required_nets': ['DEMO_SIGNAL']}, 'state', 'passed'),
         ('jlceda_cli_sessions', {}, 'sessions', []),
         ('jlceda_cli_inspect', {'session_id': '18'}, 'session_id', '18'),
     ):

@@ -104,6 +104,18 @@ args = ["serve"]
 
 <a id="live-check"></a>
 
+### 在线窗口与本地工程
+
+默认优先在用户已打开的可见窗口内工作。MCP 不列出已关闭窗口、隐藏窗口、CLI 创建的窗口或账户下的其他工程。指定工程 ID 不会自动打开工程。找不到目标时先请用户指定。工具不会主动切换 EDA 运行模式。
+
+**打开本地工程可能使所有在线窗口变成半离线。** 隐藏副本也共享客户端的运行模式。原生复核、编辑（含清单与预览）、新建、网表比较和整包交付都会打开本地副本。只需读取现有工程时，优先用在线工具或读取用户指定的磁盘文件。
+
+- 用户明确要求打开指定工程时，先告知影响，无需重复询问。该次 MCP 调用设置 `local_open="user_requested"`。
+- 其他情况先说明具体工程和影响，征得同意后使用 `local_open="user_confirmed"`。缺少决定时支持表单的客户端会询问，否则停止并返回提示。拒绝或取消后不要自动重试。仅提供路径用于分析不等于要求打开。
+- 只读磁盘的 `eprj3_check`、`eprj3_verify`、`eprj3_audit` 要求用户指定或确认全部输入路径，分别使用 `local_files="user_selected"` 或 `"user_confirmed"`。它们不会打开原生工程。
+- 命令行默认提示并询问，非交互调用缺少授权时停止。下面带 `--open-local` 的示例仅适用于已明确要求或同意的那次打开。工作台默认只查文件，主动勾选“打开本地副本复核”才会打开。
+
+
 **第一次读图**　按目标选择下列提示。开发分支可通过 `otool_guidance(topic="cli")` 查询通道选择说明。使用已发布版本时，以该客户端实际列出的工具和参数为准。
 
 > 请用 `jlceda_cli_sessions` 查询可用窗口。确认目标会话后，用 `jlceda_cli_inspect` 列出原理图和活动页。有多个候选时先让我选定，不要切换、修改或保存图纸。
@@ -162,7 +174,7 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 & $eda artifact $artifact
 ```
 
-把 `$session`、`$project`、`$page`、`$job` 和 `$artifact` 换成实际返回的标识。会话列表中的 `id` 用于编辑工具，`jlc-sessions` 返回的官方窗口编号用于 `jlc-inspect`。去掉 `--current` 可以查询完整工程目录。
+把 `$session`、`$project`、`$page`、`$job` 和 `$artifact` 换成实际返回的标识。会话列表中的 `id` 用于编辑工具，`jlc-sessions` 返回的官方窗口编号用于 `jlc-inspect`。工程清单只包含当前工程和本窗口已打开的标签页，省略 `--current` 也不会查询账户工程目录。
 
 - `doctor --no-start --editor` 只诊断，不启动或切换后台。检查 `diagnostics.issues`、后台构建、适配器摘要和在线窗口。版本号相同也可能来自不同构建。核对 `diagnostics.activity.idle` 和 `service_id` 后，可执行 `restart --if-service-id $id` 切换到当前构建。`stop --if-service-id $id` 暂停自动启动，`start` 恢复。服务被替换、存在任务、租约或待核对的写入时，命令会中止。旧后台仅能从工作台摘要核对在途操作和近期任务，停止前仍由后台再次检查。`jlc-sessions --all` 可额外查看隐藏和已关闭窗口。
 - 参数可用 `--json`、`--input 文件` 或 `--input -` 传入一个 UTF-8 JSON 对象，最多 8 MiB。例子中的 snapshot.json 可写成 `{"session":"窗口标识","project_id":"工程标识","document_id":"图页标识","include_semantics":false}`。同一标识只传一次。
@@ -226,7 +238,7 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 ```powershell
 $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
-$project = & $eda eprj3-create --name Sense --schematic Signal --page Input --page Load --output-dir .\sense-source | ConvertFrom-Json
+$project = & $eda eprj3-create --open-local --name Sense --schematic Signal --page Input --page Load --output-dir .\sense-source | ConvertFrom-Json
 if ($project.state -ne 'created') { throw '未成功创建工程' }
 $group = $project.schematics[0]
 $group.pages | Format-Table
@@ -250,7 +262,7 @@ $change = @{
   edits = @(@{ document_id = $group.pages[0].document_id; steps = $module.steps })
 }
 $change | ConvertTo-Json -Depth 40 | Set-Content -Encoding utf8 .\changes.json
-$cmd = @('eprj3-project', '--source', $project.output, '--input', '.\changes.json')
+$cmd = @('eprj3-project', '--open-local', '--source', $project.output, '--input', '.\changes.json')
 $preview = & $eda @cmd | ConvertFrom-Json
 if ($preview.state -ne 'planned') { throw '预览失败' }
 $preview.plan | ConvertTo-Json -Depth 45
@@ -352,7 +364,7 @@ MCP、`call` 和 `pipe` 对应工具为 `eprj3_create`、`eprj3_project` 和 `ep
 $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 & $eda eprj3-check --source .\demo
 $page = '填写已核对的图页ID'
-$cmd = @('eprj3-edit', '--source', '.\demo', '--document-id', $page)
+$cmd = @('eprj3-edit', '--open-local', '--source', '.\demo', '--document-id', $page)
 & $eda @cmd
 '{"operation":"graphics","changes":[{"action":"create","kind":"text","text":"已检查","x":30,"y":350,"font_size":12}]}' | Set-Content -Encoding utf8 -LiteralPath .\edit.json
 $review = & $eda @cmd --input .\edit.json | ConvertFrom-Json
@@ -382,7 +394,7 @@ $saved | Select-Object state, acceptance, output, receipt_sha256
 $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 .\.venv\Scripts\python.exe examples/create_demo_project.py .\empty --blank
 $page = (Get-Content .\empty\demo.eprj3 -Raw -Encoding utf8 | ConvertFrom-Json).config.defaultSheet
-$cmd = @('eprj3-edit', '--source', '.\empty', '--document-id', $page, '--input', '.\examples\voltage_divider.json')
+$cmd = @('eprj3-edit', '--open-local', '--source', '.\empty', '--document-id', $page, '--input', '.\examples\voltage_divider.json')
 $review = & $eda @cmd | ConvertFrom-Json
 $review.plan | ConvertTo-Json -Depth 30
 ```
@@ -400,10 +412,10 @@ $saved = & $eda @cmd --apply $review.review_token --allow-connectivity-change --
 
 ### 在 MCP 或批处理里编辑副本
 
-`eprj3_edit` 与 `eprj3-edit` 使用同一预览和验收流程。`& $eda schema eprj3_edit` 列出各类操作的完整字段。仅传 `source` 和 `document_id` 可以读取清单。加入 `edit` 可预览，内容与上例的 `edit.json` 相同。
+`eprj3_edit` 与 `eprj3-edit` 使用同一预览和验收流程。`& $eda schema eprj3_edit` 列出各类操作的完整字段。确认本地打开权限后，传入 `source` 和 `document_id` 可以读取清单。加入 `edit` 可预览，内容与上例的 `edit.json` 相同。
 
 ```powershell
-$request = @{source = (Resolve-Path .\demo).Path; document_id = $page; edit = Get-Content .\edit.json -Raw -Encoding utf8 | ConvertFrom-Json}
+$request = @{local_open = 'user_confirmed'; source = (Resolve-Path .\demo).Path; document_id = $page; edit = Get-Content .\edit.json -Raw -Encoding utf8 | ConvertFrom-Json}
 $request | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 .\preview.json
 & $eda call eprj3_edit --input .\preview.json
 ```
@@ -423,7 +435,7 @@ $request | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 .\preview.json
 ### 比较两个目录工程的制造网表
 
 ```powershell
-& $eda eprj3-diff --source .\empty --copy .\divider
+& $eda eprj3-diff --open-local --source .\empty --copy .\divider
 ```
 
 `eprj3_diff(source, copy)` 通过两个隔离窗口重新读取各张图页、按原理图导出官方制造网表。两个窗口共用本次验签的私有 CLI 进程，各自检查窗口编号、渲染进程编号和副本路径。允许输入已保存且只有画布和页信息的空白页。两侧都必须保留有效的目录工程索引。每侧最多 16 页，执行时需要官方 CLI。
@@ -527,8 +539,8 @@ MCP 对应工具为 `eprj3_check`、`eprj3_review`、`eprj3_edit`、`eprj3_verif
 在工作台「工程检查」勾选「隔离复核」，可选 PDF、SVG、PNG、BOM、网表。安装带官方 CLI 的专业版后即可检查已保存的本地文件。命令行示例使用上面创建的示例工程。
 
 ```powershell
-.\OTool-EDA-CLI.exe eprj3-review --source .\demo --require-ref TP1
-.\OTool-EDA-CLI.exe eprj3-review --source .\demo --report-dir .\review-01 --export pdf --export png --export svg --export bom --export netlist
+.\OTool-EDA-CLI.exe eprj3-review --open-local --source .\demo --require-ref TP1
+.\OTool-EDA-CLI.exe eprj3-review --open-local --source .\demo --report-dir .\review-01 --export pdf --export png --export svg --export bom --export netlist
 ```
 
 MCP 调用 `eprj3_review(source, report_dir, formats)`，只复核时可省略后两项。导出必须指定工程外的新目录。请仅使用可信、已授权的本地工程。复核重新建立临时原理图索引，只复制列入清单的图页，不携带 PCB 和工程设置。编辑器会双向同步，所以只在一次性副本上调用原生导出。每次最多 16 页，隐藏窗口任务限时 100 秒，单次图页或原理图的导出合计上限 6 MiB，总计上限 48 MiB。取消时等本次宿主调用返回，核对归属后关闭窗口。

@@ -163,7 +163,7 @@ def test_corrupt_exports_and_scope():
 
 def test_review_entry(demo, editor, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(usage_reporting, 'identity', lambda _: 'approved')
-    args = ['eprj3-review', '--source', str(demo)]
+    args = ['eprj3-review', '--open-local', '--source', str(demo)]
     assert project_command(args, tmp_path) == 0
     assert json.loads(capsys.readouterr().out)['review']['checked'] == 1
     assert project_command(args + ['--export', 'png'], tmp_path) == 2
@@ -173,7 +173,7 @@ async def test_review_tool(demo, editor, tmp_path):
     server = create_server(Settings(tmp_path, 18767, 'offline'))
     tool = next(t for t in await server.list_tools() if t.name == 'eprj3_review')
     assert not tool.annotations.read_only_hint and not tool.annotations.destructive_hint
-    result = await server.call_tool('eprj3_review', {'source': str(demo)})
+    result = await server.call_tool('eprj3_review', {'local_open':'user_requested', 'source': str(demo)})
     assert result.structured_content['review']['checked'] == 1
 
 

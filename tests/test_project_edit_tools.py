@@ -21,14 +21,15 @@ def editor(copy_host, demo):
     settings = Settings(profile, 18767, 'offline')
     server = create_server(settings)
     server.bind_authorization()
-    return settings, server, dict(source=str(demo), document_id=page['id']), calls
+    return settings, server, dict(local_open='user_confirmed', source=str(demo), document_id=page['id']), calls
 
 
 async def test_registered_copy_editor(editor, tmp_path):
     _, server, target, calls = editor
     tool = next(t for t in await server.list_tools() if t.name == 'eprj3_edit')
     assert not tool.annotations.read_only_hint and not tool.annotations.destructive_hint
-    assert set(tool.input_schema['required']) == set(target)
+    assert set(tool.input_schema['required']) == {'source', 'document_id'}
+    assert 'local_open' in tool.input_schema['properties']
     variants = tool.input_schema['properties']['edit']['anyOf'][0]['discriminator']['mapping']
     from exiaor_eda_mcp.copy_steps import OPERATIONS
     assert set(variants) == {'annotation', 'graphics', 'wire', 'transform', 'remove'} | OPERATIONS

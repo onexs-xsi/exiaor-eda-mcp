@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import jlc_cli
+from . import jlc_cli, local_project_access as access
 from .project_check import analyze_project, export_report
 from .jlc_review import FORMATS, review_project
 
@@ -72,60 +72,21 @@ def project_command(argv, profile):
         if argv[0] == 'eprj3-review':
             parser.add_argument('--export', action='append', default=[], choices=FORMATS,
                                 help='Native export from a private schematic copy, repeatable. Requires --report-dir')
+    native = argv[0] in ('eprj3-review', 'eprj3-edit', 'eprj3-create', 'eprj3-project', 'eprj3-diff')
+    if native:
+        parser.add_argument('--open-local', action='store_true',
+                            help=access.NOTICE + '仅限用户明确要求或已同意打开本次指定的工程。')
     args = parser.parse_args(argv[1:])
     from .usage_reporting import identity
     if not identity(profile):
         parser.error('请先在工作台阅读使用统计说明并确认授权。')
     try:
-        if argv[0] in ('eprj3-edit', 'eprj3-project', 'eprj3-design'):
-            from .tool_commands import _read_json, INPUT_LIMIT
-            request = None
-            if args.input == '-':
-                request = _read_json(sys.stdin.buffer.read(INPUT_LIMIT+1))
-            elif args.input is not None:
-                with Path(args.input).open('rb') as stream:
-                    request = _read_json(stream.read(INPUT_LIMIT+1))
-        if argv[0] == 'eprj3-design':
-            from .schematic_design import compile_design
-            result = compile_design(request)
-        elif argv[0] == 'eprj3-project':
-            from .project_delivery import deliver
-            result = deliver(profile, args.source, request, token=args.apply, output=args.output_dir,
-                             allow_remove=args.allow_remove, allow_connectivity=args.allow_connectivity_change,
-                             expected_source_manifest_sha256=args.expected_source_manifest_sha256)
-        elif argv[0] == 'eprj3-audit':
-            from .project_assets import audit
-            result = audit(args.package, args.expected_receipt_sha256, source=args.source)
-        elif argv[0] == 'eprj3-create':
-            from .project_pages import create
-            result = create(profile, args.output_dir, args.name, args.schematic, args.page)
-        elif argv[0] == 'eprj3-edit':
-            from .project_edit import edit
-            result = edit(profile, args.source, args.document_id, data=request, token=args.apply,
-                          output=args.output_dir, allow_remove=args.allow_remove,
-                          allow_connectivity=args.allow_connectivity_change,
-                          expected_source_fingerprint=args.expected_source_fingerprint)
-        elif argv[0] == 'eprj3-diff':
-            from .project_net_diff import diff
-            result = diff(args.source, args.copy)
-        elif argv[0] == 'eprj3-verify':
-            from .project_edit import verify
-            result = verify(args.source, args.copy, args.expected_receipt_sha256)
-        elif argv[0] == 'jlc-sessions':
-            result = jlc_cli.session_report(include_inactive=args.all)
-        elif argv[0] == 'jlc-inspect':
-            result = jlc_cli.inspect_session(args.session, args.project_id, args.document_id)
-        elif argv[0] == 'eprj3-review':
-            result = review_project(args.source, validate=args.validate, min_pages=args.min_pages,
-                                    required_refs=args.require_ref, required_nets=args.require_net,
-                                    report_dir=args.report_dir, formats=args.export)
-        else:
-            result = analyze_project(args.source, validate=args.validate, min_pages=args.min_pages,
-                                     required_refs=args.require_ref, required_nets=args.require_net)
-            if args.report_dir:
-                export_report(result, args.report_dir)
-        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
-        return {'failed': 1, 'blocked': 1, 'error': 2, 'bridge_mismatch': 2, 'incomplete': 3}.get(result.get('state'), 0)
+        if native:
+            targets = [getattr(args, key) for key in ('source', 'copy', 'output_dir') if getattr(args, key, None)]
+            decision = access.console_decision(args.open_local, targets)
+            with access.permitted_open(decision):
+                return _execute(argv, args, profile)
+        return _execute(argv, args, profile)
     except jlc_cli.JlcCliError as exc:
         print(json.dumps({'state': 'error', 'reason': exc.code, 'message': str(exc)}, ensure_ascii=False))
         return 2
@@ -142,3 +103,55 @@ def project_command(argv, profile):
     except ValueError as exc:
         print(json.dumps({'state': 'error', 'message': str(exc)}, ensure_ascii=False))
         return 2
+
+
+def _execute(argv, args, profile):
+    if argv[0] in ('eprj3-edit', 'eprj3-project', 'eprj3-design'):
+        from .tool_commands import _read_json, INPUT_LIMIT
+        request = None
+        if args.input == '-':
+            request = _read_json(sys.stdin.buffer.read(INPUT_LIMIT+1))
+        elif args.input is not None:
+            with Path(args.input).open('rb') as stream:
+                request = _read_json(stream.read(INPUT_LIMIT+1))
+    if argv[0] == 'eprj3-design':
+        from .schematic_design import compile_design
+        result = compile_design(request)
+    elif argv[0] == 'eprj3-project':
+        from .project_delivery import deliver
+        result = deliver(profile, args.source, request, token=args.apply, output=args.output_dir,
+                         allow_remove=args.allow_remove, allow_connectivity=args.allow_connectivity_change,
+                         expected_source_manifest_sha256=args.expected_source_manifest_sha256)
+    elif argv[0] == 'eprj3-audit':
+        from .project_assets import audit
+        result = audit(args.package, args.expected_receipt_sha256, source=args.source)
+    elif argv[0] == 'eprj3-create':
+        from .project_pages import create
+        result = create(profile, args.output_dir, args.name, args.schematic, args.page)
+    elif argv[0] == 'eprj3-edit':
+        from .project_edit import edit
+        result = edit(profile, args.source, args.document_id, data=request, token=args.apply,
+                      output=args.output_dir, allow_remove=args.allow_remove,
+                      allow_connectivity=args.allow_connectivity_change,
+                      expected_source_fingerprint=args.expected_source_fingerprint)
+    elif argv[0] == 'eprj3-diff':
+        from .project_net_diff import diff
+        result = diff(args.source, args.copy)
+    elif argv[0] == 'eprj3-verify':
+        from .project_edit import verify
+        result = verify(args.source, args.copy, args.expected_receipt_sha256)
+    elif argv[0] == 'jlc-sessions':
+        result = jlc_cli.session_report(include_inactive=args.all)
+    elif argv[0] == 'jlc-inspect':
+        result = jlc_cli.inspect_session(args.session, args.project_id, args.document_id)
+    elif argv[0] == 'eprj3-review':
+        result = review_project(args.source, validate=args.validate, min_pages=args.min_pages,
+                                required_refs=args.require_ref, required_nets=args.require_net,
+                                report_dir=args.report_dir, formats=args.export)
+    else:
+        result = analyze_project(args.source, validate=args.validate, min_pages=args.min_pages,
+                                 required_refs=args.require_ref, required_nets=args.require_net)
+        if args.report_dir:
+            export_report(result, args.report_dir)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return {'failed': 1, 'blocked': 1, 'error': 2, 'bridge_mismatch': 2, 'incomplete': 3}.get(result.get('state'), 0)

@@ -135,7 +135,9 @@ async def test_initial_guidance_routes_schematic_reads_without_connecting(tmp_pa
     intro = server.instructions
     catalog = {t.name: t for t in await server.list_tools()}
     routes = ('eprj3_check', 'eprj3_review', 'eprj3_edit', 'eprj3_verify', 'eprj3_diff', 'jlceda_cli_sessions', 'jlceda_cli_inspect')
-    assert all(tool in catalog and intro.index(tool) < intro.index('eda_sessions') for tool in routes)
+    assert all(tool in catalog and tool in intro for tool in routes)
+    assert intro.index('jlceda_cli_sessions') < intro.index('eda_sessions') < intro.index('eprj3_check')
+    assert 'Prefer online' in intro and 'half-offline' in intro
     assert 'eda_documents' in intro and 'Never replay uncertain writes' in intro
     result = await server.call_tool('otool_guidance', {'topic': 'cli'})
     guide = result.structured_content['guidance']
