@@ -61,8 +61,8 @@ def _replacement_disk_match(old, stored):
     return _disk_match(expected, stored)
 
 
-def _flag_layers(old, new, disk, owners):
-    """V4 can reuse a flag template with empty device and model fields across sheets."""
+def _marker_layers(old, new, disk, owners, references):
+    """Verify the exact layer sequence for reused network templates."""
     templates = defaultdict(dict)
     for (kind, aid), row in old.items():
         owner = row.get('parentId')
@@ -71,9 +71,37 @@ def _flag_layers(old, new, disk, owners):
     result = set()
     for owner, fields in templates.items():
         if (owner not in disk.get('COMPONENT', {}) or ('COMPONENT',owner) not in old
-                or not {'Global Net Name', 'Name', 'Relevance'} <= fields.keys()
-                or not fields['Name'][1].get('value')
-                or fields['Name'][1]['value'] != fields['Global Net Name'][1].get('value')
+                or not {'Name', 'Relevance', 'Device'} <= fields.keys()
+                or not fields['Name'][1].get('value')):
+            continue
+        device = fields['Device'][1].get('value')
+        if device != '':
+            ref = references.get(owner) or {}
+            if (not isinstance(device, str) or not device or device != ref.get('uuid')
+                    or not ref.get('libraryUuid')):
+                continue
+        if 'Global Net Name' not in fields:
+            if not {'Symbol', 'Description', *MARKER_TEMPLATE} <= fields.keys():
+                continue
+            if (fields['Relevance'][1].get('value') != ''
+                    or fields['Description'][1].get('value') not in ('Netport-BI', 'Netport-IN', 'Netport-OUT')):
+                continue
+            # Port labels and linkage must be authenticated by the ordinary
+            # positioned-attribute checks below. Only Device is an extra companion.
+            order = [('Symbol',1,2), ('Name',2,3), ('Relevance',10,4), ('Device',11,5),
+                     ('Description',12,6), ('Add into BOM',13,7), ('Convert to PCB',14,8),
+                     ('Designator',15,9), ('Unique ID',16,10), ('Manufacturer',17,11),
+                     ('Manufacturer Part',18,12), ('Supplier',19,13), ('Supplier Part',20,14)]
+            if any(fields[k][1].get('zIndex') != a or new['ATTR',fields[k][0]].get('zIndex') != b
+                   for k,a,b in order):
+                continue
+            aid, row = fields['Device']
+            if (all(row.get(k) is None for k in ('x','y','keyVisible','valueVisible'))
+                    and fingerprint({**row,'zIndex':5}) == fingerprint(new['ATTR',aid])
+                    and _disk_match(row, disk['ATTR'].get(aid, {}))):
+                result.add(aid)
+            continue
+        if (fields['Name'][1]['value'] != fields['Global Net Name'][1].get('value')
                 or fields['Relevance'][1].get('value') != '[]'):
             continue
         # The power and ground templates do not share layer numbers. Match the
@@ -90,7 +118,7 @@ def _flag_layers(old, new, disk, owners):
         for offset, key in enumerate(('Device', 'Description', '3D Model', '3D Model Title', '3D Model Transform')):
             before = start + offset
             after = target + offset + int(offset > 0)  # The linkage field follows Device on reload.
-            value = '' if key == 'Device' else None
+            value = device if key == 'Device' else None
             aid, row = fields.get(key, (None, {}))
             if (row.get('zIndex') != before or 'value' not in row or row['value'] != value
                     or any(row.get(k) is not None for k in ('x','y','keyVisible','valueVisible'))
@@ -150,7 +178,7 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
     references = references or {}
     replacement_defaults = set()
     shifted = _placed_layers(old, new, disk, placements, references)
-    shifted.update(_flag_layers(old, new, disk, owners))
+    shifted.update(_marker_layers(old, new, disk, owners, references))
     for r in clean['records']:
         if r['type'] != 'ATTR':
             continue
@@ -183,7 +211,7 @@ def serialized_defaults(saved, current, disk, owners, references=None, replaceme
             intended = a
             if key == 'Device' and a.get('value') == '' and b.get('value'):
                 ref = references.get(owner)
-                if (not ref or owner in device_ids or ref.get('uuid') != b['value']
+                if ('Relevance' in owners[owner] or not ref or owner in device_ids or ref.get('uuid') != b['value']
                         or not all(embedded_devices._device_cache(src.get(('COMPONENT', owner), {}), ref)
                                    for src in (old, new))):
                     raise ValueError('Device UUID is not independently confirmed by both caches and native reference')

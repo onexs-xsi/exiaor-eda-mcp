@@ -247,7 +247,7 @@ async def verify(service, p, *, mutation=None):
 
     async def verify_defaults(current):
         references = {c['PrimitiveId']: c['Component'] for c in native
-                      if c.get('ComponentType') == 'part' and c['PrimitiveId'] in owners}
+                      if c.get('ComponentType') in ('part', 'netflag', 'netport') and c['PrimitiveId'] in owners}
         return await schematic_reopen_defaults.compare(w, p, group, saved, current, owners, references,
                                                        replacement['replacement_ids'] if replacement else (),
                                                        placement['placement_ids'] if placement else ())

@@ -276,7 +276,8 @@ def test_placed_template_requires_complete_disk_verified_shift(stored, fault):
 
 @pytest.mark.parametrize('fault',[None,'device','model','net','link','layer','moved','missing','disk','part','visible'])
 @pytest.mark.parametrize('power',[False,True])
-def test_reused_flag_template_needs_matching_marker_and_all_hidden_fields(fault,power):
+@pytest.mark.parametrize('cached',[False,True])
+def test_reused_flag_template_needs_matching_marker_and_all_hidden_fields(fault,power,cached):
     owner=dict(PrimitiveId='g',ComponentType='netflag',Component=dict(libraryUuid='lib'))
     if fault=='part':
         owner['ComponentType']='part'
@@ -289,6 +290,8 @@ def test_reused_flag_template_needs_matching_marker_and_all_hidden_fields(fault,
                ('3D Model Title',None,15,10),('3D Model Transform',None,16,11)]
     old,observed,disk={},{},dict(COMPONENT={'g':{}},ATTR={})
     for i,(key,value,z,target) in enumerate(attrs):
+        if cached and key=='Device':
+            value='abcd1234abcd1234'
         if fault=='missing' and key=='3D Model':
             continue
         if fault=='model' and key=='3D Model':
@@ -312,9 +315,54 @@ def test_reused_flag_template_needs_matching_marker_and_all_hidden_fields(fault,
     if fault=='disk':disk['ATTR']['6']['value']='changed'
     def sample(rows):
         return snapshot('{"type":"COMPONENT","id":"g"}||{}|\n'+source(rows)['source'])
-    args=(sample(old),sample(observed),disk,attribute_owners([owner]))
+    refs = {'g':dict(uuid='abcd1234abcd1234',libraryUuid='lib')} if cached else {}
+    args=(sample(old),sample(observed),disk,attribute_owners([owner]),refs)
     if fault:
         with pytest.raises(ValueError):
             serialized_defaults(*args)
     else:
         assert len(serialized_defaults(*args)['attributes'])==8
+        if cached:
+            with pytest.raises(ValueError):
+                serialized_defaults(*args[:-1])
+
+
+@pytest.mark.parametrize('cached', [True, False])
+@pytest.mark.parametrize('fault', [None, 'missing', 'unmatched', 'motion', 'text', 'hidden', 'order', 'disk'])
+def test_verified_port_device_layer_only(cached, fault):
+    ref = dict(uuid='1234abcd1234abcd', libraryUuid='public')
+    owner = dict(PrimitiveId='p', ComponentType='netport', Component=ref)
+    rows = [('Symbol',1,2,'symbol'), ('Name',2,3,'SWIO'), ('Relevance',10,4,''),
+            ('Device',11,5,ref['uuid'] if cached else ''), ('Description',12,6,'Netport-BI'),
+            ('Add into BOM',13,7,'yes'), ('Convert to PCB',14,8,'yes'), ('Designator',15,9,None),
+            ('Unique ID',16,10,None), ('Manufacturer',17,11,None), ('Manufacturer Part',18,12,None),
+            ('Supplier',19,13,None), ('Supplier Part',20,14,None)]
+    original, reopened, disk = {}, {}, dict(COMPONENT={'p':{}},ATTR={})
+    for key,before,after,value in rows:
+        if fault=='missing' and key=='Description':
+            continue
+        v=dict(parentId='p', key=key, value=value, zIndex=before,
+               keyVisible=None, valueVisible=None, x=None, y=None, rotation=None)
+        if key=='Device' and fault=='unmatched':
+            v['value']='foreign'
+        if key=='Device' and fault=='hidden':
+            v['valueVisible']=True
+        if key=='Relevance':
+            v.update(x=60,y=-80,rotation=180,align='RIGHT_MIDDLE')
+        original[key]=v
+        reopened[key]=dict(v,zIndex=after)
+        if key in ('Symbol','Name','Relevance'):
+            reopened[key]['strikeout']=False
+        disk['ATTR'][key]=dict(v,yAxisDirection='up', y=80 if key=='Relevance' else None)
+    if fault=='motion': reopened['Device']['x']=170
+    if fault=='text': reopened['Name']['value']='CHANGED'
+    if fault=='order': reopened['Device']['zIndex']=4
+    if fault=='disk': disk['ATTR']['Device']['value']='wrong'
+    def page(data):
+        return snapshot('{"type":"COMPONENT","id":"p"}||{}|\n'+source(data)['source'])
+    args=(page(original),page(reopened),disk,attribute_owners([owner]),{'p':ref})
+    if fault:
+        with pytest.raises(ValueError):
+            serialized_defaults(*args)
+    else:
+        assert len(serialized_defaults(*args)['attributes'])==len(rows)
