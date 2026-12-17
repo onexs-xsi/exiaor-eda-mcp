@@ -71,7 +71,7 @@ def _marker_layers(old, new, disk, owners, references):
     result = set()
     for owner, fields in templates.items():
         if (owner not in disk.get('COMPONENT', {}) or ('COMPONENT',owner) not in old
-                or not {'Name', 'Relevance', 'Device'} <= fields.keys()
+                or not {'Name', 'Device'} <= fields.keys()
                 or not fields['Name'][1].get('value')):
             continue
         device = fields['Device'][1].get('value')
@@ -81,10 +81,18 @@ def _marker_layers(old, new, disk, owners, references):
                     or not ref.get('libraryUuid')):
                 continue
         if 'Global Net Name' not in fields:
-            if not {'Symbol', 'Description', *MARKER_TEMPLATE} <= fields.keys():
+            if not {'Symbol', 'Description'} <= fields.keys():
                 continue
-            if (fields['Relevance'][1].get('value') != ''
-                    or fields['Description'][1].get('value') not in ('Netport-BI', 'Netport-IN', 'Netport-OUT')):
+            description = fields['Description'][1].get('value')
+            compact = description is None
+            if compact:
+                # A reused port can omit its library metadata. Require a real
+                # native port and an independently checked symbol and label.
+                if (references.get(owner) or {}).get('marker_kind') != 'netport':
+                    continue
+            elif (not {'Relevance', *MARKER_TEMPLATE} <= fields.keys()
+                  or fields['Relevance'][1].get('value') != ''
+                  or description not in ('Netport-BI', 'Netport-IN', 'Netport-OUT')):
                 continue
             # Port labels and linkage must be authenticated by the ordinary
             # positioned-attribute checks below. Only Device is an extra companion.
@@ -92,6 +100,8 @@ def _marker_layers(old, new, disk, owners, references):
                      ('Description',12,6), ('Add into BOM',13,7), ('Convert to PCB',14,8),
                      ('Designator',15,9), ('Unique ID',16,10), ('Manufacturer',17,11),
                      ('Manufacturer Part',18,12), ('Supplier',19,13), ('Supplier Part',20,14)]
+            if compact:
+                order = [('Symbol',1,2), ('Name',2,3), ('Device',11,5), ('Description',12,6)]
             if any(fields[k][1].get('zIndex') != a or new['ATTR',fields[k][0]].get('zIndex') != b
                    for k,a,b in order):
                 continue
@@ -101,7 +111,7 @@ def _marker_layers(old, new, disk, owners, references):
                     and _disk_match(row, disk['ATTR'].get(aid, {}))):
                 result.add(aid)
             continue
-        if (fields['Name'][1]['value'] != fields['Global Net Name'][1].get('value')
+        if ('Relevance' not in fields or fields['Name'][1]['value'] != fields['Global Net Name'][1].get('value')
                 or fields['Relevance'][1].get('value') != '[]'):
             continue
         # The power and ground templates do not share layer numbers. Match the

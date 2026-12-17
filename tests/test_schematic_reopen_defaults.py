@@ -366,3 +366,33 @@ def test_verified_port_device_layer_only(cached, fault):
             serialized_defaults(*args)
     else:
         assert len(serialized_defaults(*args)['attributes'])==len(rows)
+
+
+@pytest.mark.parametrize('fault',[None,'part','reference','layer','disk','changed','no_owner'])
+def test_compact_reused_port_needs_native_ownership_and_exact_disk(fault):
+    owner=dict(PrimitiveId='v', ComponentType='netport', Component=dict(libraryUuid='lib'))
+    ref=dict(uuid='abcd1234abcd1234', libraryUuid='lib',marker_kind='netport')
+    attrs=[('Symbol',1,2,'sym'), ('Name',2,3,'LIGHT'), ('Device',11,5,''), ('Description',12,6,None)]
+    old,new,disk={},{},dict(COMPONENT={'v':{}},ATTR={})
+    for key, layer, observed, value in attrs:
+        v=dict(parentId='v',key=key,x=None,y=None,rotation=None,value=value,
+               keyVisible=None,valueVisible=None,zIndex=layer)
+        old[key]=v
+        new[key]=dict(v,zIndex=observed)
+        if key in ('Name','Symbol'):
+            new[key]['strikeout']=False
+        disk['ATTR'][key]=dict(v,yAxisDirection='up')
+    if fault=='part': ref['marker_kind']='part'
+    if fault=='reference': old['Device']['value']='wrong'
+    if fault=='layer': new['Description']['zIndex']=13
+    if fault=='disk': disk['ATTR']['Device']['zIndex']=21
+    if fault=='changed': new['Device']['x']=30
+    if fault=='no_owner': disk['COMPONENT'].clear()
+    def page(data):
+        return snapshot('{"type":"COMPONENT","id":"v"}||{}|\n'+source(data)['source'])
+    args=page(old),page(new),disk,attribute_owners([owner]),{'v':ref}
+    if fault:
+        with pytest.raises(ValueError):
+            serialized_defaults(*args)
+    else:
+        assert len(serialized_defaults(*args)['attributes'])==4
