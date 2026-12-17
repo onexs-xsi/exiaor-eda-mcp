@@ -72,7 +72,9 @@ def main():
     adapter = work / 'cli-host.js'
     adapter.write_bytes(adapter_source().encode('utf-8'))
     manifest = {'version': __version__, 'source_sha256': source_digest(root/'src'/'exiaor_eda_mcp'),
-                'cli_host_sha256': hashlib.sha256(adapter.read_bytes()).hexdigest()}
+                'cli_host_sha256': hashlib.sha256(adapter.read_bytes()).hexdigest(),
+                'document_probe_sha256': hashlib.sha256(
+                    (root/'src'/'exiaor_eda_mcp'/'data'/'current-document.js').read_bytes()).hexdigest()}
     (root/'src'/'exiaor_eda_mcp'/'data'/'build-info.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     output.mkdir(parents=True, exist_ok=True)
     # Readers ignore a bundle until every build/copy step has completed.

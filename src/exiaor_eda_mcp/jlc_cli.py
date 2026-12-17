@@ -11,11 +11,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
-from . import eprj3
+from . import __version__, eprj3
 from .library_export import _json
 
 
@@ -65,7 +66,18 @@ foreach ($root in (@($paths) + $default)) {
 
 # No openDocument, activation or netlist export. V4 export can annotate and
 # save other documents. A source read requires the same active tab on both sides.
-_INSPECT = r"""
+def _document_probe(directory):
+    raw = (directory / 'current-document.js').read_bytes()
+    if getattr(sys, 'frozen', False):
+        manifest = json.loads((directory / 'build-info.json').read_bytes())
+        if (manifest.get('version') != __version__
+                or manifest.get('document_probe_sha256') != hashlib.sha256(raw).hexdigest()):
+            raise JlcCliError('文档读取脚本与构建清单不一致。', 'probe_mismatch')
+    return raw.decode('utf-8').removeprefix('export ')
+
+
+_DOCUMENT_PROBE = _document_probe(Path(__file__).parent / 'data')
+_INSPECT = _DOCUMENT_PROBE + r"""
 const {project_id, document_id} = __CLI__.args;
 const project = await eda.dmt_Project.getCurrentProjectInfo();
 if (!project) return {project:null,schematics:[],active_document_id:null};
@@ -84,7 +96,7 @@ for (const item of project.data) {
   });
   schematics.push({id:sch.uuid, name:sch.name, pages});
 }
-const active = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+const active = await readDocumentIdentity(eda, true);
 const isPage = doc => doc?.documentType === 1 && doc.parentProjectUuid === project.uuid && !!doc.tabId;
 const result = {project:{id:project.uuid,name:project.friendlyName || project.name},
                 schematics,active_document_id:isPage(active) ? active.uuid : null};
@@ -92,7 +104,7 @@ if (document_id) {
   if (project.uuid !== project_id || result.active_document_id !== document_id || !active.tabId ||
       !schematics.some(s => s.pages.some(p => p.id === document_id))) return result;
   const source = await eda.sys_FileManager.getDocumentSource();
-  const after = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  const after = await readDocumentIdentity(eda, true);
   if (!isPage(after) || after.uuid !== document_id || after.tabId !== active.tabId)
     return {...result, read_error:'focus_changed'};
   if (typeof source !== 'string' || !source || source.length > 4194304) throw Error('SOURCE_UNAVAILABLE');

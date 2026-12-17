@@ -15,9 +15,13 @@ import time
 from . import __version__, jlc_cli
 from .jlc_stdio import PrivateClient, _require
 
-_CURRENT = """
-const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-return {document:doc ? {id:doc.uuid,tab_id:doc.tabId,type:doc.documentType,
+_CURRENT = jlc_cli._DOCUMENT_PROBE + """
+let doc, proof = false;
+try { doc = await readDocumentIdentity(eda, true, () => { proof = true; }); }
+catch { return {document:null, unconfirmed:true}; }
+const prior = globalThis.__exiaor_cli_session_v1;
+const busyId = prior?.busy && prior.recent instanceof Set ? [...prior.recent].at(-1) : null;
+return {proof, busyId, document:doc ? {id:doc.uuid,tab_id:doc.tabId,type:doc.documentType,
                         project_id:doc.parentProjectUuid??null} : null};
 """
 
@@ -87,10 +91,15 @@ class EditorClient(PrivateClient):
                 found[sid] = row['renderId']
         return found
 
-    def current(self, session):
+    def observe(self, session):
         value = self._call('invoke', dict(session=session, code=_CURRENT, args={}, timeout=5000))
         _require(isinstance(value, dict) and 'document' in value)
-        return _document(value['document'])
+        if value.get('unconfirmed') is True:
+            raise jlc_cli.JlcCliError('当前窗口存在，无法可靠确认焦点文档。', 'document_unconfirmed')
+        return _document(value['document']), value.get('busyId'), value.get('proof') is True
+
+    def current(self, session):
+        return self.observe(session)[0]
 
     def active_index(self, sid, render, project, document):
         """Resolve only a folder index reported by the exact live CLI window."""
@@ -115,11 +124,13 @@ class EditorClient(PrivateClient):
             raise ValueError('A local CLI folder project is required for embedded devices')
         return resolve_project_file(path)
 
-    def execute(self, sid, render, scope, request, project, tab, timeout, guard):
+    def execute(self, sid, render, scope, request, project, tab, timeout, guard, stalled_read=None):
         # Re-list for every dispatch. An ID alone must never authorize a reused window.
         if self.windows().get(sid) != render:
             raise ValueError('CLI 窗口已关闭或更换，请重新查询会话。')
         args = dict(request=request, project=project, tab=tab, scope=scope, version=__version__)
+        if stalled_read:
+            args['stalledRead'] = stalled_read
         if len(json.dumps(args, ensure_ascii=False, allow_nan=False).encode()) > 24 * 1024 * 1024:
             raise ValueError('CLI 请求超过 24 MiB，未派发。')
         code = adapter_source()
@@ -153,6 +164,7 @@ class CliHost:
         self._client = None
         self.adapter_sha256 = None
         self._last = 0
+        self._stalled_reads = {}
         self._offline = os.environ.get('EXIAOR_CLI_OFFLINE') == '1'
         self.health = {'state': 'idle', 'transport': 'official-cli'}
 
@@ -183,15 +195,17 @@ class CliHost:
         if self.adapter_sha256 is None:
             self.adapter_sha256 = hashlib.sha256(adapter_source().encode('utf-8')).hexdigest()
         found = {}
+        unconfirmed = 0
         for sid, render in client.windows().items():
             try:
-                doc = client.current(sid)
+                doc, busy_id, proof = client.observe(sid)
             except jlc_cli.JlcCliError as exc:
                 if exc.code in ('cancelled', 'time_limit', 'timeout', 'process_exit'):
                     raise
+                unconfirmed += 1
                 continue
-            found[sid] = (render, doc)
-        return client.version, found
+            found[sid] = (render, doc, busy_id, proof)
+        return client.version, found, unconfirmed
 
     async def refresh(self, *, force=False):
         async with self._refresh_lock:
@@ -204,7 +218,7 @@ class CliHost:
             if not force and time.monotonic() - self._last < 3:
                 return
             try:
-                version, windows = await asyncio.to_thread(self._run, time.monotonic() + 15, self._scan)
+                version, windows, unconfirmed = await asyncio.to_thread(self._run, time.monotonic() + 15, self._scan)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 self.health = dict(transport='official-cli', state='unavailable',
                                    reason=getattr(exc, 'code', 'client_error'))
@@ -212,6 +226,10 @@ class CliHost:
             else:
                 self.health = dict(transport='official-cli', state='ready' if windows else 'no_windows',
                                    version=version)
+                if unconfirmed:
+                    self.health.update(unconfirmed_windows=unconfirmed, reason='document_unconfirmed')
+                    if not windows:
+                        self.health['state'] = 'unavailable'
             self._last = time.monotonic()
             if self._stop.is_set() or (svc.authorized and not svc.authorized()):
                 return
@@ -228,11 +246,21 @@ class CliHost:
                     svc.locks.pop(sid, None)
                     # Unresolved writes stay in the durable project ledger.
                     svc.unsettled_writes.pop(sid, None)
-            for sid, (render, doc) in windows.items():
+            self._stalled_reads = {sid: key for sid, key in self._stalled_reads.items()
+                                   if sid in svc.extensions and sid not in windows}
+            for sid, (render, doc, busy_id, proof) in windows.items():
                 peer = svc.extensions.setdefault(sid, {})
                 if peer and peer.get('transport') != 'official-cli':
                     continue
                 instance = hashlib.sha256(f'{sid}/{render}'.encode()).hexdigest()
+                if proof:
+                    self.health['verified_schematic_windows'] = self.health.get('verified_schematic_windows', 0) + 1
+                if (self._private_window is None and isinstance(busy_id, str)
+                        and svc.host_receipts.stalled_discovery(busy_id, sid, instance)):
+                    self._stalled_reads[sid] = busy_id
+                peer['document_read_only'] = proof or sid in self._stalled_reads
+                if peer['document_read_only']:
+                    self.health['read_only_windows'] = self.health.get('read_only_windows', 0) + 1
                 peer.update(transport='official-cli', instance_id=instance, render_id=render,
                             document=doc, name=f'EDA CLI · {sid[:8]}', last_seen=time.time(),
                             eda_version=version, version=__version__, update_status='cli',
@@ -286,10 +314,12 @@ class CliHost:
                 if dispatch:
                     started = True
 
+        stalled = self._stalled_reads.get(sid)
+
         def execute(client):
             # Recheck both after the queue and just before native dispatch.
             guard(dispatch=False)
-            return client.execute(sid, peer['render_id'], scope, request, project, tab, timeout, guard)
+            return client.execute(sid, peer['render_id'], scope, request, project, tab, timeout, guard, stalled)
 
         try:
             reply = await asyncio.wait_for(asyncio.to_thread(self._run, until, execute), timeout)

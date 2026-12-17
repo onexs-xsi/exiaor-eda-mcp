@@ -37,7 +37,7 @@ async def editor(tmp_path, monkeypatch):
                 return fake.rows
             assert name == 'invoke' and fields['session'] == 'live'
             if fields['code'] == cli_host._CURRENT:
-                return dict(document=fake.document)
+                return dict(document=fake.document, **getattr(fake, 'observation', {}))
             assert fields['code'] == 'fixed adapter'
             args = fields['args']
             fake.calls.append(args)
@@ -190,3 +190,53 @@ def test_packaged_adapter_checks_digest_before_invoking(tmp_path, monkeypatch):
     adapter.write_bytes(b'changed;' + body)
     with pytest.raises(ValueError, match='digest'):
         cli_host.adapter_source.__wrapped__()
+
+
+
+async def test_unconfirmed_document_not_misreported_as_missing_window(editor):
+    svc, fake = editor
+    fake.observation = dict(unconfirmed=True)
+    await svc.cli_host.refresh(force=True)
+    assert not svc.extensions
+    assert svc.cli_host.health['state'] == 'unavailable'
+    assert svc.cli_host.health['reason'] == 'document_unconfirmed'
+    assert svc.cli_host.health['unconfirmed_windows'] == 1
+
+
+async def test_verified_read_does_not_grant_edit_permission(editor):
+    svc, fake = editor
+    fake.observation = dict(proof=True)
+    await svc.cli_host.refresh(force=True)
+    assert svc.cli_host.health['verified_schematic_windows'] == 1
+    assert svc.cli_host.health['read_only_windows'] == 1
+    with pytest.raises(ValueError, match='仅可复核'):
+        await svc.call('live','api.call',WRITE)
+    assert not fake.calls and not svc.store.host_blocks()
+    fake.observation = {}
+    await svc.cli_host.refresh(force=True)
+    assert 'read_only_windows' not in svc.cli_host.health
+    await svc.call('live','api.call',WRITE)
+    assert len(fake.calls)==1
+
+
+@pytest.mark.parametrize('patch', [
+    {'session':'different'}, {'instance_id':'other'}, {'request_id':'wrong'},
+    {'action':'documents.activate'}, {'write_uncertain':True}, {'time':10**12}, {'path':'other'}, {},
+])
+async def test_stalled_read_requires_same_record_window_and_action(editor, patch):
+    import time
+    svc, fake = editor
+    key = 'f'*32
+    prior = dict(request_id=key,session='live',action='documents.list',path='',time=time.time()-90,
+                 write_uncertain=False,instance_id=svc.extensions['live']['instance_id'])
+    svc.host_receipts.dispatched(key, {**prior, **patch})
+    fake.observation = dict(busyId=key)
+    await svc.cli_host.refresh(force=True)
+    assert await svc.call('live','documents.list',{})==['id']
+    assert fake.calls[-1].get('stalledRead') == (None if patch else key)
+    if not patch:
+        with pytest.raises(ValueError, match='仅可复核'):
+            await svc.call('live','api.call',WRITE)
+        svc.host_receipts.not_sent(key)
+        await svc.cli_host.refresh(force=True)
+        assert not svc.cli_host._stalled_reads

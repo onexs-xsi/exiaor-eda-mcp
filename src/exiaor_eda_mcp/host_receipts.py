@@ -30,6 +30,18 @@ class HostReceipts:
         row = self.store.db.execute('SELECT value FROM host_requests WHERE id=?', (key,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def stalled_discovery(self, key, session, instance):
+        # A delayed directory read may still finish. Never mark it complete or
+        # discard a write guard just because the editor no longer answers.
+        if len(key) != 32 or any(c not in '0123456789abcdef' for c in key):
+            return False
+        row = self.store.db.execute("SELECT value FROM host_requests WHERE id=? AND state='sent'", (key,)).fetchone()
+        request = json.loads(row[0]) if row else {}
+        return (request.get('request_id') == key and request.get('instance_id') == instance
+                and request.get('session') == session and request.get('action') == 'documents.list'
+                and request.get('write_uncertain') is False and not request.get('path')
+                and type(request.get('time')) in (float, int) and time.time()-request['time'] > 60)
+
     def block_action(self, block):
         """Recover the operation name from the original dispatch, including pre-0.2.48 blocks."""
         request = self.get(block['request_id']) or {}

@@ -188,6 +188,8 @@ class Service:
                 'sch_Netlist.getNetlist', 'sch_ManufactureData.getNetlistFile'}
             is_write = is_write or action == 'library.operation' and parameters.get('mode') not in {'get','source','search','inspect','render','export','libraries','current','merge_snapshot'}
             if is_write:
+                if peer.get('document_read_only'):
+                    raise ValueError('当前文档仅可复核，原生焦点查询或旧请求尚未恢复，未派发编辑。')
                 delay = self.host_settle_until.get(session, 0) - time.monotonic()
                 if delay > 0:
                     await asyncio.sleep(delay)

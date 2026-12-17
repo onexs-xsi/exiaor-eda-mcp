@@ -31,6 +31,8 @@
 !/src/**/
 !/src/**/*.py
 !/src/**/data/api.json
+!/src/**/data/current-document.js
+!/src/**/data/current-document.d.ts
 !/src/**/data/exiaor.png
 !/src/**/pcb_grid_search.cpp
 !/src/**/pro-api-types-Apache-2.0.txt

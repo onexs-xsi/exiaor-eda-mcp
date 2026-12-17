@@ -185,3 +185,17 @@ def test_bounded_process_no_raw_diagnostics(code, expected):
     with pytest.raises(cli.JlcCliError, match=expected) as exc:
         cli._run(Path(sys.executable), ["-I", "-c", code], timeout, 1024)
     assert "private" not in str(exc.value)
+
+
+
+def test_packaged_probe_rejects_modified_script(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli.sys, "frozen", True, raising=False)
+    script = tmp_path / "current-document.js"
+    script.write_bytes(b"export async function readDocumentIdentity() {}")
+    manifest = dict(version=cli.__version__, document_probe_sha256=hashlib.sha256(script.read_bytes()).hexdigest())
+    (tmp_path/"build-info.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert cli._document_probe(tmp_path).startswith("async function")
+    script.write_bytes(b"other code")
+    with pytest.raises(cli.JlcCliError) as error:
+        cli._document_probe(tmp_path)
+    assert error.value.code == "probe_mismatch"

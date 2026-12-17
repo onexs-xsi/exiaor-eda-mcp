@@ -229,6 +229,12 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
         'offline': ('已停用编辑器访问', '当前后台以离线模式启动。请检查 EXIAOR_CLI_OFFLINE 设置。'),
         'stopped': ('检测已暂停', '启动后台后可重新检测窗口。'),
     }.get(status, ('等待官方 CLI 状态', '请刷新检测结果，并确认工作台和后台来自同一构建。'))
+    if status == 'ready' and editor.get('read_only_windows'):
+        title = '官方 CLI · 存在只读窗口'
+        detail = (f"有 {editor['read_only_windows']} 个窗口仅可复核。"
+                  '当前文档已交叉核对或旧清单仍在等待。原生焦点和请求恢复前禁止编辑。')
+    elif status == 'unavailable' and editor.get('reason') == 'document_unconfirmed':
+        title, detail = '无法确认当前文档', '已发现窗口，但无法确认活动页。未打开其他工程或切换焦点。'
     window.cli_state.setText(title)
     window.cli_detail.setText(detail)
     window.cli_version.setText('未连接' if stopped else editor.get('version') or '尚未核实')

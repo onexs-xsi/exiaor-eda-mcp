@@ -1,3 +1,4 @@
+import { readDocumentIdentity } from '../../../src/exiaor_eda_mcp/data/current-document.js';
 import { createNativeInvoker } from './action-router';
 import { Data, Host, LibraryCopySource, RuntimeContext, encodeValue, decodeValue } from './context';
 
@@ -16,12 +17,11 @@ export function newState() {
 }
 export type State = ReturnType<typeof newState>;
 
-async function currentDocument(): Promise<Data | null> {
-  const info = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-  return info ? { id: info.uuid, tab_id: info.tabId, type: info.documentType, project_id: info.parentProjectUuid ?? null } : null;
-}
-
-export function createCommandContext(state: State, p: Data, project: string | null, version: string) {
+export function createCommandContext(state: State, p: Data, project: string | null, version: string, readOnly: boolean) {
+  async function currentDocument(): Promise<Data | null> {
+    const info = await readDocumentIdentity(eda, readOnly);
+    return info ? { id: info.uuid, tab_id: info.tabId, type: info.documentType, project_id: info.parentProjectUuid ?? null } : null;
+  }
   let stage = 'checking_document';
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const context: RuntimeContext = {
@@ -52,7 +52,9 @@ export function createCommandContext(state: State, p: Data, project: string | nu
     decode: value => decodeValue(context, value),
     invoke: async () => { throw Error('Unavailable native invoker'); },
   };
-  context.invoke = createNativeInvoker(context);
+  const invoke = createNativeInvoker(context);
+  context.invoke = (path, args) => path === 'dmt_SelectControl.getCurrentDocumentInfo' && !args?.length
+    ? readDocumentIdentity(eda, readOnly) : invoke(path, args);
   return {
     context,
     get stage() { return stage; },

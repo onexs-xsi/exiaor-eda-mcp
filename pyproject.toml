@@ -38,6 +38,8 @@ exclude = ["**/__pycache__/**", "*.pyc", "**/build-info.json"]
 include = [
     "/src/exiaor_eda_mcp/**/*.py",
     "/src/exiaor_eda_mcp/data/api.json",
+    "/src/exiaor_eda_mcp/data/current-document.js",
+    "/src/exiaor_eda_mcp/data/current-document.d.ts",
     "/src/exiaor_eda_mcp/data/exiaor.png",
     "/src/exiaor_eda_mcp/data/pcb_grid_search.cpp",
     "/src/exiaor_eda_mcp/data/licenses/*.txt",

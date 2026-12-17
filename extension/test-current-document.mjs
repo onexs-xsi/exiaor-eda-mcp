@@ -1,0 +1,103 @@
+// Reproduce an unresponsive selection API without launching an editor.
+import assert from 'node:assert/strict';
+import {commandHost} from './test-host.mjs';
+
+const key='d'.repeat(32);
+function fixture({stalled=false, native, deadline=false}={}) {
+  const state={calls:0, sources:0, writes:0, active:'A'};
+  const page=id=>({uuid:id,itemType:'Schematic Page',parentSchematicUuid:'group',name:id});
+  const group={uuid:'group',parentProjectUuid:'project',itemType:'Schematic',page:['A','B'].map(page)};
+  const tab=id=>({tabId:id+'@project',documentType:1,data:{
+    pid:'project','data-schematic-uuid':'group','data-model-sheet-uuid':id}});
+  const tabs=['B','A'].map(tab);
+  const tree={children:[{id:'one',tabs}]};
+  const source=id=>'{"type":"DOCHEAD"}||'+JSON.stringify({docType:'SCH_PAGE',uuid:id})+'|\n';
+  const eda={
+    dmt_SelectControl:{getCurrentDocumentInfo(){
+      state.calls++;
+      return native ? native() : new Promise(()=>{});
+    }},
+    dmt_Project:{async getCurrentProjectInfo(){return {uuid:'project',data:[{itemType:'Board',schematic:group}]};}},
+    dmt_Schematic:{async getCurrentSchematicPageInfo(){return page(state.active);},async getCurrentSchematicInfo(){return group;}},
+    dmt_EditorControl:{async getSplitScreenTree(){return tree;},async getDocumentReadyState(){return 'ready';},
+      async activateDocument(){state.writes++;return true;}},
+    sys_FileManager:{async getDocumentSource(){state.sources++;return source(state.active);}},
+  };
+  const main={busy:true,scope:'b'.repeat(64),recent:new Set([key])};
+  const client=commandHost(eda,{...(stalled?{__exiaor_cli_session_v1:main}:{}),
+    setTimeout:(fn,ms)=>setTimeout(fn,ms===2600&&!deadline?80:1)});
+  return {...client,eda,state,group,tabs,main,source};
+}
+const getter={path:'dmt_SelectControl.getCurrentDocumentInfo',args:[]};
+{
+  const f=fixture();
+  const r=await f.request('documents.list');
+  assert.equal(r.ok,true,r.error);
+  assert.equal(r.result.current.tab_id,'A@project');
+  assert.equal(r.result.tabs.find(t=>t.active).document_id,'A');
+  f.state.active='B';
+  const next=await f.request('api.call',getter);
+  assert.equal(next.result.tabId,'B@project');
+  assert.equal(f.state.calls,1,'never multiply unresolved getters or reuse a previous identity');
+  const write=await f.request('documents.activate',{document_id:'A',project_id:'project'});
+  assert.equal(write.ok,false);
+  assert.match(write.error,/CURRENT_DOCUMENT_TIMEOUT/);
+  assert.equal(f.state.writes,0);
+}
+for(const change of [
+  f=>f.tabs.push({...f.tabs[1]}),
+  f=>f.tabs[1].data.pid='other',
+  f=>f.tabs[1].documentType=3,
+  f=>f.group.page.splice(0,1),
+  f=>f.group.parentProjectUuid='other',
+  f=>f.eda.dmt_EditorControl.getDocumentReadyState=async()=>'loading',
+  f=>f.eda.sys_FileManager.getDocumentSource=async()=>f.source('B'),
+  f=>f.eda.sys_FileManager.getDocumentSource=async()=>{f.state.active='B';return f.source('A');},
+  f=>f.eda.sys_FileManager.getDocumentSource=async()=>f.source('A').replace('SCH_PAGE','PCB'),
+  f=>f.eda.dmt_Schematic.getCurrentSchematicPageInfo=async()=>undefined,
+  f=>f.eda.dmt_Project.getCurrentProjectInfo=()=>new Promise(()=>{}),
+]){
+  const f=fixture({deadline:true});
+  change(f);
+  const r=await f.request('documents.list');
+  assert.equal(r.ok,false);
+  assert.equal(r.document,null);
+  assert.equal(f.state.writes,0);
+}
+{
+  const f=fixture({native:async()=>undefined});
+  const r=await f.request('documents.list');
+  assert.equal(r.ok,true);
+  assert.equal(r.document,null);
+  assert.equal(f.state.sources,0,'native absence must not trigger reconstruction');
+}
+{
+  const active={uuid:'A',parentProjectUuid:'project',tabId:'A@project',documentType:1};
+  let resolve;
+  const pending=new Promise(done=>{resolve=done;});
+  const f=fixture({native:()=>pending});
+  f.eda.sys_FileManager.getDocumentSource=async()=>{
+    resolve({...active,uuid:'B',tabId:'B@project'});
+    return f.source('A');
+  };
+  const r=await f.request('documents.list');
+  assert.equal(r.ok,false,'a contradictory late receipt must invalidate the read');
+  assert.equal((await f.request('api.call',getter)).result.uuid,'B');
+}
+{
+  const f=fixture({stalled:true});
+  for(const options of [{},{stalledRead:'e'.repeat(32)},{stalledRead:key,scope:f.main.scope}])
+    await assert.rejects(f.request('documents.list',{},options),/still running/);
+  const read=await f.request('documents.list',{}, {stalledRead:key});
+  assert.equal(read.ok,true,read.error);
+  assert.equal(read.document.id,'A');
+  for(const [action,params] of [['documents.activate',{document_id:'B'}],['api.call',{path:'sch_ManufactureData.getNetlistFile'}],
+                               ['api.call',{...getter,args:['arbitrary']}],['api.call',{path:'dmt_Project.getAllProjectsUuid'}]]){
+    const denied=await f.request(action,params,{stalledRead:key});
+    assert.equal(denied.ok,false);
+  }
+  assert.equal(f.state.writes,0);
+  assert.equal(f.main.busy,true);
+  assert.deepEqual([...f.main.recent],[key]);
+}
+console.log('PASS: stalled focus, live page identity, late conflicts, ambiguous tabs, independent reads and write exclusion.');

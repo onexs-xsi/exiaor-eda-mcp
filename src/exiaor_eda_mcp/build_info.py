@@ -25,7 +25,11 @@ def assert_release_versions(root, installed_python_version):
 
 def source_digest(root):
     digest=hashlib.sha256()
-    for path in sorted(Path(root).rglob('*.py')):
+    paths = list(Path(root).rglob('*.py'))
+    probe = Path(root) / 'data' / 'current-document.js'
+    if probe.is_file():
+        paths.append(probe)
+    for path in sorted(paths):
         digest.update(path.relative_to(root).as_posix().encode());digest.update(b'\0');digest.update(path.read_bytes())
     return digest.hexdigest()
 

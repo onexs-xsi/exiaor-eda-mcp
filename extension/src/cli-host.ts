@@ -1,6 +1,6 @@
 /* Command-space entry. No extension bootstrap, pairing, menu, socket or timers
  * that outlive a command. Each request is data supplied by the local service. */
-import { dispatchAction, SUPPORTED_ACTIONS } from './runtime/action-router';
+import { dispatchAction, isReadOnlyRequest, SUPPORTED_ACTIONS } from './runtime/action-router';
 import { Data, Request } from './runtime/context';
 import { createCommandContext, newState, State } from './runtime/command-context';
 
@@ -10,6 +10,7 @@ type Input = {
   scope: string;
   project: string | null;
   tab: string | null;
+  stalledRead?: string;
 };
 
 export async function run(input: Input) {
@@ -17,9 +18,26 @@ export async function run(input: Input) {
   if (!SUPPORTED_ACTIONS.includes(request.action) || !/^[a-f0-9]{32}$/.test(request.id)
       || !/^[a-f0-9]{64}$/.test(scope)) throw Error('Invalid native action');
   const root = globalThis as unknown as Data;
-  const slot = '__exiaor_cli_session_v1';
+  // Never clear a previous command or reuse its handles. Only an exact local
+  // receipt for a stalled directory read permits a separate, read-only probe.
+  const main = root.__exiaor_cli_session_v1 as (State & { scope: string }) | undefined;
+  const slot = main?.busy ? '__exiaor_cli_discovery_v1' : '__exiaor_cli_session_v1';
+  if (main?.busy) {
+    const allowed = ['documents.list', 'document.list', 'workspace.list', 'documents.ready'].includes(request.action)
+      || (request.action === 'api.call' && [
+        'dmt_SelectControl.getCurrentDocumentInfo', 'dmt_Project.getCurrentProjectInfo',
+        'dmt_EditorControl.getSplitScreenTree', 'dmt_Schematic.getCurrentSchematicPageInfo',
+        'dmt_Schematic.getCurrentSchematicInfo', 'sys_FileManager.getDocumentSource',
+      ].includes(String(request.parameters.path)) && !(request.parameters.args as unknown[] | undefined)?.length);
+    if (!input.stalledRead || !/^[a-f0-9]{32}$/.test(input.stalledRead)
+        || main.scope === scope || [...main.recent].at(-1) !== input.stalledRead)
+      throw Error('Another CLI operation is still running');
+    if (!allowed) return {id: request.id, action: request.action, scope, document: null, ok: false,
+      stage: 'checking_document', error: 'Previous discovery is still pending. Only document reads are available.'};
+  }
   const previous = root[slot] as (State & { scope: string }) | undefined;
-  if (previous?.busy) throw Error('Another CLI operation is still running');
+  const reading = root.__exiaor_cli_discovery_v1 as State | undefined;
+  if (previous?.busy || reading?.busy) throw Error('Another CLI operation is still running');
   const state = previous?.scope === scope ? previous : { ...newState(), scope };
   root[slot] = state;
   if (state.recent.has(request.id)) throw Error('Duplicate request refused');
@@ -27,15 +45,20 @@ export async function run(input: Input) {
   if (state.recent.size > 256) state.recent.delete(state.recent.values().next().value!);
   state.busy = true;
   const p = request.parameters;
-  const command = createCommandContext(state, p, project, version);
+  // No independent page evidence for writes, navigation or side-effecting exports.
+  const readOnly = isReadOnlyRequest(request) && !['ui.recover_progress', 'schematic.native'].includes(request.action)
+    && !String(p.path).includes('ManufactureData.');
+  const command = createCommandContext(state, p, project, version, readOnly);
   const {context} = command;
   const envelope = { id: request.id, action: request.action, scope };
   // A closing library tab can leave the active-document getter unsettled.
   // Its command already polls the editor tree for actual tab disappearance.
-  const responseDocument = () => request.action === 'library.operation' && p.mode === 'close'
+  let checked = false;
+  const responseDocument = () => !checked || request.action === 'library.operation' && p.mode === 'close'
     ? null : context.currentDocument().catch(() => null);
   try {
     const active = await context.currentDocument();
+    checked = true;
     const navigation = ['documents.activate', 'workspace.activate', 'document.activate'].includes(request.action);
     if (!navigation && p.document_id && request.action !== 'library.operation') {
       if (active?.id !== p.document_id || (project && active.project_id !== project)
