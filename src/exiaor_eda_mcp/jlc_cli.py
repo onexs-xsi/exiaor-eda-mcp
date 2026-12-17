@@ -155,7 +155,8 @@ def _run(program: Path, args: list[str], timeout: float, limit: int = _MAX_OUTPU
         error = reply.get("error")
         code = error.get("code") if isinstance(error, dict) else None
         reason = code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code) else "CLI_ERROR"
-        raise JlcCliError(f"嘉立创 EDA CLI 调用失败（{reason}），未自动重试。", "command_failed")
+        code = 'request_timeout' if reason == 'REQUEST_TIMEOUT' else 'command_failed'
+        raise JlcCliError(f"嘉立创 EDA CLI 调用失败（{reason}），单次调用未收到成功回执。", code)
     return reply
 
 

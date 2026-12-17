@@ -132,8 +132,16 @@ def renderer(index, cancel, deadline, *, bind=False):
         except JlcCliError as exc:
             raise JlcCliError(f'{stage} · {exc}', exc.code) from None
 
+    timeouts = {'request_timeout', 'timeout'}
+
     def sessions():
-        rows = command('隔离窗口清单', 'session', 'list')
+        try:
+            rows = command('隔离窗口清单', 'session', 'list')
+        except JlcCliError as exc:
+            # A single read-only reconciliation is also needed during cancellation cleanup.
+            if exc.code not in timeouts:
+                raise
+            rows = command('重新核对隔离窗口', 'session', 'list')
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
             raise JlcCliError('无法确认宿主窗口清单。')
         mapping = {cli._id(row.get('sessionId')): row for row in rows}
@@ -174,8 +182,18 @@ def renderer(index, cancel, deadline, *, bind=False):
         owned()
         checkpoint(cancel, deadline)
         stage = {_TREE: '加载工程树', _GROUP: '复核原理图'}.get(script, '打开并检查图页')
-        reply = command(stage, 'invoke', '--session', sid, '--code', script, '--args',
-                        json.dumps(params), '--timeout', '17000')
+        args = ('invoke', '--session', sid, '--code', script, '--args', json.dumps(params), '--timeout', '17000')
+        try:
+            reply = command(stage, *args)
+        except JlcCliError as exc:
+            # Only the fixed project readiness query is side-effect free. Never repeat opens,
+            # page activations, exports, edits or close requests on ambiguous outcomes.
+            if script != _TREE or exc.code not in timeouts or deadline - monotonic() < 20:
+                raise
+            checkpoint(cancel, deadline)
+            owned()
+            checkpoint(cancel, deadline)
+            reply = command('重新读取工程树', *args)
         checkpoint(cancel, deadline)
         if not isinstance(reply, dict):
             raise JlcCliError('隐藏窗口读回异常。')
@@ -191,7 +209,18 @@ def renderer(index, cancel, deadline, *, bind=False):
             yield install[1], invoke
     finally:
         owned()
-        closed = command('关闭隔离窗口', 'session', 'close', '--session', sid, '--destroy', 'true')
-        if (not isinstance(closed, dict) or closed.get('status') != 'closed'
-                or sessions().get(sid, {}).get('status', 'closed') != 'closed'):
+        try:
+            closed = command('关闭隔离窗口', 'session', 'close', '--session', sid, '--destroy', 'true')
+        except JlcCliError as exc:
+            if exc.code not in timeouts:
+                raise
+            closed = None
+        after = sessions()
+        row = after.get(sid)
+        acknowledged = isinstance(closed, dict) and closed.get('status') == 'closed'
+        confirmed = (row is not None and row.get('status') == 'closed'
+                     and row.get('renderId') == receipt['renderId'] and row.get('headless') is True
+                     and row.get('origin') == 'cli' and row.get('path') == str(index))
+        if ((not acknowledged and not confirmed) or (row and row.get('status') != 'closed')
+                or any(_matches(r, index) for r in after.values())):
             raise JlcCliError('隐藏窗口关闭未能确认，请检查官方会话清单。', 'close_uncertain')
