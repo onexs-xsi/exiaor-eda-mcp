@@ -113,9 +113,12 @@ def register(registrar, settings, request):
         """Refresh visible JLCEDA Pro CLI windows, active documents and service health. No extension pairing needed."""
         status = await request(settings, 'status', {'refresh_cli': True, 'mcp_version': __version__})
         current = status.get('version')
+        if not current:
+            # Acknowledgements and partial transport results are not version evidence.
+            return status
         return {**status, 'mcp_version': __version__,
-                'version_match': current == __version__ if current else None,
-                'reconnect_required': bool(current and current != __version__)}
+                'version_match': current == __version__,
+                'reconnect_required': current != __version__}
 
     @registrar.tool(domain='connection', annotations=create, structured_output=True)
     async def eda_schematic_page_create(session: str, project_id: str, schematic_id: str, document_id: str, name: str,
