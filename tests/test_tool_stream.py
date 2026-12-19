@@ -15,7 +15,7 @@ QUERY = dict(id='read', tool='eda_sessions')
 @pytest.fixture
 def target(tmp_path, monkeypatch):
     usage_reporting.consent(tmp_path, True)
-    monkeypatch.delenv('OTOOL_CLIENT_ID', raising=False)
+    monkeypatch.delenv('EXIAOR_EDA_MCP_CLIENT_ID', raising=False)
     return Settings(tmp_path, 0, 'fake-private-token')
 
 

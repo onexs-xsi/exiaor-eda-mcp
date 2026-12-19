@@ -90,7 +90,7 @@ async def test_mcp_server_dynamically_hides_and_blocks_disabled_feature_tools_an
     config = Settings(tmp_path, 18767, 'offline-token')
     server = mcp_server.create_server(config)
 
-    # Default OFF: zero board_lab_* tools in list_tools and otool_tool_catalog
+    # Default OFF: zero board_lab_* tools in list_tools and exiaor_eda_mcp_tool_catalog
     tools_off = {t.name: t for t in await server.list_tools()}
     assert not any(name.startswith('board_lab_') for name in tools_off)
     assert 'features_set' not in tools_off
@@ -106,7 +106,7 @@ async def test_mcp_server_dynamically_hides_and_blocks_disabled_feature_tools_an
     prop_enum_off = tools_off['workbench_propose'].input_schema['properties']['kind']['enum']
     assert 'board_lab_apply' not in prop_enum_off
 
-    catalog_off = (await server.call_tool('otool_tool_catalog', {'domain': 'pcb', 'limit': 10})).structured_content
+    catalog_off = (await server.call_tool('exiaor_eda_mcp_tool_catalog', {'domain': 'pcb', 'limit': 10})).structured_content
     assert catalog_off['total'] == 18
     assert not any(item['name'].startswith('board_lab_') for item in catalog_off['items'])
 
@@ -146,7 +146,7 @@ async def test_mcp_server_dynamically_hides_and_blocks_disabled_feature_tools_an
     assert 'board_canvas' in tools_on['workbench_capture'].input_schema['properties']['target']['enum']
     assert 'board_lab_apply' in tools_on['workbench_propose'].input_schema['properties']['kind']['enum']
 
-    catalog_on = (await server.call_tool('otool_tool_catalog', {'domain': 'pcb', 'limit': 10})).structured_content
+    catalog_on = (await server.call_tool('exiaor_eda_mcp_tool_catalog', {'domain': 'pcb', 'limit': 10})).structured_content
     assert catalog_on['total'] == 42
 
     res = await server.call_tool('board_lab_library', {})

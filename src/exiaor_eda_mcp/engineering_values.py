@@ -4,7 +4,7 @@ import math
 import string
 
 COORDINATE_EPSILON = 1e-6
-NET_CASE_POLICY = 'otool-ascii-uppercase-v1'
+NET_CASE_POLICY = 'exiaor-eda-mcp-ascii-uppercase-v1'
 _UPPER = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
 
 

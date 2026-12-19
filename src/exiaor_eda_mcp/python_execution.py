@@ -333,7 +333,7 @@ class PythonExecutions:
                 outcome = 'cancelled'
                 return
             listener = await asyncio.start_server(lambda r, w: self._rpc(state, r, w), '127.0.0.1', 0, limit=MAX_MESSAGE)
-            worker = (Path(state['executable']).parent / 'otool_worker.py' if getattr(sys, 'frozen', False)
+            worker = (Path(state['executable']).parent / 'exiaor_eda_mcp_worker.py' if getattr(sys, 'frozen', False)
                       else Path(__file__).with_name('python_worker.py'))
             environment = {k: v for k, v in os.environ.items() if k.upper() in {'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE'}}
             environment['PATH'] = str(Path(os.environ.get('SYSTEMROOT', r'C:\Windows')) / 'System32') if os.name == 'nt' else '/usr/bin:/bin'

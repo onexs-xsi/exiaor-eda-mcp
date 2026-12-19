@@ -10,12 +10,13 @@ import json
 import math
 import re
 
+from .library_identity import matches_schema
 from .library_export import _identity, _json, _members, _raw
 from .store import fingerprint, now
 from .updates import version
 from .model_fit import fit_transform
 
-SCHEMA = 'otool-library-device-update-v1'
+SCHEMA = 'exiaor-eda-mcp-library-device-update-v1'
 PROPERTY_KEYS = {'manufacturer', 'manufacturerId', 'supplier', 'supplierId', 'Datasheet'}
 NATIVE_KEYS = {'manufacturer': 'Manufacturer', 'manufacturerId': 'Manufacturer Part',
                'supplier': 'Supplier', 'supplierId': 'Supplier Part', 'Datasheet': 'Datasheet'}
@@ -50,7 +51,7 @@ def validate(p):
         raise ValueError('A transform requires model_ref')
     if not props and model is None:
         raise ValueError('No requested device change')
-    categories = p.get('classification', ['otool_eda', 'Custom'])
+    categories = p.get('classification', ['exiaor-eda-mcp', 'Custom'])
     if not isinstance(categories, list) or len(categories) > 2 or any(not isinstance(s, str) or not s.strip() or len(s) > 80 for s in categories):
         raise ValueError('Model classification requires up to two bounded names')
     name = p.get('model_name')
@@ -199,7 +200,7 @@ async def plan(w, p):
 
 def saved(w, key):
     record = w.store.get(key)
-    if record.get('schema') != SCHEMA or record.get('plan_hash') != fingerprint({k: v for k, v in record.items() if k != 'plan_hash'}):
+    if not matches_schema(record.get('schema'), SCHEMA) or record.get('plan_hash') != fingerprint({k: v for k, v in record.items() if k != 'plan_hash'}):
         raise ValueError('Invalid saved device update plan')
     validate(record['values'])
     return record
@@ -238,7 +239,7 @@ async def apply(w, p):
         if model and p.get('copy_model', True) and ref['libraryUuid'] != p['library_uuid']:
             copied = await mutate('model_copy', kind='model3d', libraryUuid=p['library_uuid'],
                                   copy_from=ref, expected=model, name=p['model_name'],
-                                  classification=p.get('classification', ['otool_eda', 'Custom']))
+                                  classification=p.get('classification', ['exiaor-eda-mcp', 'Custom']))
             ref = {'uuid': copied['uuid'], 'libraryUuid': copied['libraryUuid']}
             receipt['model_copy'] = ref
             w.store.library_run(key, receipt)

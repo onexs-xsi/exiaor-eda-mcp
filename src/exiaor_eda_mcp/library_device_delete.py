@@ -3,12 +3,13 @@ import asyncio
 from copy import deepcopy
 import re
 
+from .library_identity import APP_ID, LEGACY_OWNER, matches_schema, plan_owner
 from .library_export import _identity, _json, _members, _raw, inspect_library_export
 from .library_models import capture, snapshot_hash, stable_meta
 from .store import fingerprint, now
 from .updates import version
 
-SCHEMA = 'otool-library-device-delete-v1'
+SCHEMA = 'exiaor-eda-mcp-library-device-delete-v1'
 
 
 def validate(p):
@@ -31,15 +32,16 @@ def ownership(w, p, meta):
     if meta.get('name') != p['name']:
         raise ValueError('Exact device name does not match')
     props = (meta.get('property') or {}).get('otherProperty') or {}
-    key = props.get('OTool Plan')
-    if (props.get('OTool Origin') != 'custom-library' or not isinstance(key, str)
+    owner = APP_ID if f'{APP_ID} Plan' in props else LEGACY_OWNER
+    key = props.get(f'{owner} Plan')
+    if (props.get(f'{owner} Origin') != 'custom-library' or not isinstance(key, str)
             or not re.fullmatch('[a-f0-9]{32}', key)
-            or f'OTool plan {key}; source:' not in (meta.get('description') or '')):
+            or f'{owner} plan {key}; source:' not in (meta.get('description') or '')):
         raise ValueError('Device must carry its original library creation marker')
     plan = w.library_saved_plan(key)
     receipt = w.store.library_run(key)
     asset = ((receipt or {}).get('assets') or {}).get('device') or {}
-    if (plan['library_uuid'] != p['library_uuid'] or plan['spec'].get('name') != p['name']
+    if (owner != plan_owner(plan) or plan['library_uuid'] != p['library_uuid'] or plan['spec'].get('name') != p['name']
             or plan['spec'].get('kind') != 'device' or not receipt
             or receipt.get('plan_id') != key or receipt.get('library_uuid') != p['library_uuid']
             or receipt.get('spec_hash') != plan['spec_hash'] or receipt.get('state') != 'created'
@@ -113,7 +115,7 @@ async def plan(w, p):
 
 def saved(w, key):
     record = w.store.get(key)
-    if (record.get('schema') != SCHEMA
+    if (not matches_schema(record.get('schema'), SCHEMA)
             or record.get('plan_hash') != fingerprint({k: v for k, v in record.items() if k != 'plan_hash'})):
         raise ValueError('Invalid saved device deletion plan')
     validate(record['values'])

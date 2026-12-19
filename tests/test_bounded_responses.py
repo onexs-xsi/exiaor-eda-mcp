@@ -75,12 +75,12 @@ async def test_real_tool_catalog_keeps_short_instructions_and_exposes_guidance(t
     server = create_server(Settings(tmp_path, 12345, 'offline'))
     tools = await server.list_tools()
     names = {tool.name for tool in tools}
-    assert {'engineering_workflow_submit','engineering_job_steps','artifact_slice','performance_read','storage_usage','otool_guidance','eda_document_close'} <= names
+    assert {'engineering_workflow_submit','engineering_job_steps','artifact_slice','performance_read','storage_usage','exiaor_eda_mcp_guidance','eda_document_close'} <= names
     assert len(INSTRUCTIONS) < 800 and len(DETAILED_INSTRUCTIONS) > 3000
     assert all(INSTRUCTIONS not in (tool.description or '') for tool in tools)
     for topic, text in [('library', 'Footprint dimensions are mm'), ('review', 'missing voltages'),
                         ('coordination', 'leases'), ('workflow', 'No arbitrary API calls')]:
-        result = await server.call_tool('otool_guidance', {'topic': topic})
+        result = await server.call_tool('exiaor_eda_mcp_guidance', {'topic': topic})
         assert text in json.dumps(result.structured_content)
 
 
@@ -120,7 +120,7 @@ async def test_stdio_returns_artifact_and_literal_slice_without_eda(tmp_path):
     await asyncio.sleep(.1)
     try:
         params = StdioServerParameters(command=sys.executable, args=['-m','exiaor_eda_mcp','serve'],
-                                       env={**os.environ,'OTOOL_DATA_DIR':str(tmp_path),'OTOOL_PORT':str(port)})
+                                       env={**os.environ,'EXIAOR_EDA_MCP_DATA_DIR':str(tmp_path),'EXIAOR_EDA_MCP_PORT':str(port)})
         async with Client(params) as client:
             result = await client.call_tool('artifact_read', {'artifact_id': key})
             # artifact_read retains its existing {data: ...} public wrapper.

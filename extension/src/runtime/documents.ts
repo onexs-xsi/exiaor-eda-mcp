@@ -281,7 +281,7 @@ export async function activateDocument(ctx: RuntimeContext, p: Data): Promise<Da
   let current = await ctx.currentDocument();
   for (let attempt = 0; attempt < 12 && (current?.id !== id || current?.project_id !== target.project_id); attempt++) {
     await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(
-      `otool-document-focus-${Date.now()}-${attempt}`, 100, resolve,
+      `exiaor-eda-mcp-document-focus-${Date.now()}-${attempt}`, 100, resolve,
       () => reject(new Error('EXIAOR 已停止。'))));
     current = await ctx.currentDocument();
   }
@@ -372,7 +372,7 @@ export async function closeDocument(ctx: RuntimeContext, p: Data): Promise<Data>
       ctx.setCachedDocument(await ctx.currentDocument());
       return { state: 'closed', project_id: projectId, document_id: documentId, tab_id: tabId, saved };
     }
-    await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`otool-document-close-${Date.now()}-${attempt}`, 100, resolve,
+    await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`exiaor-eda-mcp-document-close-${Date.now()}-${attempt}`, 100, resolve,
       () => reject(new Error('EXIAOR 已停止，关闭结果待人工核对。'))));
   }
   throw new Error('EDA 已确认关闭请求，但标签页仍在；请刷新图页列表，切勿直接重试。');
@@ -480,7 +480,7 @@ export async function clearCompletedProgress(ctx: RuntimeContext, p: Data, drain
     // Give the completed export two bounded event-loop turns; this is a host
     // compatibility buffer, not an assertion of an undocumented completion event.
     for (const [index, ms] of [0, 32].entries()) {
-      await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`otool-export-progress-${Date.now()}-${index}`, ms, resolve,
+      await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`exiaor-eda-mcp-export-progress-${Date.now()}-${index}`, ms, resolve,
         () => reject(new Error('EXIAOR stopped before export progress cleanup'))));
       if (!quiet()) return { state: 'busy', reason: 'Export ownership changed before progress cleanup' };
     }

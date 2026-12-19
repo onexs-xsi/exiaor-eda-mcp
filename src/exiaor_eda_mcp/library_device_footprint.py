@@ -4,6 +4,7 @@ from copy import deepcopy
 import hashlib
 import json
 
+from .library_identity import matches_schema
 from .library_export import _identity, _json, _members, _raw, inspect_library_export
 from .library_models import stable_meta
 from .library_workflows import device_association_refs, utf16_length
@@ -12,7 +13,7 @@ from .text_patch import source_records
 from .updates import version
 
 
-SCHEMA = 'otool-library-device-footprint-v1'
+SCHEMA = 'exiaor-eda-mcp-library-device-footprint-v1'
 MIN_RUNTIME = (0, 1, 144)
 
 
@@ -221,7 +222,7 @@ async def plan(w, p):
 
 def saved(w, key):
     record = w.store.get(key)
-    if (record.get('schema') != SCHEMA
+    if (not matches_schema(record.get('schema'), SCHEMA)
             or record.get('plan_hash') != fingerprint({k: v for k, v in record.items() if k != 'plan_hash'})):
         raise ValueError('Invalid saved device footprint plan')
     validate(record['values'])

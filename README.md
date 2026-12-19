@@ -40,17 +40,17 @@
 2. 下载安装包
 首次安装请直接使用当前用户的下载文件夹（%USERPROFILE%\Downloads，通常为 C:\Users\{用户名}\Downloads），无需询问位置。
 打开 https://github.com/onexs-xsi/exiaor-eda-mcp/releases/latest
-在 Assets 下载以 windows-x64.zip 结尾的文件和 exiaor-release.json。在选定目录下新建 EXIAOR EDA MCP 子文件夹，按发布版本号分目录保存。按清单核对 SHA-256，校验通过后完整解压，保留整个 OToolEDA 文件夹和同级的 exiaor-release.json，不覆盖已有安装。
+在 Assets 下载以 windows-x64.zip 结尾的文件和 exiaor-release.json。在选定目录下新建 EXIAOR EDA MCP 子文件夹，按发布版本号分目录保存。按清单核对 SHA-256，校验通过后完整解压，保留整个 exiaor-eda-mcp 文件夹和同级的 exiaor-release.json，不覆盖已有安装。
 
 3. 启动工作台
-请在当前用户的桌面创建「EXIAOR EDA 工作台」快捷方式，指向实际安装的 OToolEDA\OTool-EDA.exe，起始位置为所在文件夹。已有相同快捷方式就复用，不要重复创建或覆盖无关文件。随后直接启动工作台。首次启动时由我阅读并决定是否授权。确认「本机服务已连接」后继续。
+请在当前用户的桌面创建「EXIAOR EDA 工作台」快捷方式，指向实际安装的 exiaor-eda-mcp\exiaor-eda-mcp.exe，起始位置为所在文件夹。已有相同快捷方式就复用，不要重复创建或覆盖无关文件。随后直接启动工作台。首次启动时由我阅读并决定是否授权。确认「本机服务已连接」后继续。
 
 4. 检测编辑器
 请使用支持官方 CLI 的嘉立创 EDA 专业版，在工作台「连接设置」点击「重新检测窗口」。核对客户端版本和目标图页。有多个候选时请我选择，保持工程和标签页不变。
 
 5. 配置 MCP
 在工作台「MCP 配置」中选择「ChatGPT / Codex (TOML)」，核对当前用户的 Codex 配置位置。
-点击「复制当前片段」获取本机实际参数。先备份原配置，只添加或更新 otool_eda，保留其他设置。如有冲突先问我。
+点击「复制当前片段」获取本机实际参数。先备份原配置，只添加或更新 exiaor-eda-mcp，保留其他设置。如有冲突先问我。
 
 6. 验证连接
 重载 MCP，先只读调用 jlceda_cli_sessions。检查实际可用的会话和目标窗口，目标明确后用 jlceda_cli_inspect 核对活动页。再只读调用 eda_sessions，确认 editor.transport 为 official-cli，使用 eda_documents 核对目标窗口。报告安装位置、配置位置和验证结果。如需重启或手动操作，说明停在哪一步，未经验证不要声称成功。
@@ -80,9 +80,13 @@
 
 当前发布包适用于 **Windows x64**。连接编辑器需要嘉立创 EDA 专业版桌面客户端，接入 AI 需要支持本机 stdio MCP 的客户端。
 
+**从 0.3.21 及以前的 Windows 包升级**　旧版更新器按原文件名检查压缩包。请将新版完整解压到独立目录。等任务结束，退出旧工作台并用旧版 CLI 的 `stop` 命令停止空闲后台。已有默认用户数据时，先在新版目录执行 `.\exiaor-eda-mcp-cli.exe migrate-profile`，再启动工作台。迁移会备份旧数据、校验数据库并保留原有授权选择。目标目录 `%USERPROFILE%\.exiaor-eda-mcp\jlceda` 已存在时不会覆盖。使用自定义数据目录的用户可直接用 `EXIAOR_EDA_MCP_DATA_DIR` 指向原目录。
+
+MCP 服务名统一为 `exiaor-eda-mcp`。升级时备份配置，将同一程序的旧条目替换为工作台生成的新片段，保留其他服务和自定义策略。端口变量为 `EXIAOR_EDA_MCP_PORT`。Codex 用户可先运行 `.\exiaor-eda-mcp-cli.exe configure-mcp` 预览差异，确认后加 `--apply`。保存后重载 MCP。自编脚本请同步使用 `exiaor_eda_mcp_guidance`、`exiaor_eda_mcp_tool_catalog` 和内置 Python 的 `exiaor_eda_mcp.call(...)`。
+
 完成工作台授权后可直接检查已保存的目录工程。原生复核、导出和现场编辑需要支持官方 CLI 的专业版。仅使用磁盘检查时可跳过第 3 步。
 
-1. **启动工作台**　在[最新正式版](https://github.com/onexs-xsi/exiaor-eda-mcp/releases/latest)下载以 `windows-x64.zip` 结尾的压缩包，完整解压后运行 `OToolEDA/OTool-EDA.exe`。
+1. **启动工作台**　在[最新正式版](https://github.com/onexs-xsi/exiaor-eda-mcp/releases/latest)下载以 `windows-x64.zip` 结尾的压缩包，完整解压后运行 `exiaor-eda-mcp/exiaor-eda-mcp.exe`。
 2. **确认授权**　首次启动请阅读[设备识别与使用统计](#统计范围与限制)。确认授权后才会启动服务，拒绝或关闭授权窗口将退出程序。
 3. **检测编辑器**　打开目标工程和图纸。在「连接设置」点击「重新检测窗口」，检查官方 CLI 版本与可见窗口，随后到「工程与图纸」核对目标。
 4. **接入 AI**　在「MCP 配置」选择客户端，点击「复制给 AI」，核对本机路径和端口后，发给已开启电脑操控的可信 AI 助手。也可用「复制当前片段」手动合并配置。保存后重载 MCP。
@@ -95,8 +99,8 @@
 工作台只复制文本。请备份原配置，保留其他服务，使用本机生成的实际路径。以下是 TOML 配置示例。
 
 ```toml
-[mcp_servers.otool_eda]
-command = 'C:\path\to\OToolEDA\OTool-EDA-CLI.exe'
+[mcp_servers.exiaor-eda-mcp]
+command = 'C:\path\to\exiaor-eda-mcp\exiaor-eda-mcp-cli.exe'
 args = ["serve"]
 ```
 
@@ -120,7 +124,7 @@ args = ["serve"]
 - 命令行默认提示并询问，非交互调用缺少授权时停止。下面带 `--open-local` 的示例仅适用于已明确要求或同意的那次打开。工作台默认只查文件，主动勾选“打开本地副本复核”才会打开。
 
 
-**第一次读图**　按目标选择下列提示。开发分支可通过 `otool_guidance(topic="cli")` 查询通道选择说明。使用已发布版本时，以该客户端实际列出的工具和参数为准。
+**第一次读图**　按目标选择下列提示。开发分支可通过 `exiaor_eda_mcp_guidance(topic="cli")` 查询通道选择说明。使用已发布版本时，以该客户端实际列出的工具和参数为准。
 
 > 请用 `jlceda_cli_sessions` 查询可用窗口。确认目标会话后，用 `jlceda_cli_inspect` 列出原理图和活动页。有多个候选时先让我选定，不要切换、修改或保存图纸。
 
@@ -161,7 +165,7 @@ args = ["serve"]
 
 ## 从终端调用工具
 
-在 PowerShell 中使用源码环境的 `.venv\Scripts\exiaor-eda-mcp.exe`。使用同一构建的 Windows 包时，将下例第一行改成 `$eda = '.\OTool-EDA-CLI.exe'`。先在工作台确认授权。工具目录和参数来自当前可见的 MCP 工具，查询这两项无需启动编辑器。
+在 PowerShell 中使用源码环境的 `.venv\Scripts\exiaor-eda-mcp.exe`。使用同一构建的 Windows 包时，将下例第一行改成 `$eda = '.\exiaor-eda-mcp-cli.exe'`。先在工作台确认授权。工具目录和参数来自当前可见的 MCP 工具，查询这两项无需启动编辑器。
 
 ```powershell
 $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
@@ -182,7 +186,7 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 - `doctor --no-start --editor` 只诊断，不启动或切换后台。检查 `diagnostics.issues`、后台构建、适配器摘要和在线窗口。版本号相同也可能来自不同构建。核对 `diagnostics.activity.idle` 和 `service_id` 后，可执行 `restart --if-service-id $id` 切换到当前构建。`stop --if-service-id $id` 暂停自动启动，`start` 恢复。服务被替换、存在任务、租约或待核对的写入时，命令会中止。旧后台仅能从工作台摘要核对在途操作和近期任务，停止前仍由后台再次检查。`jlc-sessions --all` 可额外查看隐藏和已关闭窗口。
 - 参数可用 `--json`、`--input 文件` 或 `--input -` 传入一个 UTF-8 JSON 对象，最多 8 MiB。例子中的 snapshot.json 可写成 `{"session":"窗口标识","project_id":"工程标识","document_id":"图页标识","include_semantics":false}`。同一标识只传一次。
-- 默认按父进程识别调用方。跨进程的脚本应始终使用同一 `--client 名称` 或设置固定的 `OTOOL_CLIENT_ID`。并发工作流使用不同名称。取得租约、预览、写入、取消和释放时保持同一身份。
+- 默认按父进程识别调用方。跨进程的脚本应始终使用同一 `--client 名称` 或设置固定的 `EXIAOR_EDA_MCP_CLIENT_ID`。并发工作流使用不同名称。取得租约、预览、写入、取消和释放时保持同一身份。
 - `--output` 仅创建新文件。大结果含 `artifact_id` 时，`artifact` 可导出完整 JSON，返回的本地路径、字节数和 SHA-256 可用于核对。文件可能包含工程内容。
 - `call` 和 `job` 支持 `--wait 秒数`。`--progress` 将变化写入标准错误流，标准输出保留单个 JSON 结果。超时后用原编号继续观察。用 `job 编号 --steps` 查看步骤，`job 编号 --cancel` 请求在安全边界取消。取消不会回滚已发生的修改。
 - 连接能力不匹配时返回 `incompatible_backend`，手动停止后返回 `backend_stopped`。出现 `request_sent=false` 时可确认该请求还未发送。等待原任务期间发生错误时保留任务编号，用原编号核对，避免重放写入。
@@ -489,7 +493,7 @@ flowchart TD
 在仓库根目录用独立 PowerShell 窗口执行。需要 Python 3.13 和 uv，首次安装依赖需要联网。A、B 使用合成快照，C、D 模拟编辑器，E 使用合成报告。无需 EDA、模型账号或本机授权信息。
 
 ```powershell
-$env:OTOOL_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+$env:EXIAOR_EDA_MCP_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 $env:EXIAOR_UPDATE_CHECK = '0'
 $env:EXIAOR_TELEMETRY = '0'
 $env:QT_QPA_PLATFORM = 'offscreen'
@@ -531,11 +535,11 @@ $LASTEXITCODE  # 0
 
 退出码 `2` 表示执行错误，`3` 表示检查不完整。保留[目录工程](https://github.com/easyeda/easyeda-eprj3-format)的索引及同级 `sch/` 目录。此项检查只读取 PCB 索引，网络标签存在也不能证明引脚连通。
 
-在工作台「工程与图纸 → 工程检查」可直接选择本地工程。查询编辑器时，在发布包的 `OToolEDA` 目录执行下列命令。请将 `12345` 换为[官方 CLI](https://github.com/easyeda/easyeda-client-cli) 返回的在线会话编号。
+在工作台「工程与图纸 → 工程检查」可直接选择本地工程。查询编辑器时，在发布包的 `exiaor-eda-mcp` 目录执行下列命令。请将 `12345` 换为[官方 CLI](https://github.com/easyeda/easyeda-client-cli) 返回的在线会话编号。
 
 ```powershell
-.\OTool-EDA-CLI.exe jlc-sessions
-.\OTool-EDA-CLI.exe jlc-inspect --session 12345
+.\exiaor-eda-mcp-cli.exe jlc-sessions
+.\exiaor-eda-mcp-cli.exe jlc-inspect --session 12345
 ```
 
 MCP 对应工具为 `eprj3_check`、`eprj3_review`、`eprj3_edit`、`eprj3_verify`、`eprj3_diff`、`jlceda_cli_sessions` 和 `jlceda_cli_inspect`。详见[图文示例](https://exiaor.onexs.xyz/wiki/#project-check)。
@@ -543,8 +547,8 @@ MCP 对应工具为 `eprj3_check`、`eprj3_review`、`eprj3_edit`、`eprj3_verif
 在工作台「工程检查」勾选「隔离复核」，可选 PDF、SVG、PNG、BOM、网表。安装带官方 CLI 的专业版后即可检查已保存的本地文件。命令行示例使用上面创建的示例工程。
 
 ```powershell
-.\OTool-EDA-CLI.exe eprj3-review --open-local --source .\demo --require-ref TP1
-.\OTool-EDA-CLI.exe eprj3-review --open-local --source .\demo --report-dir .\review-01 --export pdf --export png --export svg --export bom --export netlist
+.\exiaor-eda-mcp-cli.exe eprj3-review --open-local --source .\demo --require-ref TP1
+.\exiaor-eda-mcp-cli.exe eprj3-review --open-local --source .\demo --report-dir .\review-01 --export pdf --export png --export svg --export bom --export netlist
 ```
 
 MCP 调用 `eprj3_review(source, report_dir, formats)`，只复核时可省略后两项。导出必须指定工程外的新目录。请仅使用可信、已授权的本地工程。复核重新建立临时原理图索引，只复制列入清单的图页，不携带 PCB 和工程设置。编辑器会双向同步，所以只在一次性副本上调用原生导出。每次最多 16 页，隐藏窗口任务限时 100 秒，单次图页或原理图的导出合计上限 6 MiB，总计上限 48 MiB。取消时等本次宿主调用返回，核对归属后关闭窗口。

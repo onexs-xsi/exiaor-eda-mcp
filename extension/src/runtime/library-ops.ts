@@ -1,6 +1,12 @@
 /* Guarded personal/system library operations: symbols, footprints, devices, 3D models, merges, and editors. */
 import { Data, RuntimeContext, objectData } from './context';
 
+// Older saved plans keep their original ownership metadata.
+const owners = ['exiaor-eda-mcp', 'OTool'];
+function hasPlanMarker(description: unknown, plan: unknown): boolean {
+  return typeof description === 'string' && owners.some(owner => description.includes(`${owner} plan ${plan}; source:`));
+}
+
 export async function libraryOperation(ctx: RuntimeContext, p: Data): Promise<unknown> {
   const mode = String(p.mode), kind = String(p.kind ?? '');
   if (mode === 'libraries') {
@@ -197,8 +203,9 @@ export async function libraryOperation(ctx: RuntimeContext, p: Data): Promise<un
       throw new Error('Exact device name does not match');
     if (modelCanonical(await ctx.encode(current)) !== modelCanonical(p.expected)) throw new Error('Device changed since deletion backup');
     const props = objectData(objectData(current.property).otherProperty);
-    if (props['OTool Origin'] !== 'custom-library' || props['OTool Plan'] !== p.creation_plan_id
-        || typeof current.description !== 'string' || !current.description.includes(`OTool plan ${p.creation_plan_id}; source:`))
+    const owner = 'exiaor-eda-mcp Plan' in props ? owners[0] : owners[1];
+    if (props[`${owner} Origin`] !== 'custom-library' || props[`${owner} Plan`] !== p.creation_plan_id
+        || typeof current.description !== 'string' || !current.description.includes(`${owner} plan ${p.creation_plan_id}; source:`))
       throw new Error('Device does not match its original creation marker');
     if (await ctx.invoke('lib_Device.delete', [p.uuid, p.libraryUuid]) !== true)
       throw new Error('Host did not acknowledge device deletion; inspect without replay');
@@ -387,7 +394,7 @@ export async function libraryOperation(ctx: RuntimeContext, p: Data): Promise<un
   if (mode === 'adopt') {
     const meta = await get();
     if (typeof p.plan_id !== 'string' || !/^[a-f0-9]{32}$/.test(p.plan_id)
-        || typeof meta.description !== 'string' || !meta.description.includes(`OTool plan ${p.plan_id}; source:`))
+        || typeof meta.description !== 'string' || !hasPlanMarker(meta.description, p.plan_id))
       throw new Error('Asset is not the object recorded by this creation plan');
     ctx.createdLibraryAssets.add(key);
     return { uuid: p.uuid, libraryUuid: p.libraryUuid, kind };
@@ -471,7 +478,7 @@ export async function libraryOperation(ctx: RuntimeContext, p: Data): Promise<un
     if (!['symbol', 'footprint'].includes(kind) || !ctx.createdLibraryAssets.has(key)
         || typeof p.plan_id !== 'string' || !/^[a-f0-9]{32}$/.test(p.plan_id)
         || typeof p.description !== 'string' || p.description.length > 255
-        || !p.description.includes(`OTool plan ${p.plan_id}; source:`))
+        || !hasPlanMarker(p.description, p.plan_id))
       throw new Error("Only this runtime's new copied asset can receive its exact bounded plan/source marker");
     if (await eda.lib_LibrariesList.getPersonalLibraryUuid() !== p.libraryUuid)
       throw new Error('Copy marker target must remain in the personal library');
@@ -591,7 +598,7 @@ export async function libraryOperation(ctx: RuntimeContext, p: Data): Promise<un
       if (current.uuid === p.uuid && current.tabId === tab && Number(current.documentType) === (kind === 'symbol' ? 2 : 4)
           && (!current.parentLibraryUuid || current.parentLibraryUuid === p.libraryUuid))
         return { tab_id: tab, current };
-      await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`otool-library-focus-${Date.now()}-${attempt}`, 100, resolve,
+      await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`exiaor-eda-mcp-library-focus-${Date.now()}-${attempt}`, 100, resolve,
         () => reject(new Error('EXIAOR stopped while opening the library editor'))));
     }
     throw new Error('Library editor did not become ready; no geometry was written');
@@ -656,7 +663,7 @@ export async function libraryOperation(ctx: RuntimeContext, p: Data): Promise<un
         || original.libraryUuid !== systemLibrary || await eda.lib_LibrariesList.getPersonalLibraryUuid() !== p.libraryUuid)
       throw new Error("Derivation requires this plan's captured system source and a newly owned personal target");
     const meta = await get();
-    if (typeof meta.description !== 'string' || !meta.description.includes(`OTool plan ${p.plan_id}; source:`))
+    if (typeof meta.description !== 'string' || !hasPlanMarker(meta.description, p.plan_id))
       throw new Error('Target does not carry this exact derivation plan marker');
     const before = await eda.sys_FileManager.getDocumentSource(); await assertEditor();
     if (before !== p.target_before_source) throw new Error('Target source changed after its empty-object backup');
@@ -730,7 +737,7 @@ export async function libraryOperation(ctx: RuntimeContext, p: Data): Promise<un
       rect.props.partId = parts[0].header.id;
       lines[rect.index] = JSON.stringify(rect.header) + '||' + JSON.stringify(rect.props) + '|';
     } else {
-      const id = `otoolbody${Date.now().toString(16)}${Math.random().toString(16).slice(2, 12)}`;
+      const id = `exiaorbody${Date.now().toString(16)}${Math.random().toString(16).slice(2, 12)}`;
       const header = { type: 'RECT', id, ticket: Math.max(...records.map(row => Number(row.header.ticket ?? 0))) + 1 };
       const props = {
         ...geometry, partId: parts[0].header.id, radiusX: 0, radiusY: 0, strokeColor: null, strokeStyle: 0,
@@ -856,7 +863,7 @@ export async function libraryOperation(ctx: RuntimeContext, p: Data): Promise<un
         ctx.libraryEditors.delete(key);
         return { accepted, tab_absent: true };
       }
-      await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`otool-library-close-${Date.now()}-${attempt}`, 100, resolve,
+      await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(`exiaor-eda-mcp-library-close-${Date.now()}-${attempt}`, 100, resolve,
         () => reject(new Error('EXIAOR stopped while closing the library editor'))));
     }
     throw new Error('Library tab close remains unconfirmed; no close retry was made');

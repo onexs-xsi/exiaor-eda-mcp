@@ -33,7 +33,7 @@ def test_windows_launch_rejects_provider_errors_and_invalid_pid(return_code, pid
 
     monkeypatch.setattr(win32com.client, 'GetObject', lambda moniker: WMI())
     with pytest.raises(OSError, match='Windows service launch'):
-        _launch_windows(['C:/app/tool.exe', 'service'], {'OTOOL_DATA_DIR': 'D:/isolated'}, 'C:/app')
+        _launch_windows(['C:/app/tool.exe', 'service'], {'EXIAOR_EDA_MCP_DATA_DIR': 'D:/isolated'}, 'C:/app')
 
 
 async def test_failed_launcher_does_not_retry_or_send_engineering_request(tmp_path, monkeypatch):

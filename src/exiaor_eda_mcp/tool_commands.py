@@ -35,7 +35,7 @@ def _parser(command):
         parser.add_argument('tool', help='Exact name from tools')
     if command in ('call', 'sessions', 'documents', 'jobs', 'job', 'artifact', 'selection', 'pipe'):
         parser.add_argument('--client', help='Stable caller label for a multi-command workflow. '
-                                             'Default uses OTOOL_CLIENT_ID or the parent shell.')
+                                             'Default uses EXIAOR_EDA_MCP_CLIENT_ID or the parent shell.')
     if command == 'call':
         group = parser.add_mutually_exclusive_group()
         group.add_argument('--json', help='JSON object of tool arguments')
@@ -139,7 +139,7 @@ def _arguments(args):
 def _client(label):
     from .coordination import normalize_client
     from .log_records import process_birth
-    client = os.getenv('OTOOL_CLIENT_ID')
+    client = os.getenv('EXIAOR_EDA_MCP_CLIENT_ID')
     if label is not None:
         if not label.strip():
             raise UsageError('Client label cannot be empty')
@@ -147,7 +147,7 @@ def _client(label):
     elif not client:
         pid = os.getppid()
         client = f'cli-shell-{pid}-{process_birth(pid) or os.getpid()}'
-    return normalize_client({'id': client, 'name': 'OTool CLI', 'pid': os.getpid()})
+    return normalize_client({'id': client, 'name': 'exiaor-eda-mcp CLI', 'pid': os.getpid()})
 
 
 def _invocation(command, args):

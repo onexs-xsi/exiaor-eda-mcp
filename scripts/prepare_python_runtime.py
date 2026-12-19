@@ -59,7 +59,7 @@ def prepare_runtime(destination: Path, archive: Path | None = None) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--destination', type=Path, default=Path(__file__).resolve().parents[1] / '.otool' / 'python')
+    parser.add_argument('--destination', type=Path, default=Path(__file__).resolve().parents[1] / '.exiaor-eda-mcp' / 'python')
     parser.add_argument('--archive', type=Path, help='Verify and extract an already downloaded official archive')
     args = parser.parse_args()
     directory = prepare_runtime(args.destination, args.archive)

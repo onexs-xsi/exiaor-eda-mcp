@@ -27,7 +27,7 @@ async def request(*args, **kwargs):
         raise ToolError(str(error) or type(error).__name__) from error
 
 
-INSTRUCTIONS = '''EXIAOR controls JLCEDA Pro from Codex. Read otool_guidance(topic="cli") for source selection.
+INSTRUCTIONS = '''EXIAOR controls JLCEDA Pro from Codex. Read exiaor_eda_mcp_guidance(topic="cli") for source selection.
 Use eprj3_check or eprj3_review for a saved local folder project, eprj3_edit for a reviewed schematic copy, eprj3_verify for receipt checks and eprj3_diff for manufacturing net changes. For the active schematic, use jlceda_cli_sessions then jlceda_cli_inspect.
 Use eda_sessions to select a visible CLI window and an explicit project and document.
 Read an engineering snapshot and rules before planning changes. Snapshots and artifacts persist outside the conversation.
@@ -89,13 +89,13 @@ Library plans are local previews; apply saves new assets in an explicit library 
 Footprint dimensions are mm; symbol dimensions are native 10mil units. Provide dimensional provenance in source.
 Use library_inspect to read saved identities/exports. Reuse symbol_ref/footprint_ref for existing associations.
 Use library_device_footprint_plan/apply to bind an existing personal device to an exact saved footprint in the same personal library, with optional device/footprint descriptions. It backs up references and exports, checks all pin/pad records including repeated same-number pads, rejects stale plans, and verifies unchanged geometry. It does not update placed project instances or certify assembly/3D fit.
-For an explicitly requested deletion, library_device_delete_plan/apply removes one exact named EXIAOR-created personal device with a completed local creation receipt and native ownership marker. It backs up and rechecks metadata, keeps symbols/footprints/models/project copies, verifies absence and unchanged dependencies, and never replays uncertain deletion. Do not misuse the OTool_Test_-only cleanup tool for ordinary devices.
+For an explicitly requested deletion, library_device_delete_plan/apply removes one exact named EXIAOR-created personal device with a completed local creation receipt and native ownership marker. It backs up and rechecks metadata, keeps symbols/footprints/models/project copies, verifies absence and unchanged dependencies, and never replays uncertain deletion. Do not misuse the exiaor-eda-mcp_Test_-only cleanup tool for ordinary devices.
 Use library_symbol_inspect and library_symbol_edit_plan/apply for existing personal-symbol pin names/numbers/electrical type and source-coordinate translations. These do not propagate changes to placed instances or pin-pad maps; inspect the native saved result. Unsupported native formats/hosts remain explicit.
 To reuse verified library geometry in the personal library, a standalone symbol/footprint plan may use copy_from: {uuid, libraryUuid} instead of geometry. Copy never overwrites or retries an uncertain creation.
 Custom circuit parts require origin: custom-library and the actual symbol source_sha256; no invented supplier code.
 Never treat a plan preview or UUID alone as a verified manufactured component.'''
 INSTRUCTIONS += '\n' + SYMBOL_DESIGN_GUIDANCE
-INSTRUCTIONS += '''\nFor calculations, JSON/artifact processing and scripted tool orchestration, prefer python_execute in the backend's bundled Python 3.15.2 over installing a caller-side interpreter. Read python_runtime_info first. Declare SDK allowed_tools; code uses otool.call and otool.wait_job (also allow engineering_job_status). Existing EDA schemas and guards apply. Inspect python_execution_status and its artifact receipt. Scripts run with local user OS permissions, not in a security sandbox; cancellation does not roll back EDA edits or replay interrupted calls.'''
+INSTRUCTIONS += '''\nFor calculations, JSON/artifact processing and scripted tool orchestration, prefer python_execute in the backend's bundled Python 3.15.2 over installing a caller-side interpreter. Read python_runtime_info first. Declare SDK allowed_tools; code uses exiaor_eda_mcp.call and exiaor_eda_mcp.wait_job (also allow engineering_job_status). Existing EDA schemas and guards apply. Inspect python_execution_status and its artifact receipt. Scripts run with local user OS permissions, not in a security sandbox; cancellation does not roll back EDA edits or replay interrupted calls.'''
 
 INSTRUCTIONS += '''\nBefore Python submission, use python_execution_preflight to check capacity, finite input size, artifact pages and allowed tool names. Large artifact_inputs may be bounded {artifact_id,path,offset,limit,mode} projections; code receives artifact_slice envelopes and can continue via explicit allowed artifact_slice calls. Do not load an entire large artifact merely to pass it to Python. Capacity checks are snapshots; submission revalidates atomically. Use engineering_resume_plan to review an interrupted job or attempted library plan: it reports fresh evidence and remaining work without resuming or replaying writes. Automatic layout uses schematic_auto_layout_plan/apply jobs; capture baseline/custom/native with schematic_layout_view_capture and compare them with schematic_layout_compare before claiming visual improvement.'''
 INSTRUCTIONS += '''\nFor explicit fixed-world export images use schematic_export_view_capture: native SVG export may SaveAll, so this is a guarded persistent job with complete writable-page backups/source/native checks, not a read-only viewport fallback. Reuse its frozen font_profile_id across one comparison group. Native export projection never proves that the EDA viewport is working, and a captured image still requires actual visual review.'''
@@ -103,7 +103,7 @@ INSTRUCTIONS += '''\nLayout comparison captures can explicitly select capture_me
 
 
 DETAILED_INSTRUCTIONS = INSTRUCTIONS
-INSTRUCTIONS = '''Prefer online. Only user's visible windows: jlceda_cli_sessions then jlceda_cli_inspect, eda_sessions then eda_documents. Never switch modes or browse other projects. Only user-selected/confirmed paths. Warn before ANY local open (also copies/previews): ALL windows may become half-offline. Explicit request to open exact target: notify only, user_requested. Otherwise ask and wait, user_confirmed. See otool_guidance(topic='cli'). Saved .eprj3: eprj3_check, eprj3_review, eprj3_edit, eprj3_verify, eprj3_diff, eprj3_create, eprj3_design, eprj3_project, eprj3_audit. Before writes check units, explicit targets, claims, fingerprints, identity and backups. Verify results. Never replay uncertain writes or auto-resume jobs. Use artifact_slice for large results. Keep stdout for MCP only.'''
+INSTRUCTIONS = '''Prefer online. Only user's visible windows: jlceda_cli_sessions then jlceda_cli_inspect, eda_sessions then eda_documents. Never switch modes or browse other projects. Only user-selected/confirmed paths. Warn before ANY local open (also copies/previews): ALL windows may become half-offline. Explicit request to open exact target: notify only, user_requested. Otherwise ask and wait, user_confirmed. See exiaor_eda_mcp_guidance(topic='cli'). Saved .eprj3: eprj3_check, eprj3_review, eprj3_edit, eprj3_verify, eprj3_diff, eprj3_create, eprj3_design, eprj3_project, eprj3_audit. Before writes check units, explicit targets, claims, fingerprints, identity and backups. Verify results. Never replay uncertain writes or auto-resume jobs. Use artifact_slice for large results. Keep stdout for MCP only.'''
 
 
 class FeatureGatedMCPServer(MCPServer):
@@ -181,16 +181,16 @@ def create_server(configuration=None, *, request_handler=None):
         workbench_tools,
     )
 
-    from . import MCP_TITLE
+    from . import APP_ID, MCP_TITLE
     server = FeatureGatedMCPServer(
-        'exiaor-eda-mcp', title=MCP_TITLE, version=__version__, instructions=INSTRUCTIONS,
+        APP_ID, title=MCP_TITLE, version=__version__, instructions=INSTRUCTIONS,
         middleware=[ToolLogging(s)], feature_directory=s.directory,
     )
     registrar = ToolRegistrar(server)
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False)
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
-    async def otool_tool_catalog(domain: Domain = 'all', query: Annotated[str, Field(max_length=160)] = '',
+    async def exiaor_eda_mcp_tool_catalog(domain: Domain = 'all', query: Annotated[str, Field(max_length=160)] = '',
                                  offset: Offset = 0, limit: SmallLimit = 10) -> dict[str, Any]:
         """Find tools by domain or keyword, at most 10 compact summaries per page. Includes domain counts, required parameters and side-effect hints; full schemas remain in the MCP tool catalog."""
         from .tool_directory import page
@@ -198,7 +198,7 @@ def create_server(configuration=None, *, request_handler=None):
                     tool_domains=getattr(server, '_tool_domains', None))
 
     @registrar.tool(domain='connection', annotations=read, structured_output=True)
-    def otool_guidance(topic: Literal['all', 'cli', 'schematic', 'pcb', 'review', 'coordination', 'library', 'workflow', 'units', 'selection'] = 'all') -> dict[str, Any]:
+    def exiaor_eda_mcp_guidance(topic: Literal['all', 'cli', 'schematic', 'pcb', 'review', 'coordination', 'library', 'workflow', 'units', 'selection'] = 'all') -> dict[str, Any]:
         """Use cli for saved versus live sources and visible window selection. Read domain contracts before writes. Workflow includes the bounded sequence schema."""
         extra = {
             'cli': CLI_GUIDANCE,

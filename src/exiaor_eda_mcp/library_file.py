@@ -100,7 +100,7 @@ def file_spec(path, sha256, name, source):
               'kind':'tht' if hole else 'smd','shape':'rect' if shape[0]=='RECT' else 'ellipse'}
         if hole:item['drill']=hole[1]*.0254
         pads.append(item)
-    spec={'kind':'device','name':name,'source':source,'classification':['otool_eda'],
+    spec={'kind':'device','name':name,'source':source,'classification':['exiaor-eda-mcp'],
           'designator':str(attrs.get('Designator','U?')).rstrip('?'),
           'symbol':{'pins':pins,'width':width,'height':height,'pin_length':next(iter(lengths))},
           'footprint':{'pads':pads,'holes':holes}}

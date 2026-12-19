@@ -87,7 +87,7 @@ def validate_spec(raw):
     spec['name'] = text(spec.get('name'), 'name')
     spec['description'] = text(spec.get('description') or spec['name'], 'description', 2000)
     spec['source'] = text(spec.get('source'), 'source / dimensional provenance', 2000)
-    classification = spec.get('classification', ['otool_eda', 'Custom'])
+    classification = spec.get('classification', ['exiaor-eda-mcp', 'Custom'])
     if not isinstance(classification, list) or len(classification) > 2:
         raise ValueError('classification must contain at most two names: primary and secondary')
     spec['classification'] = [text(v, 'classification', 80) for v in classification]

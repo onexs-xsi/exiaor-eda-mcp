@@ -27,7 +27,7 @@ uv run --frozen python experiments/board_lab/deploy.py check-cuda
 
 ## 运行目录与停用
 
-源码使用项目根目录下的 `lab_runtime/`。独立解压的工作台默认在程序目录下查找 `lab_runtime/`。如需共用同一环境，请在部署前设置 `OTOOL_LAB_RUNTIME_DIR` 为可写目录的绝对路径，并让工作台继承相同设置。`OTOOL_DATA_DIR` 控制配置目录，启用、停用与工作台须指向同一配置。源码发布不包含已安装的环境、缓存和依赖二进制文件。
+源码使用项目根目录下的 `lab_runtime/`。独立解压的工作台默认在程序目录下查找 `lab_runtime/`。如需共用同一环境，请在部署前设置 `EXIAOR_EDA_MCP_LAB_RUNTIME_DIR` 为可写目录的绝对路径，并让工作台继承相同设置。`EXIAOR_EDA_MCP_DATA_DIR` 控制配置目录，启用、停用与工作台须指向同一配置。源码发布不包含已安装的环境、缓存和依赖二进制文件。
 
 关闭实验入口后重新打开工作台。该操作保留本地环境，方便以后重新启用。
 

@@ -198,10 +198,10 @@ def test_worker_rejects_unverified_resources_features_or_font_faces(tmp_path, fo
 def test_worker_runs_without_profile_token_config_or_network(tmp_path, fonts):
     path, _ = contract(tmp_path / 'case', svg(), profile(fonts))
     forbidden = tmp_path / 'must-not-create-profile'
-    env = {**os.environ, 'OTOOL_DATA_DIR': str(forbidden), 'OTOOL_PORT': '1'}
+    env = {**os.environ, 'EXIAOR_EDA_MCP_DATA_DIR': str(forbidden), 'EXIAOR_EDA_MCP_PORT': '1'}
     code = '''import os,sys
 from pathlib import Path
-forbidden=Path(os.environ['OTOOL_DATA_DIR']).resolve()
+forbidden=Path(os.environ['EXIAOR_EDA_MCP_DATA_DIR']).resolve()
 def audit(event,args):
     if event in ('socket.connect','socket.bind'):
         raise RuntimeError('Rendering cannot connect to a service')
@@ -246,4 +246,4 @@ def test_installed_profile_discovers_localized_faces_and_explicit_cjk_fallback()
 def test_installed_profile_does_not_substitute_unknown_requested_family():
     from exiaor_eda_mcp.native_svg_fonts import create_installed_font_profile
     with pytest.raises(ValueError, match='font|Font'):
-        create_installed_font_profile(svg(shapes='<text font-family="DefinitelyMissingOToolFont">R1</text>'))
+        create_installed_font_profile(svg(shapes='<text font-family="DefinitelyMissingExiaorFont">R1</text>'))

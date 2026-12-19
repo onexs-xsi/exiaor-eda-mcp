@@ -62,7 +62,7 @@ async def test_stdio_service_cli(tmp_path, monkeypatch):
     await asyncio.sleep(.1)
     try:
         parameters = StdioServerParameters(command=sys.executable, args=['-m', 'exiaor_eda_mcp', 'serve'],
-            env={**os.environ, 'OTOOL_DATA_DIR': str(tmp_path), 'OTOOL_PORT': str(port)})
+            env={**os.environ, 'EXIAOR_EDA_MCP_DATA_DIR': str(tmp_path), 'EXIAOR_EDA_MCP_PORT': str(port)})
         async with Client(parameters) as client:
             tools = await client.list_tools()
             assert 'schematic_snapshot' in [t.name for t in tools.tools]

@@ -13,7 +13,7 @@ from exiaor_eda_mcp.tool_commands import tool_command
 
 @pytest.fixture
 def configuration(tmp_path, monkeypatch):
-    monkeypatch.delenv('OTOOL_CLIENT_ID', raising=False)
+    monkeypatch.delenv('EXIAOR_EDA_MCP_CLIENT_ID', raising=False)
     usage_reporting.consent(tmp_path, True)
     return Settings(tmp_path, 0, 'private-test-token')
 

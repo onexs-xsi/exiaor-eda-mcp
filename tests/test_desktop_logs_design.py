@@ -21,7 +21,7 @@ def show_page(app, page, width, height):
 
 def capture(app, page, name):
     app.processEvents()
-    if target := os.getenv('OTOOL_DESIGN_SCREENSHOTS'):
+    if target := os.getenv('EXIAOR_EDA_MCP_DESIGN_SCREENSHOTS'):
         assert page.grab().save(str(Path(target) / (name + '.png')))
 
 
@@ -75,14 +75,14 @@ def test_log_layout_and_empty_hints(app):
 
 
 def test_config_preview_reflows_without_changing_payload(app):
-    config = dict(command=r'C:\Apps\OToolEDA\OTool-EDA-CLI.exe', args=['serve'], cwd=r'C:\Apps\OToolEDA',
-                  env={'OTOOL_PORT':'18767', 'OTOOL_DATA_DIR':r'C:\Data\EXIAOR'},
+    config = dict(command=r'C:\Apps\exiaor-eda-mcp\exiaor-eda-mcp-cli.exe', args=['serve'], cwd=r'C:\Apps\exiaor-eda-mcp',
+                  env={'EXIAOR_EDA_MCP_PORT':'18767', 'EXIAOR_EDA_MCP_DATA_DIR':r'C:\Data\EXIAOR'},
                   startup_timeout_sec=30, tool_timeout_sec=120)
     page = McpConfigPage(lambda: None, launch_provider=lambda _: config)
     try:
         show_page(app, page, 1180, 750)
         text = page.snippet_text.toPlainText()
-        assert json.loads(text)['mcpServers']['otool_eda']['command'] == config['command']
+        assert json.loads(text)['mcpServers']['exiaor-eda-mcp']['command'] == config['command']
         assert page.panels.direction() == QBoxLayout.Direction.LeftToRight
         capture(app, page, 'mcp')
         page.resize(775, 545)

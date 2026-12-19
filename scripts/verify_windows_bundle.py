@@ -50,9 +50,9 @@ async def verify_library_preview(client, folder):
     invokes apply or removal; its only writes are inside the temporary profile.
     """
     spec = {
-        'kind': 'device', 'name': 'OTool_Test_Bundle_双脚连接器',
+        'kind': 'device', 'name': 'exiaor-eda-mcp_Test_Bundle_双脚连接器',
         'source': 'Offline packaging fixture: 2.54 mm pitch, 2 mm pads, 1 mm finished holes; not a manufacturer part.',
-        'classification': ['OTool', 'BundleCheck'], 'designator': 'J',
+        'classification': ['exiaor-eda-mcp', 'BundleCheck'], 'designator': 'J',
         'symbol': {'pins': [
             {'number': '1', 'name': '输入', 'side': 'left', 'type': 'Passive'},
             {'number': '2', 'name': '输出', 'side': 'right', 'type': 'Passive'},
@@ -74,7 +74,7 @@ async def verify_library_preview(client, folder):
     from exiaor_eda_mcp.symbol_design import RULES_VERSION
     assert plan['symbol_design_review']['rules_version'] == RULES_VERSION
     assert plan['symbol_design_review']['native_visual_verified'] is False
-    guidance = await client.call_tool('otool_guidance', {'topic': 'library'})
+    guidance = await client.call_tool('exiaor_eda_mcp_guidance', {'topic': 'library'})
     assert not guidance.is_error and 'top_pin_reason' in guidance.structured_content['guidance']
     svg_path = Path(plan['preview_path']).resolve()
     assert svg_path.is_relative_to(folder.resolve()) and svg_path.is_file()
@@ -103,16 +103,16 @@ async def verify_library_preview(client, folder):
 
 async def main(bundle_override=None, report_override=None):
     root = Path(__file__).resolve().parents[1]
-    bundle = Path(bundle_override).resolve() if bundle_override else root / 'dist' / __version__ / 'OToolEDA'
-    report_path = Path(report_override).resolve() if report_override else root / '.otool/windows-bundle-verification.json'
+    bundle = Path(bundle_override).resolve() if bundle_override else root / 'dist' / __version__ / 'exiaor-eda-mcp'
+    report_path = Path(report_override).resolve() if report_override else root / '.exiaor-eda-mcp/windows-bundle-verification.json'
     if not bundle.resolve().is_relative_to(root) or not report_path.resolve().is_relative_to(root):
         raise ValueError('Bundle verification paths must stay inside the project')
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
-    with tempfile.TemporaryDirectory(prefix='otool-exe-check-', dir=root / '.otool') as temporary:
+    with tempfile.TemporaryDirectory(prefix='exiaor-eda-mcp-exe-check-', dir=root / '.exiaor-eda-mcp') as temporary:
         folder = Path(temporary)
-        assert folder.resolve().is_relative_to((root / '.otool').resolve())
+        assert folder.resolve().is_relative_to((root / '.exiaor-eda-mcp').resolve())
         from exiaor_eda_mcp.usage_reporting import consent
         consent(folder, True)
         stdio_lifetime = await verify_stdio_backend_lifetime(bundle, folder)
@@ -127,9 +127,9 @@ async def main(bundle_override=None, report_override=None):
                      'progress': {}, 'result': {'state': 'violations_found', 'warnings': 31}})
         finally:
             seed.db.close()
-        env = {**os.environ, 'EXIAOR_CLI_OFFLINE':'1', 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'OTOOL_DATA_DIR': str(folder), 'OTOOL_PORT': str(port),
+        env = {**os.environ, 'EXIAOR_CLI_OFFLINE':'1', 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'EXIAOR_EDA_MCP_DATA_DIR': str(folder), 'EXIAOR_EDA_MCP_PORT': str(port),
                'CODEX_HOME': str(folder / 'codex'),
-               'PYINSTALLER_RESET_ENVIRONMENT': '1', 'OTOOL_DEBUG_STARTUP': '1'}
+               'PYINSTALLER_RESET_ENVIRONMENT': '1', 'EXIAOR_EDA_MCP_DEBUG_STARTUP': '1'}
         env.update(PATH=str(Path(os.environ.get('SYSTEMROOT', r'C:\Windows')) / 'System32'),
                    PYTHONHOME=str(folder / 'missing-python'), PYTHONPATH=str(folder / 'missing-python-path'))
         env.pop('QT_QPA_PLATFORM', None)
@@ -137,7 +137,7 @@ async def main(bundle_override=None, report_override=None):
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = subprocess.SW_HIDE
         process_log = (folder / 'process.log').open('wb')
-        gui = subprocess.Popen([str(bundle / 'OTool-EDA.exe')], env=env,
+        gui = subprocess.Popen([str(bundle / 'exiaor-eda-mcp.exe')], env=env,
                                startupinfo=startup,
                                creationflags=subprocess.CREATE_NO_WINDOW, stdout=process_log, stderr=process_log)
         config = None
@@ -175,7 +175,7 @@ async def main(bundle_override=None, report_override=None):
             actual = hashlib.sha256((data / 'cli-host.js').read_bytes()).hexdigest()
             assert actual == packaged['cli_host_sha256']
             assert actual == json.loads((bundle / 'desktop-release.json').read_bytes())['cli_host_sha256']
-            async with Client(StdioServerParameters(command=str(bundle / 'OTool-EDA-CLI.exe'), args=['serve'], env=env)) as client:
+            async with Client(StdioServerParameters(command=str(bundle / 'exiaor-eda-mcp-cli.exe'), args=['serve'], env=env)) as client:
                 listed = (await client.list_tools()).tools
                 available = {t.name for t in listed}
                 assert {'eda_documents', 'eda_document_activate', 'eda_document_claim', 'eda_coordination'} <= available
@@ -192,14 +192,14 @@ async def main(bundle_override=None, report_override=None):
                 assert MARKET_TOOLS <= available
                 assert {'component_inspect_instance', 'component_pin_no_connect', 'schematic_text_patch'} <= available
                 assert {'component_search', 'component_search_more', 'component_compare'} <= available
-                assert {'otool_tool_catalog', 'library_model_search_more'} <= available
+                assert {'exiaor_eda_mcp_tool_catalog', 'library_model_search_more'} <= available
                 assert not any(name.startswith('board_lab_') for name in available), 'Experimental board_lab tools must default OFF'
                 nav_tool = next(t for t in listed if t.name == 'workbench_navigate')
                 nav_page_enum = next(b['enum'] for b in nav_tool.input_schema['properties']['page']['anyOf'] if 'enum' in b)
                 assert 'board_lab' not in nav_page_enum
                 disabled_board_call = await client.call_tool('board_lab_library', {})
                 assert disabled_board_call.is_error, 'Disabled experimental tool must be refused'
-                directory = await client.call_tool('otool_tool_catalog', {'domain':'pcb'})
+                directory = await client.call_tool('exiaor_eda_mcp_tool_catalog', {'domain':'pcb'})
                 assert not directory.is_error and len(directory.structured_content['items']) == 10 and directory.structured_content['total'] == 18
                 rejected_geometry = await client.call_tool('schematic_component_transform_plan', {
                     'session':'offline', 'project_id':'offline', 'document_id':'offline',
@@ -207,7 +207,7 @@ async def main(bundle_override=None, report_override=None):
                 assert rejected_geometry.is_error
                 assert {'schematic_port_layout_plan', 'schematic_port_layout_apply'} <= available
                 assert {'engineering_workflow_submit', 'engineering_job_steps', 'performance_read',
-                        'storage_usage', 'artifact_slice', 'otool_guidance', 'activity_query'} <= available
+                        'storage_usage', 'artifact_slice', 'exiaor_eda_mcp_guidance', 'activity_query'} <= available
                 result = await client.call_tool('api_search', {'query': 'getPrimitivesBBox'})
                 assert not result.is_error and result.structured_content['total'] >= 2
                 result = await client.call_tool('eda_sessions')
@@ -272,7 +272,7 @@ async def verify_observability(client, folder):
         'artifact_id': descriptor['artifact_id'], 'path': ['source'], 'limit': 8192})
     assert not segment.is_error and segment.structured_content['text'] == source[:8192]
     assert segment.structured_content['next_offset'] == 8192
-    guide = await client.call_tool('otool_guidance', {'topic': 'workflow'})
+    guide = await client.call_tool('exiaor_eda_mcp_guidance', {'topic': 'workflow'})
     assert not guide.is_error and 'component.place' in guide.structured_content['operations']
     timing = await client.call_tool('performance_read', {'stage': 'request', 'limit': 10})
     assert not timing.is_error and timing.structured_content['total'] > 0
@@ -294,7 +294,7 @@ async def verify_python_executor(client, folder):
     info = runtime.structured_content
     assert info['available'] and info['version'] == '3.15.2' and info['integrity']['valid']
     submitted = await client.call_tool('python_execute', {
-        'code': 'import sys, json\nfrom pathlib import Path\nresult = {"python": list(sys.version_info[:3]), "sum": sum(inputs["values"]), "backend": otool.call("eda_sessions")["version"]}\nPath("结果.json").write_text(json.dumps(result), encoding="utf-8")\nprint("内置 Python 正常")',
+        'code': 'import sys, json\nfrom pathlib import Path\nresult = {"python": list(sys.version_info[:3]), "sum": sum(inputs["values"]), "backend": exiaor_eda_mcp.call("eda_sessions")["version"]}\nPath("结果.json").write_text(json.dumps(result), encoding="utf-8")\nprint("内置 Python 正常")',
         'inputs': {'values': [1, 2, 3]}, 'allowed_tools': ['eda_sessions']})
     assert not submitted.is_error, submitted
     key = submitted.structured_content['execution_id']

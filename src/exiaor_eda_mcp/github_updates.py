@@ -21,7 +21,7 @@ import zipfile
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import __version__
+from . import APP_ID, __version__
 from .desktop_update import _complete_bundle, _update_root
 from .updates import version
 
@@ -197,14 +197,14 @@ def unpack(archive, folder, release):
         for entry in entries:
             name = entry.orig_filename
             parts = PurePosixPath(name).parts
-            if (not name.startswith('OToolEDA/') or '\\' in name or ':' in name or '\x00' in name
+            if (not name.startswith(APP_ID + '/') or '\\' in name or ':' in name or '\x00' in name
                     or any(p in ('..', '.') or p.endswith((' ', '.')) or os.path.isreserved(p)
                            for p in parts) or stat.S_ISLNK(entry.external_attr >> 16) or entry.flag_bits & 1
                     or name.casefold() in names or PurePosixPath(name).as_posix() != name.rstrip('/')):
                 raise ValueError('更新包含无效路径或重复文件')
             names.add(name.casefold())
         z.extractall(folder)
-    bundle = folder / 'OToolEDA'
+    bundle = folder / APP_ID
     rev = release['version']
     if (release.get('schema') != 2 or not _complete_bundle(bundle, rev)
             or (bundle / 'updates').exists() or any(bundle.rglob('*.eext'))):

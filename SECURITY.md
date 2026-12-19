@@ -30,15 +30,15 @@
 
 在「更新中心」撤回授权会停止后续上报、清除本地统计状态并退出程序。重新授权前，后台和 MCP 连接保持停用。已接收的事件按原保留期限过期。
 
-在 `OToolEDA` 目录中可用 PowerShell 查询或变更授权。`--consent on` 等同于明确接受上述说明，自动化脚本不应代用户作出选择。
+在 `exiaor-eda-mcp` 目录中可用 PowerShell 查询或变更授权。`--consent on` 等同于明确接受上述说明，自动化脚本不应代用户作出选择。
 
 | 操作 | 命令 |
 | --- | --- |
-| 查询授权状态和设备代码 | `.\OTool-EDA-CLI.exe telemetry` |
-| 确认授权 | `.\OTool-EDA-CLI.exe telemetry --consent on` |
-| 撤回授权 | `.\OTool-EDA-CLI.exe telemetry --consent off` |
+| 查询授权状态和设备代码 | `.\exiaor-eda-mcp-cli.exe telemetry` |
+| 确认授权 | `.\exiaor-eda-mcp-cli.exe telemetry --consent on` |
+| 撤回授权 | `.\exiaor-eda-mcp-cli.exe telemetry --consent off` |
 
-源码环境中将 `.\OTool-EDA-CLI.exe` 换为 `uv run --frozen exiaor-eda-mcp`。测试环境设置 `EXIAOR_TELEMETRY=0` 可禁止本进程发送事件，该设置不会授予启动权限。
+源码环境中将 `.\exiaor-eda-mcp-cli.exe` 换为 `uv run --frozen exiaor-eda-mcp`。测试环境设置 `EXIAOR_TELEMETRY=0` 可禁止本进程发送事件，该设置不会授予启动权限。
 
 ## 独立问题报告
 

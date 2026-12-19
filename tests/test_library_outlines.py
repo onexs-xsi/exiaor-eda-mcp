@@ -153,10 +153,10 @@ async def test_automatic_silk_creation_and_partial_recovery_use_native_contours(
         if mode=='current':return {'tabId':'old-tab'}
         if mode=='libraries':return {'personal_library':'personal','libraries':[]}
         if mode=='search':return []
-        if mode=='classification':return ['otool_eda']
+        if mode=='classification':return ['exiaor-eda-mcp']
         if mode in {'adopt','classify','open','restore'}:return {'accepted':True}
         if mode=='create':return {'kind':'footprint','uuid':'owned','libraryUuid':'personal'}
-        if mode=='get':return {'name':raw['name'],'classification':['otool_eda']}
+        if mode=='get':return {'name':raw['name'],'classification':['exiaor-eda-mcp']}
         if mode=='inspect':
             return deepcopy(complete_pads if state['drawn'] else {
                 'items':[],'graphics':[],

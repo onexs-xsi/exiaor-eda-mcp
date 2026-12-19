@@ -8,6 +8,7 @@ from uuid import uuid4
 import zlib
 
 
+# Persisted SQLite envelope. Its exact bytes are part of stored content addresses.
 CAS_PREFIX = '{"$otool_blob":"'
 CAS_SUFFIX = '"}'
 CAS_ENVELOPE_LEN = 82  # len(CAS_PREFIX) + 64 + len(CAS_SUFFIX)
@@ -21,7 +22,7 @@ def register_sqlite_functions(db: sqlite3.Connection) -> None:
             return None
         return zlib.decompress(payload).decode('utf-8')
 
-    db.create_function('otool_inflate', 1, _inflate, deterministic=True)
+    db.create_function('exiaor_eda_mcp_inflate', 1, _inflate, deterministic=True)
 
 
 def is_cas_envelope(raw: str) -> bool:
@@ -44,7 +45,7 @@ def resolved_value_sql(column: str = 'value') -> str:
         f"CASE WHEN length({column})={CAS_ENVELOPE_LEN} "
         f"AND substr({column},1,{prefix_len})='{CAS_PREFIX}' "
         f"AND substr({column},{suffix_pos},{suffix_len})='{CAS_SUFFIX}' "
-        f"THEN coalesce(otool_inflate((SELECT payload FROM artifact_blobs WHERE digest=substr({column},{digest_pos},64))), {column}) "
+        f"THEN coalesce(exiaor_eda_mcp_inflate((SELECT payload FROM artifact_blobs WHERE digest=substr({column},{digest_pos},64))), {column}) "
         f"ELSE {column} END"
     )
 

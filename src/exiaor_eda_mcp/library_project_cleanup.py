@@ -9,6 +9,7 @@ import re
 
 from .library_export import _raw, _members, _text, _json, _identity, _metadata, MAX_PROJECT_TOTAL_BYTES
 from .store import now
+from .library_identity import has_marker
 
 
 _TYPES = {'device': 'DEVICE', 'symbol': 'SYMBOL', 'footprint': 'FOOTPRINT'}
@@ -164,7 +165,7 @@ class ProjectCleanupAdapter:
         info = await self._scope(p, project)
         if refresh or project not in self._manifests:
             exported = await self._workflows.api({**p, 'project_id': project},
-                'sys_FileManager.getProjectFileByProjectUuid', [project, 'otool_cleanup_audit', {'$undefined': True}, 'epro2'])
+                'sys_FileManager.getProjectFileByProjectUuid', [project, 'exiaor_eda_mcp_cleanup_audit', {'$undefined': True}, 'epro2'])
             self._evidence('library-project-cleanup-export', exported, project_id=project)
             await self._scope(p, project)
             manifest = project_manifest(exported, project, info['friendlyName'])
@@ -177,10 +178,10 @@ class ProjectCleanupAdapter:
             raise ValueError('Project-copy mutation requires its exact creation plan')
         plan = self.library_saved_plan(plan_id)
         receipt = self.store.library_run(plan_id)
-        if (not str(plan.get('spec', {}).get('name', '')).casefold().startswith('otool_test_')
+        if (not str(plan.get('spec', {}).get('name', '')).casefold().startswith(('exiaor-eda-mcp_test_', 'otool_test_'))
                 or not isinstance(receipt, dict) or receipt.get('plan_id') != plan_id
                 or receipt.get('spec_hash') != plan.get('spec_hash')):
-            raise ValueError('Project-copy cleanup requires a matching OTool_Test_ receipt')
+            raise ValueError('Project-copy cleanup requires a matching exiaor-eda-mcp_Test_ receipt')
         found = []
         for copy in receipt.get('project_copies', []):
             if copy.get('libraryUuid') == identity['libraryUuid']:
@@ -189,7 +190,7 @@ class ProjectCleanupAdapter:
                     found.append(asset)
         if len(found) != 1:
             raise ValueError('Project-copy target was not explicitly recorded by this plan')
-        return plan_id
+        return plan_id, plan
 
     async def _export(self, p, identity):
         await self._scope(p, identity['libraryUuid'])
@@ -241,14 +242,14 @@ class ProjectCleanupAdapter:
             exported, _ = await self._export(p, identity)
             return exported
         if mode == 'adopt':
-            plan_id = self._recorded({**p, 'plan_id': values.get('plan_id', p.get('plan_id'))}, identity)
+            plan_id, plan = self._recorded({**p, 'plan_id': values.get('plan_id', p.get('plan_id'))}, identity)
             _, meta = await self._export(p, identity)
-            if f'OTool plan {plan_id}; source:' not in str(meta.get('description', '')):
+            if not has_marker(meta.get('description'), plan_id, plan):
                 raise ValueError('Exported project copy lacks the recorded ownership marker')
             self._owned[identity_key] = plan_id
             return identity
         if mode == 'delete':
-            plan_id = self._recorded(p, identity)
+            plan_id, plan = self._recorded(p, identity)
             if self._owned.get(identity_key) != plan_id:
                 raise ValueError('Project copy must be adopted from a verified export before deletion')
             if identity_key in self._attempted:
@@ -261,7 +262,7 @@ class ProjectCleanupAdapter:
                 evidence = self.store.save('library-project-copy-references', {'identity': identity, 'references': references})
                 raise ValueError(f'Project copy is still referenced by live schematic/PCB properties; inspect {evidence}')
             _, meta = await self._export(p, identity)
-            if f'OTool plan {plan_id}; source:' not in str(meta.get('description', '')):
+            if not has_marker(meta.get('description'), plan_id, plan):
                 raise ValueError('Project-copy ownership marker changed before deletion')
             await self._scope(p, project)
             self._attempted.add(identity_key)

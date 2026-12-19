@@ -63,7 +63,7 @@ class Host:
 P = {'session': 's', 'library_uuid': 'personal', 'uuid': 'device', 'source': 'Manufacturer drawing and verified footprint',
      'model_ref': {'uuid': 'model', 'libraryUuid': 'system'}, 'transform': [732.282, 137.795, 0, 0, 0, 0, 0, -8.976, 0],
      'properties': {'manufacturerId': 'FH26W-57S-0.3SHW(60)', 'supplierId': 'C6040362'},
-     'classification': ['otool_eda', 'Display'], 'model_name': 'Display_FPC_3D'}
+     'classification': ['exiaor-eda-mcp', 'Display'], 'model_name': 'Display_FPC_3D'}
 
 
 @pytest.mark.asyncio

@@ -72,7 +72,7 @@ def test_log_ui_pagination_search_trace_and_async_responsiveness(log_ui):
     backend.delay=.15;responsive=[]
     panel.reset();QTimer.singleShot(15,lambda:responsive.append(True));QTest.qWait(50)
     assert responsive;settle(window)
-    screenshot=os.environ.get('OTOOL_LOG_UI_SCREENSHOT')
+    screenshot=os.environ.get('EXIAOR_EDA_MCP_LOG_UI_SCREENSHOT')
     if screenshot:
         panel.status.setText('隔离测试界面 · 下方记录为离线验证样例，不是真实工程操作。')
         assert window.grab().save(screenshot)

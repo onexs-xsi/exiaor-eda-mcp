@@ -100,7 +100,7 @@ def test_optional_null_geometry_is_absent_in_normalized_spec():
 
 def test_classification_rejects_unsupported_third_level():
     raw = symbol_spec()
-    raw['classification'] = ['OTool', 'Custom', 'Unsupported third level']
+    raw['classification'] = ['exiaor-eda-mcp', 'Custom', 'Unsupported third level']
     with pytest.raises(ValueError, match='at most two names'):
         validate_spec(raw)
 

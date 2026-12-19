@@ -18,7 +18,7 @@ def service(tmp_path):
 
 def saved_plan(service, *, copies=False, state='created'):
     planned = service.workflows.library_plan({'library_uuid': 'personal', 'spec': {
-        'kind': 'symbol', 'name': 'OTool_Test_cleanup', 'source': 'Isolated fixture',
+        'kind': 'symbol', 'name': 'exiaor-eda-mcp_Test_cleanup', 'source': 'Isolated fixture',
         'symbol': {'pins': [{'number': '1'}]}}})
     key = planned['plan_id']
     plan = service.workflows.library_saved_plan(key)

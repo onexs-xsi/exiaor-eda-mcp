@@ -100,7 +100,13 @@ def migrate_profile(source=None, target=None, *, port=18767, additional_sources=
         copy_profile(backups/'legacy',stage)
         if read_token(stage)!=token:raise ValueError('Migration changed the pairing credential')
         identity={'schema':1,'profile_id':uuid4().hex,'created_by':'profile-migration'}
-        (stage/'profile.json').write_text(json.dumps(identity,indent=2),encoding='utf-8')
+        profile = stage/'profile.json'
+        if profile.is_file():
+            identity = json.loads(profile.read_text(encoding='utf-8'))
+            if not isinstance(identity.get('profile_id'), str) or not identity['profile_id']:
+                raise ValueError('Invalid profile identity')
+        else:
+            profile.write_text(json.dumps(identity,indent=2),encoding='utf-8')
         report={'schema':1,'state':'migrated','source':str(source),'target':str(target),'backup_directory':str(backups),
                 'additional_sources':extras,'profile_id':identity['profile_id'],'credentials_preserved':True,'database_integrity':'ok' if (stage/'state.sqlite3').exists() else 'no_database'}
         (stage/'migration.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

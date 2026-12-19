@@ -11,7 +11,7 @@ from .store import Store, now
 from .transport import client_identity
 from .incident_hooks import failure
 
-CURRENT_TOOL = ContextVar('otool_mcp_tool', default=None)
+CURRENT_TOOL = ContextVar('exiaor_eda_mcp_tool', default=None)
 
 
 class ToolLogging:

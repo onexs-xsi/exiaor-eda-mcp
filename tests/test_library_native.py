@@ -20,7 +20,7 @@ def native(tmp_path):
     w=service.workflows
     plan=w.library_plan({'library_uuid':'personal','spec':{
         'kind':'symbol','name':'Owned','source':'Current-host scoped save fixture',
-        'classification':['otool_eda'],'symbol':{'pins':[{'number':'1'}]},
+        'classification':['exiaor-eda-mcp'],'symbol':{'pins':[{'number':'1'}]},
     }})
     key=plan['plan_id']; spec=w.store.get(key)['spec']
     marker=native_library_metadata(key,spec)['description']
@@ -29,11 +29,11 @@ def native(tmp_path):
     source='\n'.join([record('DOCHEAD','head',{'uuid':'owned','docType':'SYMBOL'}),
                       record('PART','part',{'title':'Owned.1'}),
                       record('PIN','pin',{'partId':'part','x':-60,'y':0,'pinLength':20})])
-    calls=[]; state={'timeout':False,'current_uuid':'owned','tree':[{'name':'otool_eda','children':[]}]}
+    calls=[]; state={'timeout':False,'current_uuid':'owned','tree':[{'name':'exiaor-eda-mcp','children':[]}]}
 
     async def raw(mode,**values):
         if mode=='libraries':return {'personal_library':'personal','libraries':[]}
-        if mode=='get':return {'uuid':'owned','libraryUuid':'personal','description':marker,'name':'Owned','classification':['otool_eda']}
+        if mode=='get':return {'uuid':'owned','libraryUuid':'personal','description':marker,'name':'Owned','classification':['exiaor-eda-mcp']}
         if mode=='current':return {'uuid':state['current_uuid'],'documentType':2}
         if mode=='inspect':return {'source':source}
         if mode=='restore':return {'accepted':True}
@@ -141,13 +141,13 @@ async def test_save_does_not_read_preview_as_an_editable_document(native):
 
 @pytest.mark.asyncio
 async def test_current_category_names_are_confirmed_and_case_sensitive(native):
-    values={'kind':'symbol','libraryUuid':'personal','names':['otool_eda']}
-    assert await operate(native.w,{'session':'s'},'classification',values,native.raw)==['otool_eda']
+    values={'kind':'symbol','libraryUuid':'personal','names':['exiaor-eda-mcp']}
+    assert await operate(native.w,{'session':'s'},'classification',values,native.raw)==['exiaor-eda-mcp']
     assert all(row['path'].endswith('getAllClassificationTree') for row in native.calls)
-    values['names']=['OTool_eda','MCU']
-    assert await operate(native.w,{'session':'s'},'classification',values,native.raw)==['OTool_eda','MCU']
+    values['names']=['Exiaor-eda-mcp','MCU']
+    assert await operate(native.w,{'session':'s'},'classification',values,native.raw)==['Exiaor-eda-mcp','MCU']
     writes=[row for row in native.calls if row['path'].endswith('createClassification')]
-    assert len(writes)==1 and writes[0]['args']==['personal','2',['OTool_eda','MCU']]
+    assert len(writes)==1 and writes[0]['args']==['personal','2',['Exiaor-eda-mcp','MCU']]
 
 
 def localized_fixture():

@@ -153,7 +153,7 @@ async function handleApiCall(ctx: RuntimeContext, request: Request): Promise<unk
       // The native writer returned this identity before the postcondition
       // failed. This is audit evidence, not proof of the actual creation page.
       const effect = { primitive_id: nativeId, api_path: String(p.path), expected_document_id: expected, observed_document_id: observed };
-      throw new Error(`${String(error)}\nOTOOL_NATIVE_EFFECT_V1=${JSON.stringify(effect)}`);
+      throw new Error(`${String(error)}\nEXIAOR_EDA_MCP_NATIVE_EFFECT_V1=${JSON.stringify(effect)}`);
     }
     throw error;
   }

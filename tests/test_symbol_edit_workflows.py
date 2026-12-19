@@ -62,7 +62,7 @@ class Native:
     def __init__(self):
         self.source = self.saved_source = source()
         self.identity = {'uuid': 'symbol-1', 'libraryUuid': 'personal', 'name': 'Example', 'description': 'Preserve',
-                         'classification':['otool_eda']}
+                         'classification':['exiaor-eda-mcp']}
         self.calls = []
         self.current = {'uuid': 'page', 'tabId': 'page@project', 'documentType': 1, 'parentProjectUuid': 'project'}
         self.page_source=json.dumps({'type':'DOCHEAD'})+'||'+json.dumps({'uuid':'page','docType':'SCH_PAGE'})+'|\n'+json.dumps({'type':'TEXT','id':'page-note'})+'||'+json.dumps({'value':'Unchanged schematic'})

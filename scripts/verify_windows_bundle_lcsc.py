@@ -12,9 +12,9 @@ TOOLS = {'lcsc_product_info', 'lcsc_product_details', 'lcsc_datasheet_read',
          'lcsc_datasheet_view_image', 'lcsc_bom_audit', 'lcsc_bom_lines', 'lcsc_bom_product'}
 
 def seed_market(store, folder):
-    url = 'https://datasheet.lcsc.com/lcsc/OToolPackagingFixture.pdf'
+    url = 'https://datasheet.lcsc.com/lcsc/ExiaorPackagingFixture.pdf'
     record = {'schema': 'lcsc-public-product-v1', 'code': 'C1', 'channel': 'international',
-              'product_id': 1, 'mpn': 'OToolPackagingFixture', 'manufacturer': 'PackagingFixture',
+              'product_id': 1, 'mpn': 'ExiaorPackagingFixture', 'manufacturer': 'PackagingFixture',
               'package': 'Fixture', 'category': {'name': 'Packaging fixture'},
               'inventory': {'quantity': 100, 'state': 'observed', 'observed_fields': {}},
               'pricing': {'currency': 'USD', 'advertised_price': None,
@@ -41,7 +41,7 @@ def seed_market(store, folder):
     store.db.execute('CREATE TABLE lcsc_document_cache (url TEXT PRIMARY KEY, artifact_id TEXT, checked REAL)')
     store.db.execute('INSERT INTO lcsc_document_cache VALUES (?,?,?)', (url, document_key, time.time()))
     store.db.commit()
-    (folder/'bom.csv').write_text('Supplier Part,Quantity,MPN,Designator\nC1,2,OToolPackagingFixture,"R1,R2"\n', encoding='utf-8-sig')
+    (folder/'bom.csv').write_text('Supplier Part,Quantity,MPN,Designator\nC1,2,ExiaorPackagingFixture,"R1,R2"\n', encoding='utf-8-sig')
 
 async def verify_market(client, folder):
     async def call(name, args):

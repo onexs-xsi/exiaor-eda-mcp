@@ -871,7 +871,7 @@ class CircuitWorkflows:
                     raise ValueError(f'Supplier identity mismatch for {item["ref"]}')
                 attrs=await self.api(p,'sch_PrimitiveAttribute.getAll',[cid])
                 attrs_by_key={a['Key']:a for a in attrs}
-                changes={'Designator':item['ref'],'Unique ID':obj.get('UniqueId') or 'otool_'+uuid4().hex}
+                changes={'Designator':item['ref'],'Unique ID':obj.get('UniqueId') or 'exiaor_eda_mcp_'+uuid4().hex}
                 # Keep the official Name expression; free text belongs in annotations.
                 for key,value in changes.items():
                     if key not in attrs_by_key: raise ValueError(f'{item["ref"]} lacks {key} attribute')

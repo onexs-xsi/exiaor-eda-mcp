@@ -36,7 +36,7 @@ def workflow(raw, *, folder=False, drift=False):
         if path == 'dmt_Project.getCurrentProjectInfo':
             return dict(uuid='p', friendlyName=next(titles))
         assert path == 'sys_FileManager.getProjectFileByProjectUuid'
-        assert args == ['p', 'otool_schematic_check', {'$undefined': True}, 'epro2']
+        assert args == ['p', 'exiaor_eda_mcp_schematic_check', {'$undefined': True}, 'epro2']
         return raw
     return SimpleNamespace(api=api, check_target=AsyncMock(return_value=dict(documentType=1, tabId='a@p')))
 

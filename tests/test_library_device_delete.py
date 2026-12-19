@@ -29,10 +29,10 @@ class Host:
             'library_uuid': 'personal', 'spec_hash': self.store.get(self.creation)['spec_hash'],
             'assets': {'device': {'uuid': 'device', 'libraryUuid': 'personal', 'kind': 'device'}}})
         self.meta = {'uuid': 'device', 'libraryUuid': 'personal', 'name': P['name'],
-            'description': f'OTool plan {self.creation}; source: Fixture dimensions',
+            'description': f'exiaor-eda-mcp plan {self.creation}; source: Fixture dimensions',
             'association': {'symbol': {'uuid': 'symbol', 'libraryUuid': 'personal'},
                             'footprint': {'uuid': 'footprint', 'libraryUuid': 'personal'}},
-            'property': {'otherProperty': {'OTool Origin': 'custom-library', 'OTool Plan': self.creation,
+            'property': {'otherProperty': {'exiaor-eda-mcp Origin': 'custom-library', 'exiaor-eda-mcp Plan': self.creation,
                                           'Symbol': 'symbol', 'Footprint': 'footprint',
                                           '3D Model': 'model'}}}
         self.assets = {('symbol', 'symbol'): {'uuid': 'symbol', 'libraryUuid': 'personal', 'name': 'symbol'},

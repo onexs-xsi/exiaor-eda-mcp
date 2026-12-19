@@ -35,7 +35,7 @@ def test_mcp_server_stays_slim_with_only_meta_tools():
     text = (SRC_DIR / 'mcp_server.py').read_text(encoding='utf-8')
     assert '@server.tool' not in text, 'mcp_server.py must register tools via ToolRegistrar, not @server.tool'
     registered = re.findall(r'@registrar\.tool\(', text)
-    assert len(registered) == 2, f'mcp_server.py should define only otool_tool_catalog & otool_guidance, found {len(registered)}'
+    assert len(registered) == 2, f'mcp_server.py should define only exiaor_eda_mcp_tool_catalog & exiaor_eda_mcp_guidance, found {len(registered)}'
     assert len(text.splitlines()) <= 260
 
 
@@ -61,7 +61,7 @@ async def test_tool_directory_has_zero_hardcoded_tools_and_catalog_covers_all_do
     assert all(tool.name in server._tool_domains for tool in tools_off)
     assert all(server._tool_domains[tool.name] in DOMAINS for tool in tools_off)
 
-    catalog_off = (await server.call_tool('otool_tool_catalog', {'domain': 'all', 'limit': 1})).structured_content
+    catalog_off = (await server.call_tool('exiaor_eda_mcp_tool_catalog', {'domain': 'all', 'limit': 1})).structured_content
     counts_off = {row['id']: row['tools'] for row in catalog_off['domains']}
     assert counts_off == EXPECTED_CORE_DOMAIN_COUNTS
     assert sum(counts_off.values()) == 178
@@ -71,7 +71,7 @@ async def test_tool_directory_has_zero_hardcoded_tools_and_catalog_covers_all_do
     tools_on = await server.list_tools()
     assert len(tools_on) == 202
     assert all(tool.name in server._tool_domains for tool in tools_on)
-    catalog_on = (await server.call_tool('otool_tool_catalog', {'domain': 'all', 'limit': 1})).structured_content
+    catalog_on = (await server.call_tool('exiaor_eda_mcp_tool_catalog', {'domain': 'all', 'limit': 1})).structured_content
     counts_on = {row['id']: row['tools'] for row in catalog_on['domains']}
     assert counts_on == {**EXPECTED_CORE_DOMAIN_COUNTS, 'pcb': 42}
     assert sum(counts_on.values()) == 202

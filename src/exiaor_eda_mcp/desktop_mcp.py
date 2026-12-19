@@ -33,7 +33,7 @@ FORMAT_HINTS = {
 
 
 def format_snippets(config: dict) -> dict[str, str]:
-    env = {'OTOOL_DATA_DIR': config['env']['OTOOL_DATA_DIR'], 'OTOOL_PORT': config['env']['OTOOL_PORT']}
+    env = {'EXIAOR_EDA_MCP_DATA_DIR': config['env']['EXIAOR_EDA_MCP_DATA_DIR'], 'EXIAOR_EDA_MCP_PORT': config['env']['EXIAOR_EDA_MCP_PORT']}
     args = list(config['args'])
     timeout_ms = int(config['tool_timeout_sec']) * 1000
     json_payload = {
@@ -81,20 +81,20 @@ def format_snippets(config: dict) -> dict[str, str]:
     }
     claude_cli = subprocess.list2cmdline([
         'claude', 'mcp', 'add',
-        '--env', f'OTOOL_DATA_DIR={env["OTOOL_DATA_DIR"]}',
-        '--env', f'OTOOL_PORT={env["OTOOL_PORT"]}',
+        '--env', f'EXIAOR_EDA_MCP_DATA_DIR={env["EXIAOR_EDA_MCP_DATA_DIR"]}',
+        '--env', f'EXIAOR_EDA_MCP_PORT={env["EXIAOR_EDA_MCP_PORT"]}',
         '--transport', 'stdio', SERVER, '--', config['command'], *args,
     ])
     google_cli = subprocess.list2cmdline([
         'gemini', 'mcp', 'add', SERVER,
-        '-e', f'OTOOL_DATA_DIR={env["OTOOL_DATA_DIR"]}',
-        '-e', f'OTOOL_PORT={env["OTOOL_PORT"]}',
+        '-e', f'EXIAOR_EDA_MCP_DATA_DIR={env["EXIAOR_EDA_MCP_DATA_DIR"]}',
+        '-e', f'EXIAOR_EDA_MCP_PORT={env["EXIAOR_EDA_MCP_PORT"]}',
         '--', config['command'], *args,
     ])
     chatgpt_cli = subprocess.list2cmdline([
         'codex', 'mcp', 'add', SERVER,
-        '--env', f'OTOOL_DATA_DIR={env["OTOOL_DATA_DIR"]}',
-        '--env', f'OTOOL_PORT={env["OTOOL_PORT"]}',
+        '--env', f'EXIAOR_EDA_MCP_DATA_DIR={env["EXIAOR_EDA_MCP_DATA_DIR"]}',
+        '--env', f'EXIAOR_EDA_MCP_PORT={env["EXIAOR_EDA_MCP_PORT"]}',
         '--', config['command'], *args,
     ])
     generic_cli = subprocess.list2cmdline([config['command'], *args])
@@ -148,8 +148,8 @@ def format_summary(config: dict) -> str:
         f'启动命令: {config["command"]}',
         f'启动参数: {json.dumps(config["args"], ensure_ascii=False)}',
         f'工作目录: {config["cwd"]}',
-        f'OTOOL_DATA_DIR: {env["OTOOL_DATA_DIR"]}',
-        f'OTOOL_PORT: {env["OTOOL_PORT"]}',
+        f'EXIAOR_EDA_MCP_DATA_DIR: {env["EXIAOR_EDA_MCP_DATA_DIR"]}',
+        f'EXIAOR_EDA_MCP_PORT: {env["EXIAOR_EDA_MCP_PORT"]}',
         f'建议超时: startup={config["startup_timeout_sec"]}s, tool={config["tool_timeout_sec"]}s',
     ])
 
@@ -255,8 +255,8 @@ class McpConfigPage(QWidget):
             ('command', '启动命令 (command)', '可执行程序完整路径'),
             ('args', '启动参数 (args)', '传给启动命令的参数数组（JSON 格式）'),
             ('cwd', '工作目录 (cwd)', '运行进程的工作目录'),
-            ('data_dir', '环境变量 OTOOL_DATA_DIR', '本机 EXIAOR EDA 数据与连接目录（客户端自动读取本地凭据）'),
-            ('port', '环境变量 OTOOL_PORT', '本机 EXIAOR EDA 后台服务端口'),
+            ('data_dir', '环境变量 EXIAOR_EDA_MCP_DATA_DIR', '本机 EXIAOR EDA 数据与连接目录（客户端自动读取本地凭据）'),
+            ('port', '环境变量 EXIAOR_EDA_MCP_PORT', '本机 EXIAOR EDA 后台服务端口'),
             ('timeouts', '建议超时时间', '大原理图网表、DRC 或封装导出建议保留较长超时'),
         ):
             params_box.addLayout(make_field(*spec))
@@ -369,8 +369,8 @@ class McpConfigPage(QWidget):
             config['command'],
             tuple(config['args']),
             config['cwd'],
-            config['env']['OTOOL_DATA_DIR'],
-            config['env']['OTOOL_PORT'],
+            config['env']['EXIAOR_EDA_MCP_DATA_DIR'],
+            config['env']['EXIAOR_EDA_MCP_PORT'],
             config['startup_timeout_sec'],
             config['tool_timeout_sec'],
         )
@@ -386,8 +386,8 @@ class McpConfigPage(QWidget):
             'command': config['command'],
             'args': json.dumps(config['args'], ensure_ascii=False),
             'cwd': config['cwd'],
-            'data_dir': config['env']['OTOOL_DATA_DIR'],
-            'port': config['env']['OTOOL_PORT'],
+            'data_dir': config['env']['EXIAOR_EDA_MCP_DATA_DIR'],
+            'port': config['env']['EXIAOR_EDA_MCP_PORT'],
             'timeouts': f"启动 {config['startup_timeout_sec']}s / 工具 {config['tool_timeout_sec']}s",
         }
         for key, value in values.items():

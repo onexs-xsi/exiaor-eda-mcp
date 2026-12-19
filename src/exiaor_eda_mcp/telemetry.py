@@ -16,8 +16,8 @@ from .log_records import message, exception_info, OBSERVERS, QUIET_POLL_OPERATIO
 class Telemetry:
     def __init__(self, store):
         self.store = store
-        self.current = ContextVar('otool_trace', default=None)
-        self._quiet = ContextVar('otool_quiet_poll', default=False)
+        self.current = ContextVar('exiaor_eda_mcp_trace', default=None)
+        self._quiet = ContextVar('exiaor_eda_mcp_quiet_poll', default=False)
         self._recovery_at=0
         self.recover(force=True)
 

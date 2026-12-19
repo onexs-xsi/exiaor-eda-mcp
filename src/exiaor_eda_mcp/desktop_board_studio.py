@@ -78,7 +78,7 @@ class BoardStudio(QObject):
         self.source=source
         self.inspector=inspector
         self.old_tabs=tabs
-        self.settings=QSettings('OTool','BoardLabWorkspace')
+        self.settings=QSettings('exiaor-eda-mcp','BoardLabWorkspace')
         self.library=None
         self.metrics={}
         self.quality_mode='metrics'

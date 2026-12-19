@@ -41,8 +41,8 @@ class LabWorkflows:
 
     async def lab_fixture_create(self, p):
         name = p.get('name', '')
-        if not isinstance(name, str) or not re.fullmatch(r'OTool_Test_[A-Za-z0-9_-]{1,64}', name):
-            raise ValueError('Fixture name must start OTool_Test_ and contain only letters, digits, underscore or dash')
+        if not isinstance(name, str) or not re.fullmatch(r'exiaor-eda-mcp_Test_[A-Za-z0-9_-]{1,64}', name):
+            raise ValueError('Fixture name must start exiaor-eda-mcp_Test_ and contain only letters, digits, underscore or dash')
         project_id = p.get('project_id')
         before = await self._lab_info(p)
         resolved = resolved_value_sql('value')
@@ -381,6 +381,6 @@ def panel_recovery_operation(before, current, artifact, expected_fixture_name=No
     fixture_names.update(item.get('requested_name') for item in artifact.get('created', []) if item.get('type')=='board')
     fixture_names.add(artifact.get('requested_name'))
     if expected_fixture_name:fixture_names.add(expected_fixture_name)
-    if expected != old or not old.get('name') or new.get('name') not in fixture_names or not re.fullmatch(r'OTool_Test_[A-Za-z0-9_-]{1,64}', new.get('name', '')):
+    if expected != old or not old.get('name') or new.get('name') not in fixture_names or not re.fullmatch(r'exiaor-eda-mcp_Test_[A-Za-z0-9_-]{1,64}', new.get('name', '')):
         raise ValueError('Panel difference is not the proven fixture rename; recovery refused')
     return old['uuid'], old['name']

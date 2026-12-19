@@ -9,10 +9,10 @@ from exiaor_eda_mcp.store import Store
 
 
 def test_only_exact_authorized_project_and_name_can_be_used(tmp_path):
-    (tmp_path / 'test-scope.json').write_text(json.dumps({'projects': [{'id': 'test-id', 'name': 'OTool_PyTool_验证'}]}), encoding='utf-8')
-    assert authorized_project(tmp_path, 'test-id', {'uuid': 'test-id', 'friendlyName': 'OTool_PyTool_验证'})
+    (tmp_path / 'test-scope.json').write_text(json.dumps({'projects': [{'id': 'test-id', 'name': 'exiaor-eda-mcp_PyTool_验证'}]}), encoding='utf-8')
+    assert authorized_project(tmp_path, 'test-id', {'uuid': 'test-id', 'friendlyName': 'exiaor-eda-mcp_PyTool_验证'})
     for requested, actual in [('production', {'uuid': 'production', 'friendlyName': 'Production'}),
-                              ('test-id', {'uuid': 'production', 'friendlyName': 'OTool_PyTool_验证'}),
+                              ('test-id', {'uuid': 'production', 'friendlyName': 'exiaor-eda-mcp_PyTool_验证'}),
                               ('test-id', {'uuid': 'test-id', 'friendlyName': 'Renamed'})]:
         with pytest.raises(ValueError):
             authorized_project(tmp_path, requested, actual)
@@ -25,7 +25,7 @@ async def test_scope_failure_never_reaches_management_write(tmp_path):
     workflow.service = SimpleNamespace(settings=SimpleNamespace(directory=tmp_path),
         call=AsyncMock(return_value={'uuid': 'other', 'friendlyName': 'Other'}))
     with pytest.raises(ValueError, match='identity'):
-        await workflow.lab_fixture_create({'session': 's', 'project_id': 'test-id', 'name': 'OTool_Test_safe'})
+        await workflow.lab_fixture_create({'session': 's', 'project_id': 'test-id', 'name': 'exiaor-eda-mcp_Test_safe'})
     assert workflow.service.call.await_count == 1
     assert workflow.service.call.await_args.args[2]['path'] == 'dmt_Project.getCurrentProjectInfo'
 
@@ -110,7 +110,7 @@ def lab_harness(tmp_path, bug=None, *, with_panel=True, host_version='4.0.0'):
     return flow, state, writes
 
 
-P = {'session': 's', 'project_id': 'test-id', 'name': 'OTool_Test_safe'}
+P = {'session': 's', 'project_id': 'test-id', 'name': 'exiaor-eda-mcp_Test_safe'}
 OPEN_PANEL = ('documents.activate', {'project_id': 'test-id', 'document_id': 'panel1'})
 RESTORE_PANEL = ('dmt_Panel.modifyPanelName', ['panel1', 'Panel1'])
 WAIT_FOR_TREE = ('dmt_Project.waitForReady', ['test-id', 12000])
@@ -125,7 +125,7 @@ async def test_create_resolves_uuid_or_name_against_inventory_before_rename(tmp_
         assert result['state'] == 'created', result
         assert result['board_id'] == 'board2'
         assert result['schematic_page_id'] == 'page2' and result['pcb_id'] == 'pcb2'
-        assert writes == [('dmt_Board.createBoard', []), ('dmt_Board.modifyBoardName', ['Board2', 'OTool_Test_safe'])]
+        assert writes == [('dmt_Board.createBoard', []), ('dmt_Board.modifyBoardName', ['Board2', 'exiaor-eda-mcp_Test_safe'])]
         assert state['data'][:1] == old
     finally: flow.store.db.close()
 
@@ -171,7 +171,7 @@ async def test_recovery_rejects_unproven_or_broad_differences_before_writing(tmp
         artifact_id = failed_fixture(flow, state)
         p = {**P, 'artifact_id': artifact_id}
         if defect == 'wrong-project': p['project_id'] = 'production'
-        if defect == 'unproven-name': state['data'][1]['name'] = 'OTool_Test_someone_else'
+        if defect == 'unproven-name': state['data'][1]['name'] = 'exiaor-eda-mcp_Test_someone_else'
         if defect == 'original-deleted': state['data'].pop(0)
         if defect == 'second-change': state['data'][0]['name'] = 'Changed'
         if defect == 'panel-property': state['data'][1]['extra'] = 1

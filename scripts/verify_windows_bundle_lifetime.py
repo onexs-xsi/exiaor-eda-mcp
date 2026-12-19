@@ -36,16 +36,16 @@ async def verify_stdio_backend_lifetime(bundle, folder):
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
-    environment = {**os.environ, 'EXIAOR_CLI_OFFLINE':'1', 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'OTOOL_DATA_DIR': str(profile), 'OTOOL_PORT': str(port),
+    environment = {**os.environ, 'EXIAOR_CLI_OFFLINE':'1', 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'EXIAOR_EDA_MCP_DATA_DIR': str(profile), 'EXIAOR_EDA_MCP_PORT': str(port),
                    'USERPROFILE': str(profile / 'user'), 'LOCALAPPDATA': str(profile / 'local-appdata'),
                    'PYINSTALLER_RESET_ENVIRONMENT': '1',
                    'PYTHONHOME': str(profile / 'missing-python'), 'PYTHONPATH': str(profile / 'missing-python-path'),
                    'PATH': str(Path(os.environ.get('SYSTEMROOT', r'C:\Windows')) / 'System32')}
     settings = Settings(profile, port, 'isolated-bundle-lifetime-check')
-    registry = profile / 'user/.otool/service-instances' / f'{port}.json'
+    registry = profile / 'user/.exiaor-eda-mcp/service-instances' / f'{port}.json'
     pid = None
     try:
-        parameters = StdioServerParameters(command=str(bundle / 'OTool-EDA-CLI.exe'), args=['serve'], env=environment)
+        parameters = StdioServerParameters(command=str(bundle / 'exiaor-eda-mcp-cli.exe'), args=['serve'], env=environment)
         async with Client(parameters) as client:
             assert 'eda_sessions' in {tool.name for tool in (await client.list_tools()).tools}
             result = await client.call_tool('eda_sessions')

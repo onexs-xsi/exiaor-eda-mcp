@@ -29,7 +29,7 @@ async def ensure_owned_classification(w,p,key,plan,receipt,kind,identity):
     if libraries.get('personal_library')!=ref['libraryUuid']:
         raise ValueError('Classification repair requires the exact personal target')
     meta=await w.library_api(p,'get',kind=kind,**ref)
-    description=native_library_metadata(key,plan['spec'])['description']
+    description=native_library_metadata(key,plan['spec'],plan)['description']
     if any(meta.get(k)!=v for k,v in ref.items()) or meta.get('description')!=description:
         raise ValueError('Classification repair target does not match its creation marker')
     live=await w.library_api(p,'export',kind=kind,**ref)

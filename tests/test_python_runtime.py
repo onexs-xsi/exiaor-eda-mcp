@@ -43,9 +43,9 @@ def fixture_runtime(directory):
 def test_runtime_paths_use_prepared_and_frozen_sibling(monkeypatch, tmp_path):
     runtime = runtime_module()
     monkeypatch.delattr(sys, 'frozen', raising=False)
-    assert runtime.runtime_directory() == PROJECT / '.otool' / 'python'
+    assert runtime.runtime_directory() == PROJECT / '.exiaor-eda-mcp' / 'python'
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
-    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'OTool-EDA.exe'))
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'exiaor-eda-mcp.exe'))
     assert runtime.runtime_directory() == tmp_path / 'python'
 
 
@@ -117,7 +117,7 @@ def build_module():
 
 def test_build_copies_runtime_with_separate_application_worker(tmp_path):
     source = tmp_path / 'project'
-    prepared = source / '.otool' / 'python'
+    prepared = source / '.exiaor-eda-mcp' / 'python'
     manifest = fixture_runtime(prepared)
     worker = source / 'src' / 'exiaor_eda_mcp' / 'python_worker.py'
     worker.parent.mkdir(parents=True)
@@ -127,15 +127,15 @@ def test_build_copies_runtime_with_separate_application_worker(tmp_path):
     build_module().copy_python_runtime(source, target)
     copied = target / 'python'
     assert (copied / 'python.exe').read_bytes() == b'interpreter'
-    assert (copied / 'otool_worker.py').read_text(encoding='utf-8') == 'print("worker")'
+    assert (copied / 'exiaor_eda_mcp_worker.py').read_text(encoding='utf-8') == 'print("worker")'
     assert json.loads((copied / 'runtime-manifest.json').read_text(encoding='utf-8')) == manifest
     assert runtime_module().verify_runtime(copied)['valid'] is True
 
 
 def test_build_rejects_corrupt_prepared_runtime(tmp_path):
     source = tmp_path / 'project'
-    fixture_runtime(source / '.otool' / 'python')
-    (source / '.otool' / 'python' / 'python.exe').write_bytes(b'corrupt')
+    fixture_runtime(source / '.exiaor-eda-mcp' / 'python')
+    (source / '.exiaor-eda-mcp' / 'python' / 'python.exe').write_bytes(b'corrupt')
     target = tmp_path / 'bundle'
     target.mkdir()
     with pytest.raises(RuntimeError, match='integrity'):

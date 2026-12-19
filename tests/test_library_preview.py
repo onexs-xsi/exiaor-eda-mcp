@@ -25,7 +25,7 @@ root=Path(sys.argv[1])
 (root/'profile').mkdir()
 service=Service(Settings(root/'profile',18799,'fixture-only'))
 raw={
-    'kind':'device','name':'OTool ABC 123 自建器件','source':'Isolated font fixture',
+    'kind':'device','name':'exiaor-eda-mcp ABC 123 自建器件','source':'Isolated font fixture',
     'symbol':{'pins':[{'number':'1','name':'信号'},{'number':'2','name':'GND'}]},
     'footprint':{'pads':[
         {'number':'1','x':-1.27,'y':0,'width':2,'height':2,'drill':1},
@@ -36,7 +36,7 @@ try:
     plan=service.workflows.library_plan({'library_uuid':'personal','spec':raw})
     response=service.workflows.library_preview({'plan_id':plan['plan_id']})
     app=QGuiApplication.instance()
-    family=app._otool_library_preview_family
+    family=app._exiaor_eda_mcp_library_preview_family
     metrics=QFontMetrics(QFont(family))
     glyphs={letter:metrics.inFont(letter) for letter in 'Aa12自建器件信号'}
     image=QImage(response['path'])

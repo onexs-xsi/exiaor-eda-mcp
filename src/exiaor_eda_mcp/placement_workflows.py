@@ -144,7 +144,7 @@ class PlacementWorkflows:
                         number += 1
                     designator = f'{prefix}{number}'
                 designators.add(designator)
-                unique_id = 'otool_' + uuid4().hex
+                unique_id = 'exiaor_eda_mcp_' + uuid4().hex
                 attributes = await self.api(p, 'sch_PrimitiveAttribute.getAll', [obj['PrimitiveId']])
                 by_key = {a.get('Key'): a for a in attributes if a.get('PrimitiveId')}
                 if not rotation and all(key in by_key for key in ['Designator', 'Unique ID']):

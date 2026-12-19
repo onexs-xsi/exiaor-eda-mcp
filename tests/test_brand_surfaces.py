@@ -1,7 +1,6 @@
-"""Public product identity is independent of installed profile and transport IDs."""
+"""Keep public product identity, distribution and transport names synchronized."""
 import json
 from pathlib import Path
-import re
 
 from exiaor_eda_mcp import BRAND, MCP_TITLE, WORKBENCH_CAPTION, WORKBENCH_TITLE
 from exiaor_eda_mcp.codex_config import SERVER
@@ -14,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_cli_adapter_and_workbench_product_identity():
     ext = ROOT / 'extension'
     package = json.loads((ext / 'package.json').read_bytes())
+    lock = json.loads((ext / 'package-lock.json').read_bytes())
+    assert package['name'] == lock['name'] == lock['packages']['']['name'] == SERVER
     assert package['private'] is True
     assert package['scripts']['build'] == 'node build.mjs'
     assert BRAND == 'EXIAOR'
@@ -24,25 +25,24 @@ def test_cli_adapter_and_workbench_product_identity():
     assert not any(term in entry for term in ('sys_WebSocket', 'sys_Storage', 'headerMenus'))
 
 
-def test_mcp_presents_correct_name_and_keeps_existing_client_key(tmp_path):
+def test_mcp_presents_correct_name_and_matches_client_key(tmp_path):
     server = create_server(Settings(tmp_path, 18767, 'test-only'))
     assert server.title == MCP_TITLE == 'EXIAOR EDA MCP'
     assert server.name == 'exiaor-eda-mcp'
-    assert SERVER == 'otool_eda'
+    assert SERVER == server.name
 
 
 def test_no_previous_product_labels_in_desktop_or_host_sources():
-    # Use a narrow list of persisted names, never a blanket exemption for a UI module.
     package = ROOT / 'src/exiaor_eda_mcp'
     sources = [*package.glob('desktop*.py'), *package.glob('workbench*.py'),
                *package.glob('*dialog*.py'), package / 'codex_config.py',
                package / 'update_center.py', package / 'usage_choice.py',
                ROOT / 'scripts/build_desktop.py', *(ROOT / 'extension/src').rglob('*.ts')]
-    exceptions = {'desktop_board_studio.py': ["QSettings('OTool','BoardLabWorkspace')"],
-                  'library-ops.ts': ['OTool Origin', 'OTool Plan', 'OTool plan ']}
     for source in sources:
-        text = source.read_text('utf-8')
-        for persisted in exceptions.get(source.name, []):
-            text = text.replace(persisted, '')
-        text = re.sub(r'OTool-EDA(?:-CLI)?(?:\.exe)?|OToolEDA', '', text)
-        assert 'OTool' not in text, source.name
+        text = source.read_text('utf-8').casefold()
+        if source.name == 'codex_config.py':
+            for legacy in ('otool_eda', 'otool-eda-cli.exe', 'otool_data_dir', 'otool_port'):
+                text = text.replace("'" + legacy + "'", '')
+        if source.name == 'library-ops.ts':
+            text = text.replace("const owners = ['exiaor-eda-mcp', 'otool'];", '')
+        assert 'otool' not in text, source.name

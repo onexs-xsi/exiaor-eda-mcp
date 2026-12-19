@@ -69,7 +69,7 @@ def test_untrusted_client_never_launched(monkeypatch, code, tmp_path, capsys):
     async def disconnected(*args, **kwargs):
         raise OSError("private")
 
-    monkeypatch.setenv("OTOOL_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("EXIAOR_EDA_MCP_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(cli, "_run", ps)
     monkeypatch.setattr(connection, "connected_request", disconnected)
     monkeypatch.setattr(usage_reporting, "identity", lambda _: "test")
@@ -139,11 +139,11 @@ async def test_initial_guidance_routes_schematic_reads_without_connecting(tmp_pa
     assert intro.index('jlceda_cli_sessions') < intro.index('eda_sessions') < intro.index('eprj3_check')
     assert 'Prefer online' in intro and 'half-offline' in intro
     assert 'eda_documents' in intro and 'Never replay uncertain writes' in intro
-    result = await server.call_tool('otool_guidance', {'topic': 'cli'})
+    result = await server.call_tool('exiaor_eda_mcp_guidance', {'topic': 'cli'})
     guide = result.structured_content['guidance']
     assert all(tool in guide for tool in (*routes, 'eda_sessions', 'eda_documents'))
     assert all(key in guide for key in ('unsaved', 'visible', 'report_dir', 'another channel'))
-    full = await server.call_tool('otool_guidance', {'topic': 'all'})
+    full = await server.call_tool('exiaor_eda_mcp_guidance', {'topic': 'all'})
     assert full.structured_content['guidance'].count(guide) == 1
 
 

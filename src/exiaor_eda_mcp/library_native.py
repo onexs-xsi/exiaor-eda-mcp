@@ -8,6 +8,7 @@ import re
 from copy import deepcopy
 
 from .store import fingerprint, now
+from .library_identity import has_marker
 from .text_patch import source_records
 from .editor_previews import SYSTEM_LIBRARY, is_read_only_preview
 
@@ -117,7 +118,7 @@ async def operate(w, p, mode, values, raw):
                 isinstance(item,dict) and item.get('uuid')==library for item in selected.get('libraries',[])):
             raise ValueError('Library write target is not an explicitly available library')
         meta=await raw('get',kind=kind,uuid=uuid,libraryUuid=library)
-        marker=re.search(r'OTool plan ([a-f0-9]{32}); source:',meta.get('description',''))
+        marker=re.search(r'(?:exiaor-eda-mcp|OTool) plan ([a-f0-9]{32}); source:',meta.get('description',''))
         localized_initial=not marker and mode=='copy_mark'
         if not marker and not localized_initial:
             raise ValueError('Library write target has no creation-plan marker')
@@ -125,6 +126,8 @@ async def operate(w, p, mode, values, raw):
         if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{32}',key):
             raise ValueError('First localized marker needs its exact creation plan')
         receipt=w.store.library_run(key); plan=w.library_saved_plan(key)
+        if marker and not has_marker(meta.get('description'), key, plan):
+            raise ValueError('Library creation marker differs from its saved plan')
         if localized_initial:
             if selected.get('personal_library')!=library:
                 raise ValueError('First localized marker requires the personal target library')
@@ -343,7 +346,7 @@ async def operate(w, p, mode, values, raw):
                                    [values['uuid'],values['libraryUuid'],expected],expected)
     if mode=='copy_mark':
         from .library_workflows import native_library_metadata
-        expected=native_library_metadata(key,plan['spec'])['description']
+        expected=native_library_metadata(key,plan['spec'],plan)['description']
         if values.get('description')!=expected:
             raise ValueError('Copy metadata marker differs from its saved plan')
         return await dispatch_once(key,receipt,owner+'.modify',

@@ -136,18 +136,18 @@ async def test_wire_middleware_logs_local_failures_and_links_remote_spans(tmp_pa
     serving=asyncio.create_task(service.run());await asyncio.sleep(.1)
     try:
         params=StdioServerParameters(command=sys.executable,args=['-m','exiaor_eda_mcp','serve'],
-                                    env={**os.environ,'OTOOL_DATA_DIR':str(tmp_path),'OTOOL_PORT':str(port)})
+                                    env={**os.environ,'EXIAOR_EDA_MCP_DATA_DIR':str(tmp_path),'EXIAOR_EDA_MCP_PORT':str(port)})
         async with Client(params) as client:
             await client.call_tool('api_search',{'query':'getDocumentSource'})
             await client.call_tool('artifact_read',{'artifact_id':key})
-            bad=await client.call_tool('otool_guidance',{'topic':token})
+            bad=await client.call_tool('exiaor_eda_mcp_guidance',{'topic':token})
             assert bad.is_error
             queried=await client.call_tool('activity_query',{'include_observers':False})
             assert not queried.is_error
         rows=[json.loads(row[0]) for row in service.store.db.execute("SELECT value FROM timings WHERE stage='tool'")]
         local=next(row for row in rows if row['tool_name']=='api_search')
         assert local['state']=='completed'
-        failed=next(row for row in rows if row['tool_name']=='otool_guidance')
+        failed=next(row for row in rows if row['tool_name']=='exiaor_eda_mcp_guidance')
         assert failed['state']=='failed' and token not in json.dumps(failed)
         artifact=next(row for row in rows if row['tool_name']=='artifact_read')
         assert artifact['artifact_id'] and artifact['raw_response_bytes']>49152

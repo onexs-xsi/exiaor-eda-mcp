@@ -19,15 +19,15 @@ def service(tmp_path):
 
 
 @pytest.mark.parametrize('actual, expected, matched', [
-    (['otool_eda'], ['otool_eda'], True),
-    (['otool_eda', 'MCU'], ['otool_eda', 'MCU'], True),
-    ([], ['otool_eda'], False),
-    (['OTool_eda'], ['otool_eda'], False),
-    (['otool_eda', 'Other'], ['otool_eda', 'MCU'], False),
-    (['otool_eda'], ['otool_eda', 'MCU'], False),
-    (['Other', 'otool_eda'], ['otool_eda', 'Other'], False),
-    ({'primaryClassificationUuid': 'group'}, ['otool_eda'], False),
-    (None, ['otool_eda'], False),
+    (['exiaor-eda-mcp'], ['exiaor-eda-mcp'], True),
+    (['exiaor-eda-mcp', 'MCU'], ['exiaor-eda-mcp', 'MCU'], True),
+    ([], ['exiaor-eda-mcp'], False),
+    (['Exiaor-eda-mcp'], ['exiaor-eda-mcp'], False),
+    (['exiaor-eda-mcp', 'Other'], ['exiaor-eda-mcp', 'MCU'], False),
+    (['exiaor-eda-mcp'], ['exiaor-eda-mcp', 'MCU'], False),
+    (['Other', 'exiaor-eda-mcp'], ['exiaor-eda-mcp', 'Other'], False),
+    ({'primaryClassificationUuid': 'group'}, ['exiaor-eda-mcp'], False),
+    (None, ['exiaor-eda-mcp'], False),
     ([], [], True),
     ({'primaryClassificationUuid': 'group'}, {'primaryClassificationUuid': 'group'}, True),
     ({'primaryClassificationUuid': 'other'}, {'primaryClassificationUuid': 'group'}, False),
@@ -37,12 +37,12 @@ def test_exact_native_category_readback(actual, expected, matched):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('saved_category, reaches_geometry', [([], False), (['otool_eda'], True)])
+@pytest.mark.parametrize('saved_category, reaches_geometry', [([], False), (['exiaor-eda-mcp'], True)])
 async def test_creation_checks_native_category_before_any_geometry(service, saved_category, reaches_geometry):
     workflow = service.workflows
     plan = workflow.library_plan({'library_uuid': 'personal', 'spec': {
         'kind': 'symbol', 'name': 'V4 classified symbol', 'source': 'Observed V4 category-name paths',
-        'classification': ['otool_eda'], 'symbol': {'pins': [{'number': '1'}]},
+        'classification': ['exiaor-eda-mcp'], 'symbol': {'pins': [{'number': '1'}]},
     }})
     calls = []
 
@@ -51,7 +51,7 @@ async def test_creation_checks_native_category_before_any_geometry(service, save
         if mode == 'current': return {'tabId': 'original-tab'}
         if mode == 'libraries': return {'personal_library': 'personal', 'libraries': []}
         if mode == 'search': return []
-        if mode == 'classification': return ['otool_eda']
+        if mode == 'classification': return ['exiaor-eda-mcp']
         if mode == 'create': return {'uuid': 'owned', 'libraryUuid': 'personal', 'kind': 'symbol'}
         if mode == 'get': return {'uuid': 'owned', 'libraryUuid': 'personal', 'name': 'V4 classified symbol', 'classification': saved_category}
         if mode == 'open': raise RuntimeError('Isolated geometry boundary')
@@ -72,7 +72,7 @@ def completed_symbol(service):
     from exiaor_eda_mcp.library_workflows import native_library_metadata
     w=service.workflows
     planned=w.library_plan({'library_uuid':'personal','spec':{'kind':'symbol','name':'Saved','source':'Saved category fixture',
-        'classification':['otool_eda'],'symbol':{'pins':[{'number':'1'}]}}})
+        'classification':['exiaor-eda-mcp'],'symbol':{'pins':[{'number':'1'}]}}})
     key=planned['plan_id'];plan=w.store.get(key)
     meta={'uuid':'owned','libraryUuid':'personal','name':'saved','classification':[],
           'description':native_library_metadata(key,plan['spec'])['description']}
@@ -95,7 +95,7 @@ def completed_symbol(service):
         if mode=='libraries':return {'personal_library':'personal'}
         if mode=='get':return deepcopy(meta)
         if mode=='export':return exported(state['label'])
-        if mode=='classification':return ['otool_eda']
+        if mode=='classification':return ['exiaor-eda-mcp']
         if mode=='adopt':return {'uuid':'owned','libraryUuid':'personal','kind':'symbol'}
         if mode=='classify':
             if state['timeout']:raise TimeoutError('Unknown metadata outcome')
@@ -110,7 +110,7 @@ async def test_completed_symbol_category_repair_preserves_geometry_and_never_red
     w,key,state,calls=completed_symbol
     result=await w.library_apply({'session':'s','plan_id':key,'repair_classification':True})
     assert result['state']=='created' and result['classification_repair_state']=='verified'
-    assert result['assets']['symbol']['classification']==['otool_eda']
+    assert result['assets']['symbol']['classification']==['exiaor-eda-mcp']
     assert calls.count('classify')==1
     assert not set(calls)&{'create','draw','save','open'}
 

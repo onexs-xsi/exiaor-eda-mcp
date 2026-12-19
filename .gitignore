@@ -61,7 +61,7 @@
 /output/
 /tmp/
 /.venv/
-/.otool/
+/.exiaor-eda-mcp/
 /dist/
 /build/
 node_modules/

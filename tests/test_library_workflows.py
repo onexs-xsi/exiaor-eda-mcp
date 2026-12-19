@@ -89,7 +89,7 @@ async def test_local_plan_persistence_and_failed_apply_are_never_replayed(tmp_pa
     try:
         w=service.workflows
         plan=w.library_plan({'spec':sample(),'library_uuid':'personal'})
-        assert service.store.get(plan['plan_id'])['schema']=='otool-library-v1'
+        assert service.store.get(plan['plan_id'])['schema']=='exiaor-eda-mcp-library-v1'
         assert service.store.library_run(plan['plan_id']) is None
         calls=[]
         async def api(p,mode,**args):

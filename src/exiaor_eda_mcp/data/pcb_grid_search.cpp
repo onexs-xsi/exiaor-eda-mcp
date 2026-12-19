@@ -29,7 +29,7 @@ struct Later {
     }
 };
 
-extern "C" GRID_EXPORT int otool_pcb_grid_search(
+extern "C" GRID_EXPORT int exiaor_eda_mcp_pcb_grid_search(
     int width, int height, int layers, const uint8_t* blocked, const uint8_t* via_blocked, const uint8_t* guide,
     const int32_t* starts, const float* start_costs, int start_count, const int32_t* goals, int goal_count,
     int diagonal, float via_cost, const float* layer_costs, float timeout_seconds, int32_t* path, int32_t* expanded) try {

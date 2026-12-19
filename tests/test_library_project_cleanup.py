@@ -12,7 +12,7 @@ from exiaor_eda_mcp.store import Store
 
 PROJECT = 'test-project'
 PLAN = 'a' * 32
-TITLE = 'OTool_PyTool_验证'
+TITLE = 'exiaor-eda-mcp_PyTool_验证'
 IDS = {'device': 'dev-copy', 'symbol': 'sym-copy', 'footprint': 'fp-copy'}
 
 
@@ -41,8 +41,8 @@ def native_file(lines, *, title=TITLE, extra=None):
 
 
 def asset_metadata(kind):
-    meta = {'uuid': IDS[kind], 'path': PROJECT, 'title': 'OTool_Test_fixture',
-            'description': f'OTool plan {PLAN}; source: fixture',
+    meta = {'uuid': IDS[kind], 'path': PROJECT, 'title': 'exiaor-eda-mcp_Test_fixture',
+            'description': f'exiaor-eda-mcp plan {PLAN}; source: fixture',
             'owner': {'uuid': 'personal-owner'}, 'source': f'{kind}-original|personal-owner'}
     if kind == 'device':
         meta['attributes'] = {'Symbol': IDS['symbol'], 'Footprint': IDS['footprint'], 'Description': meta['description']}
@@ -60,7 +60,7 @@ class Workflows:
         self.file_override = None
         self.metadata = {kind: asset_metadata(kind) for kind in IDS}
         self.delete_error = False
-        self.plan = {'spec': {'name': 'OTool_Test_fixture'}, 'spec_hash': 'hash'}
+        self.plan = {'spec': {'name': 'exiaor-eda-mcp_Test_fixture'}, 'spec_hash': 'hash'}
         self.store.library_run(PLAN, {'plan_id': PLAN, 'spec_hash': 'hash', 'project_copies': [
             {'libraryUuid': PROJECT, 'assets': {k: {'kind': k, 'uuid': uuid, 'libraryUuid': PROJECT} for k, uuid in IDS.items()}}]})
 
@@ -91,7 +91,7 @@ class Workflows:
         self.calls.append((path, deepcopy(args)))
         assert p['project_id'] == PROJECT
         if path == 'sys_FileManager.getProjectFileByProjectUuid':
-            assert args == [PROJECT, 'otool_cleanup_audit', {'$undefined': True}, 'epro2']
+            assert args == [PROJECT, 'exiaor_eda_mcp_cleanup_audit', {'$undefined': True}, 'epro2']
             if isinstance(self.file_override, Exception):
                 raise self.file_override
             return self.file_override if self.file_override is not None else self.project_file()
@@ -202,7 +202,7 @@ async def test_device_metadata_and_search_use_project_meta_instead_of_broken_get
     adapter = ProjectCleanupAdapter(w, [PROJECT])
     value = await call(adapter, 'get')
     assert value['libraryUuid'] == PROJECT and value['uuid'] == IDS['device']
-    assert value['description'] == f'OTool plan {PLAN}; source: fixture'
+    assert value['description'] == f'exiaor-eda-mcp plan {PLAN}; source: fixture'
     assert value['association']['symbol'] == {'uuid': IDS['symbol'], 'libraryUuid': PROJECT}
     rows = await adapter.library_api({'session': 's'}, 'search', kind='device', libraryUuid=PROJECT,
                                     query='', classification=[], page=1)

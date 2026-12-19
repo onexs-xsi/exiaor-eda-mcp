@@ -92,7 +92,7 @@ def register(registrar, settings, request):
         return await request(settings, 'job.submit', {'operation': 'library.device_footprint_apply', 'parameters': dict(session=session, plan_id=plan_id)})
 
     @registrar.tool(domain='library', annotations=read, structured_output=True)
-    async def library_merge_plan(session: str, library_uuid: str, source_names: list[str], target_name: str = 'otool_eda') -> dict[str, Any]:
+    async def library_merge_plan(session: str, library_uuid: str, source_names: list[str], target_name: str = 'exiaor-eda-mcp') -> dict[str, Any]:
         """Preview exact case-sensitive personal-library group merge for devices, symbols and footprints. Preserves children and asset identity. No writes."""
         return await request(settings, 'library.merge_plan', dict(session=session, library_uuid=library_uuid, source_names=source_names, target_name=target_name))
 
@@ -134,7 +134,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='library', annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True), structured_output=True)
     async def library_remove_test_assets(session: str, plan_id: str) -> dict[str, Any]:
-        """Delete only an OTool_Test_ plan's recorded owned library assets and explicitly recorded authorized test-project copies. Returns a job. Back up exports, reject live references, delete devices before dependencies, and verify absence. Never deletes reused assets/classifications or repeats an uncertain deletion. Remove test schematic/PCB instances first; project copies require the authorized project active and no other EDA session on it. Rerun only reconciles the durable receipt. Inspect deleted/delete_partial and backup artifacts."""
+        """Delete only an exiaor-eda-mcp_Test_ plan's recorded owned library assets and explicitly recorded authorized test-project copies. Returns a job. Back up exports, reject live references, delete devices before dependencies, and verify absence. Never deletes reused assets/classifications or repeats an uncertain deletion. Remove test schematic/PCB instances first; project copies require the authorized project active and no other EDA session on it. Rerun only reconciles the durable receipt. Inspect deleted/delete_partial and backup artifacts."""
         return await request(settings, 'job.submit', {'operation': 'library.remove_test_assets', 'parameters': {'session': session, 'plan_id': plan_id}})
 
     @registrar.tool(domain='library', annotations=read, structured_output=True)

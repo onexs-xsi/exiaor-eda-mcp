@@ -450,7 +450,7 @@ export async function verifyLocalNpthBoard(
   for (let reads = 1; reads <= 16; reads++) {
     if (reads > 1) {
       await new Promise<void>((resolve, reject) => ctx.runtimeTimeout(
-        `otool-npth-readback-${Date.now()}-${reads}`,
+        `exiaor-eda-mcp-npth-readback-${Date.now()}-${reads}`,
         250,
         resolve,
         () => reject(new Error('EXIAOR stopped during saved NPTH verification')),

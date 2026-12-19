@@ -4,7 +4,7 @@ from dataclasses import replace
 from ...store import fingerprint
 from ..ir import BoardSnapshot
 
-_FORMAT = 'otool.board-ir'
+_FORMAT = 'exiaor-eda-mcp.board-ir'
 
 
 def export_board(board):
@@ -17,7 +17,7 @@ def export_board(board):
 
 class CanonicalBoardAdapter:
     def decode(self, capture: dict) -> BoardSnapshot:
-        if capture.get('format') != _FORMAT or not isinstance(capture.get('board'), dict):
+        if capture.get('format') not in (_FORMAT, 'otool.board-ir') or not isinstance(capture.get('board'), dict):
             raise ValueError('无法识别 Canonical Board IR 交换格式')
         payload = capture['board']
         if fingerprint(payload) != capture.get('sha256'):

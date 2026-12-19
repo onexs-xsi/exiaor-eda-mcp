@@ -12,15 +12,15 @@ from test_desktop import app, ui, load, settle
 
 def bundle(root, name, *, nested=True, complete=True, release_version=None):
     folder = root / name
-    target = folder / 'OToolEDA' if nested else folder
+    target = folder / 'exiaor-eda-mcp' if nested else folder
     target.mkdir(parents=True)
-    for executable in ('OTool-EDA.exe', 'OTool-EDA-CLI.exe'):
+    for executable in ('exiaor-eda-mcp.exe', 'exiaor-eda-mcp-cli.exe'):
         (target / executable).write_bytes(b'fixture')
     (target / '_internal').mkdir()
     if complete:
         receipt = {'version': release_version or name.removesuffix('-staging'), 'handoff_protocol': 1, 'complete': True}
         (target / 'desktop-release.json').write_text(json.dumps(receipt), encoding='utf-8')
-    return target / 'OTool-EDA.exe'
+    return target / 'exiaor-eda-mcp.exe'
 
 
 @pytest.mark.parametrize('nested', [False, True])
@@ -43,9 +43,9 @@ def test_same_version_prefers_formal_over_staging(tmp_path):
     bundle(tmp_path, '0.1.10-staging', nested=False)
     formal = bundle(tmp_path, '0.1.10')
     assert desktop_update.available_update(current, '0.1.9')['executable'] == str(formal)
-    (formal.parent / 'OTool-EDA-CLI.exe').unlink()
+    (formal.parent / 'exiaor-eda-mcp-cli.exe').unlink()
     assert desktop_update.available_update(current, '0.1.9')['executable'] == str(
-        tmp_path / '0.1.10-staging' / 'OTool-EDA.exe')
+        tmp_path / '0.1.10-staging' / 'exiaor-eda-mcp.exe')
 
 
 @pytest.mark.parametrize('receipt', [
@@ -96,7 +96,7 @@ async def test_handoff_rechecks_selected_candidate_version(tmp_path, monkeypatch
 @pytest.mark.asyncio
 @pytest.mark.parametrize('success', [True, False])
 async def test_handoff_requires_verified_new_window_and_cleans_temporary_directory(tmp_path, monkeypatch, success):
-    latest = {'available': True, 'version': __version__, 'executable': str(tmp_path / 'OTool-EDA.exe'), 'directory': str(tmp_path)}
+    latest = {'available': True, 'version': __version__, 'executable': str(tmp_path / 'exiaor-eda-mcp.exe'), 'directory': str(tmp_path)}
     monkeypatch.setattr(desktop_update, 'available_update', lambda *_: latest)
     locations = []
 
@@ -104,7 +104,7 @@ async def test_handoff_requires_verified_new_window_and_cleans_temporary_directo
         assert command[1:3] == ['ui', '--upgrade-receipt']
         receipt = Path(command[3])
         locations.append(receipt.parent)
-        assert environment['OTOOL_DATA_DIR'] == str(tmp_path)
+        assert environment['EXIAOR_EDA_MCP_DATA_DIR'] == str(tmp_path)
         desktop_update.write_handoff(receipt, error=None if success else '后台仍有任务，不能停止')
         return type('Process', (), {'poll': lambda self: None})()
 

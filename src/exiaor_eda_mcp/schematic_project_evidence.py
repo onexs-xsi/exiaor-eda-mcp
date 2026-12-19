@@ -58,7 +58,7 @@ async def documents(w, p, index, group):
     if not from_export(p):
         return await asyncio.to_thread(_saved, index, group, doc, p.get('_page_cache'))
     raw = await w.api(p, 'sys_FileManager.getProjectFileByProjectUuid',
-                      [p['project_id'], 'otool_schematic_check', {'$undefined': True}, 'epro2'])
+                      [p['project_id'], 'exiaor_eda_mcp_schematic_check', {'$undefined': True}, 'epro2'])
     docs = await asyncio.to_thread(_unpack, raw, p['project_id'], index[2])
     if (doc not in docs['SCH_PAGE'] or eprj3._meta(docs['SCH_PAGE'][doc]).get('schematic') != group
             or index != await location(w, p)):

@@ -21,9 +21,9 @@ class Host:
         self.fail_name = False
         self.gets = 0
         for kind, typ in merge.KINDS.items():
-            roots = [{'uuid': 'a', 'name': 'OTool', 'children': [{'uuid': 'ac', 'name': 'Same'}]},
-                     {'uuid': 'b', 'name': 'Otool', 'children': [{'uuid': 'bc', 'name': 'Same'}, {'uuid': 'empty', 'name': 'Empty'}]},
-                     {'uuid': 't', 'name': 'OTool_eda', 'children': [{'uuid': 'tc', 'name': 'Same'}]}]
+            roots = [{'uuid': 'a', 'name': 'Parts', 'children': [{'uuid': 'ac', 'name': 'Same'}]},
+                     {'uuid': 'b', 'name': 'parts', 'children': [{'uuid': 'bc', 'name': 'Same'}, {'uuid': 'empty', 'name': 'Empty'}]},
+                     {'uuid': 't', 'name': 'exiaor-eda-mcp', 'children': [{'uuid': 'tc', 'name': 'Same'}]}]
             assets = []
             for uuid, primary, secondary in [('1', 'a', 'ac'), ('2', 'b', 'bc'), ('3', 'a', None), ('4', 't', 'tc')]:
                 index = {'libraryUuid': 'personal', 'libraryType': typ, 'primaryClassificationUuid': primary}
@@ -83,7 +83,7 @@ class Host:
         raise AssertionError(mode)
 
 
-P = {'session': 's', 'library_uuid': 'personal', 'source_names': ['OTool', 'Otool'], 'target_name': 'OTool_eda'}
+P = {'session': 's', 'library_uuid': 'personal', 'source_names': ['Parts', 'parts'], 'target_name': 'exiaor-eda-mcp'}
 
 
 def run(host):
@@ -129,8 +129,8 @@ def test_partial_does_not_delete_sources_or_replay(tmp_path, failure):
 
 
 def test_exact_case_names_and_validation():
-    assert merge.names(P)[0] == ['OTool', 'Otool']
-    for changes in [{'source_names': ['OTool', 'OTool']}, {'target_name': 'OTool'}, {'source_names': []}]:
+    assert merge.names(P)[0] == ['Parts', 'parts']
+    for changes in [{'source_names': ['Parts', 'Parts']}, {'target_name': 'Parts'}, {'source_names': []}]:
         with pytest.raises(ValueError):
             merge.names({**P, **changes})
 

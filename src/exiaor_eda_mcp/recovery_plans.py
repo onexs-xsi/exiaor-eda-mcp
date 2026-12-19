@@ -1,6 +1,7 @@
 """Read-only recovery evidence; producing a plan never executes or retries it."""
 from copy import deepcopy
 
+from .library_identity import matches_schema, PLAN_SCHEMA
 from .library_export import inspect_library_export
 from . import schematic_persistence_review
 
@@ -55,7 +56,7 @@ def prepare_target(w, p):
     if plan_id:
         plan = w.store.get(plan_id)
         receipt = w.store.library_run(plan_id)
-        if plan.get('schema') != 'otool-library-v1' or not receipt:
+        if not matches_schema(plan.get('schema'), PLAN_SCHEMA) or not receipt:
             raise ValueError('Recovery needs an existing native library plan and attempt receipt')
         library = plan.get('library_uuid')
         if not library or receipt.get('plan_id') != plan_id or receipt.get('library_uuid') != library:
@@ -164,7 +165,7 @@ async def recovery_plan(w, p):
     p = prepare_target(w, p)
     job = w.store.job(p['job_id']) if p.get('job_id') else None
     result = (job or {}).get('result') or {}
-    output = {'schema': 'otool-recovery-plan-v1', 'session': p['session'],
+    output = {'schema': 'exiaor-eda-mcp-recovery-plan-v1', 'session': p['session'],
               'job_id': p.get('job_id'), 'plan_id': p.get('plan_id') or p.get('_recovery_plan_id'),
               'execution_state': job['state'] if job else 'not_a_job',
               'business_state': business_state(result), 'read_only': True,

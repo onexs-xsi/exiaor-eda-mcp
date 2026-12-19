@@ -16,8 +16,8 @@ from exiaor_eda_mcp.service import Service
 
 @pytest.fixture
 def profile(tmp_path, monkeypatch):
-    monkeypatch.setenv('OTOOL_DATA_DIR', str(tmp_path))
-    monkeypatch.setenv('OTOOL_PORT', '0')
+    monkeypatch.setenv('EXIAOR_EDA_MCP_DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('EXIAOR_EDA_MCP_PORT', '0')
     monkeypatch.setattr(usage_identity, '_seed', lambda _: 'a' * 32)
     monkeypatch.setattr(usage, '_send', lambda _: pytest.fail('unexpected upload'))
     yield config.settings()

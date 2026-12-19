@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 import hashlib
 
+from .library_identity import matches_schema
 from .store import fingerprint, now
 from .updates import version
 from .library_export import _raw, _members, _source
@@ -137,7 +138,7 @@ def snapshot_hash(value):
 
 def saved(w, key):
     plan = w.store.get(key)
-    if plan.get('schema') != 'otool-library-merge-v1' or snapshot_hash(plan['snapshot']) != plan['fingerprint']:
+    if not matches_schema(plan.get('schema'), 'exiaor-eda-mcp-library-merge-v1') or snapshot_hash(plan['snapshot']) != plan['fingerprint']:
         raise ValueError('Invalid library merge plan')
     names(plan)
     return plan
@@ -153,7 +154,7 @@ async def plan(w, p):
                 summary.append({'kind': kind, 'source': root['name'], 'target': target,
                                 'assets': sum(a['path'][0] == root['name'] for a in group['assets']),
                                 'children': [c['name'] for c in root.get('children') or []]})
-    record = {'schema': 'otool-library-merge-v1', 'created_at': now(), 'library_uuid': p['library_uuid'],
+    record = {'schema': 'exiaor-eda-mcp-library-merge-v1', 'created_at': now(), 'library_uuid': p['library_uuid'],
               'source_names': sources, 'target_name': target, 'snapshot': before,
               'fingerprint': snapshot_hash(before), 'summary': summary}
     key = w.store.save('library-merge-plan', record)

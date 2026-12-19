@@ -25,7 +25,7 @@ def test_ground_nc_defaults_do_not_disconnect_unused_gpio_or_change_electrical_t
     result = validate_spec(raw)
     pins = {p['number']: p for p in result['symbol']['pins']}
     assert raw == original
-    assert result['classification'] == ['otool_eda', 'Custom']
+    assert result['classification'] == ['exiaor-eda-mcp', 'Custom']
     assert [pins[n]['side'] for n in ['1', '2', '3', '4']] == ['bottom', 'bottom', 'left', 'right']
     assert pins['2']['type'] == 'Passive' and pins['4']['type'] == 'IN'
     assert all(c['path'] != 'sch_PrimitivePin.modify' for c in commands(result, 'symbol'))

@@ -3,7 +3,11 @@ from importlib.metadata import version
 
 __version__ = version('exiaor-eda-mcp')
 
-# Display names only. Upgrade paths and tool IDs are persisted separately.
+# Distribution name, MCP server ID and Windows bundle share one spelling.
+APP_ID = 'exiaor-eda-mcp'
+GUI_EXE = f'{APP_ID}.exe'
+CLI_EXE = f'{APP_ID}-cli.exe'
+
 BRAND = 'EXIAOR'
 PRODUCT = f'{BRAND} EDA'
 WORKBENCH_TITLE = f'{PRODUCT} 工作台'

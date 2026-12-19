@@ -11,7 +11,7 @@ from uuid import uuid4
 import tomlkit
 from PySide6.QtCore import QLockFile
 
-SERVER = 'otool_eda'
+from . import APP_ID as SERVER, CLI_EXE
 LIMIT = 2 * 1024 * 1024
 
 
@@ -21,7 +21,7 @@ def config_path():
 
 def launch_config(settings):
     if getattr(sys, 'frozen', False):
-        executable = Path(sys.executable).with_name('OTool-EDA-CLI.exe')
+        executable = Path(sys.executable).with_name(CLI_EXE)
         arguments = ['serve']
     else:
         executable = Path(sys.executable)
@@ -31,7 +31,7 @@ def launch_config(settings):
     return {'command': str(executable.resolve()), 'args': arguments,
             'cwd': str(executable.resolve().parent), 'enabled': True,
             'startup_timeout_sec': 30, 'tool_timeout_sec': 120,
-            'env': {'OTOOL_DATA_DIR': str(settings.directory.resolve()), 'OTOOL_PORT': str(settings.port)}}
+            'env': {'EXIAOR_EDA_MCP_DATA_DIR': str(settings.directory.resolve()), 'EXIAOR_EDA_MCP_PORT': str(settings.port)}}
 
 
 def _read(path):
@@ -60,12 +60,23 @@ def _ours(entry):
         return False
     command = str(entry.get('command', '')).replace('\\', '/').rsplit('/', 1)[-1].lower()
     arguments = entry.get('args')
-    return (command == 'otool-eda-cli.exe' and arguments == ['serve']
+    return (command == CLI_EXE and arguments == ['serve']
             or command in {'python', 'python.exe', 'python3', 'python3.exe'}
             and arguments == ['-m', 'exiaor_eda_mcp', 'serve'])
 
 
-def _visible(entry):
+def _previous_entry(servers):
+    # Only a matching local stdio command is eligible for an explicit rename.
+    entry = servers.get('otool_eda')
+    if not isinstance(entry, dict) or 'url' in entry:
+        return None
+    command = str(entry.get('command', '')).replace('\\', '/').rsplit('/', 1)[-1].lower()
+    if command == 'otool-eda-cli.exe' and entry.get('args') == ['serve']:
+        return entry
+    return entry if _ours(entry) else None
+
+
+def _visible(entry, name=SERVER):
     if entry is None:
         return ''
     # Show this entire entry, including deletions of custom tool policy, but
@@ -75,7 +86,7 @@ def _visible(entry):
             result = {}
             for key, item in value.items():
                 if key == 'env' and isinstance(item, dict):
-                    result[key] = {k: v if k in {'OTOOL_DATA_DIR', 'OTOOL_PORT'} else '[已隐藏]'
+                    result[key] = {k: v if k in {'EXIAOR_EDA_MCP_DATA_DIR', 'EXIAOR_EDA_MCP_PORT'} else '[已隐藏]'
                                    for k, v in item.items()}
                 elif any(word in key.lower() for word in ('token', 'secret', 'password', 'authorization', 'api_key', 'headers')):
                     result[key] = '[已隐藏]'
@@ -86,7 +97,7 @@ def _visible(entry):
             return [redact(item) for item in value]
         return value
     selected = redact(entry.unwrap() if hasattr(entry, 'unwrap') else entry)
-    return tomlkit.dumps({'mcp_servers': {SERVER: selected}})
+    return tomlkit.dumps({'mcp_servers': {name: selected}})
 
 
 @dataclass(frozen=True)
@@ -126,8 +137,19 @@ class CodexConfig:
         servers = document.get('mcp_servers', {})
         existing = servers.get(SERVER)
         if existing is not None and not _ours(existing):
-            raise ValueError('otool_eda 已被其他程序使用；不会覆盖或删除该条目。')
-        old_text = _visible(existing)
+            raise ValueError('exiaor-eda-mcp 已被其他程序使用；不会覆盖或删除该条目。')
+        previous = _previous_entry(servers) if action == 'add' else None
+        if previous is not None:
+            if existing is not None:
+                raise ValueError('同时存在新旧 MCP 服务，请先核对两项配置。')
+            old_text = _visible(previous, 'otool_eda')
+            existing = servers.pop('otool_eda')
+            env = existing.get('env', {})
+            for key in ('OTOOL_DATA_DIR', 'OTOOL_PORT'):
+                env.pop(key, None)
+            servers[SERVER] = existing
+        else:
+            old_text = _visible(existing)
         if action == 'add':
             desired = launch_config(settings)
             if 'mcp_servers' not in document:
@@ -136,8 +158,9 @@ class CodexConfig:
             if existing is None:
                 servers[SERVER] = desired
             else:
-                for key in ('command', 'args', 'cwd', 'enabled'):
+                for key in ('command', 'args', 'cwd'):
                     existing[key] = desired[key]
+                existing.setdefault('enabled', True)
                 for key in ('startup_timeout_sec', 'tool_timeout_sec'):
                     existing.setdefault(key, desired[key])
                 if 'env' not in existing:
@@ -167,17 +190,17 @@ class CodexConfig:
         if preview.path != self.path or not preview.changed:
             raise ValueError('请先生成有效的变更预览。')
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        lock = QLockFile(str(self.path) + '.otool.lock')
+        lock = QLockFile(str(self.path) + '.exiaor-eda-mcp.lock')
         if not lock.tryLock(0):
             raise RuntimeError('另一个工作台正在修改配置，请稍后重新预览。')
-        temporary = self.path.with_name(f'.config.otool-{uuid4().hex}.tmp')
+        temporary = self.path.with_name(f'.config.exiaor-eda-mcp-{uuid4().hex}.tmp')
         backup = None
         try:
             if _read(self.path) != preview.before:
                 raise ValueError('配置文件在预览后发生了变化。请重新预览，再确认。')
             _parse(preview.after)
             if preview.before is not None:
-                backup_dir = self.path.parent / 'otool-backups'
+                backup_dir = self.path.parent / 'exiaor-eda-mcp-backups'
                 backup_dir.mkdir(mode=0o700, exist_ok=True)
                 stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
                 backup = backup_dir / f'config-{stamp}-{uuid4().hex[:8]}.toml'

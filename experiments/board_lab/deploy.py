@@ -115,7 +115,7 @@ def main():
     parser.add_argument('--offline', action='store_true', help='Install from a populated uv cache only')
     args = parser.parse_args()
     root = runtime_root()
-    profile = Path(os.environ.get('OTOOL_DATA_DIR', default_directory()))
+    profile = Path(os.environ.get('EXIAOR_EDA_MCP_DATA_DIR', default_directory()))
     if args.action == 'install-cuda':
         result = install(root, args.offline)
     elif args.action == 'check-cuda':

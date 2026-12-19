@@ -238,7 +238,7 @@ class InstanceInspection:
         if not isinstance(source, str) or not source:
             raise ValueError('The current schematic source is unavailable')
         exported_project = await self.api(p, 'sys_FileManager.getProjectFileByProjectUuid',
-            [p['project_id'], 'otool_instance_inspection', {'$undefined': True}, 'epro2'])
+            [p['project_id'], 'exiaor_eda_mcp_instance_inspection', {'$undefined': True}, 'epro2'])
         project_artifact = self.store.save('instance-project-export', exported_project)
         manifest = project_manifest(exported_project, p['project_id'], title)
         assets, before_fingerprint = resolve_instance(manifest, p['document_id'], p['primitive_id'], runtime, source)

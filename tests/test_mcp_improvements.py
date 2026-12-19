@@ -35,22 +35,22 @@ async def test_domain_catalog_is_small_complete_and_paginated(server):
     from exiaor_eda_mcp.features import save_flags
     app,calls=server
     # Default: experimental board_lab is OFF, so pcb domain exposes 18 core tools
-    off_page=(await app.call_tool('otool_tool_catalog',{'domain':'pcb'})).structured_content
+    off_page=(await app.call_tool('exiaor_eda_mcp_tool_catalog',{'domain':'pcb'})).structured_content
     assert len(off_page['items'])==10 and off_page['total']==18
     assert not any(item['name'].startswith('board_lab_') for item in off_page['items'])
     # Enable experimental board_lab -> all 24 board_lab_* tools appear (42 total in pcb domain)
     save_flags(app._feature_directory, {'board_lab': True})
-    first=(await app.call_tool('otool_tool_catalog',{'domain':'pcb'})).structured_content
+    first=(await app.call_tool('exiaor_eda_mcp_tool_catalog',{'domain':'pcb'})).structured_content
     assert len(first['items'])==10 and first['total']==42
     assert len(json.dumps(first))<10000
     assert all('inputSchema' not in item for item in first['items'])
-    second=(await app.call_tool('otool_tool_catalog',{'domain':'pcb','offset':first['next_offset']})).structured_content
+    second=(await app.call_tool('exiaor_eda_mcp_tool_catalog',{'domain':'pcb','offset':first['next_offset']})).structured_content
     assert len(second['items'])==10 and second['next_offset']==20
-    third=(await app.call_tool('otool_tool_catalog',{'domain':'pcb','offset':second['next_offset']})).structured_content
+    third=(await app.call_tool('exiaor_eda_mcp_tool_catalog',{'domain':'pcb','offset':second['next_offset']})).structured_content
     assert len(third['items'])==10 and third['next_offset']==30
-    fourth=(await app.call_tool('otool_tool_catalog',{'domain':'pcb','offset':third['next_offset']})).structured_content
+    fourth=(await app.call_tool('exiaor_eda_mcp_tool_catalog',{'domain':'pcb','offset':third['next_offset']})).structured_content
     assert len(fourth['items'])==10 and fourth['next_offset']==40
-    fifth=(await app.call_tool('otool_tool_catalog',{'domain':'pcb','offset':fourth['next_offset']})).structured_content
+    fifth=(await app.call_tool('exiaor_eda_mcp_tool_catalog',{'domain':'pcb','offset':fourth['next_offset']})).structured_content
     assert len(fifth['items'])==2 and fifth['next_offset'] is None
     assert {'board_lab_mirror','board_lab_rules','board_lab_place','board_lab_route','board_lab_drc',
             'board_lab_score','board_lab_compare','board_lab_pours','board_lab_repour','board_lab_clearance','board_lab_explore',
@@ -61,19 +61,19 @@ async def test_domain_catalog_is_small_complete_and_paginated(server):
     assert not {t['name'] for t in first['items']} & {t['name'] for t in second['items']}
     all_names=set(); offset=0
     while offset is not None:
-        page=(await app.call_tool('otool_tool_catalog',{'offset':offset})).structured_content
+        page=(await app.call_tool('exiaor_eda_mcp_tool_catalog',{'offset':offset})).structured_content
         all_names.update(t['name'] for t in page['items']); offset=page['next_offset']
     assert all_names=={t.name for t in await app.list_tools()}
     assert not calls
 
 async def test_catalog_keyword_and_unknown_domain(server):
     app,_=server
-    result=(await app.call_tool('otool_tool_catalog',{'query':'component_search_more'})).structured_content
+    result=(await app.call_tool('exiaor_eda_mcp_tool_catalog',{'query':'component_search_more'})).structured_content
     assert [item['name'] for item in result['items']]==['component_search_more']
     with pytest.raises(ToolError):
-        await app.call_tool('otool_tool_catalog',{'domain':'invented'})
+        await app.call_tool('exiaor_eda_mcp_tool_catalog',{'domain':'invented'})
     with pytest.raises(ToolError):
-        await app.call_tool('otool_tool_catalog',{'limit':11})
+        await app.call_tool('exiaor_eda_mcp_tool_catalog',{'limit':11})
 
 @pytest.mark.parametrize('name,args',[
     ('component_place',{'session':'s','project_id':'p','document_id':'d','components':[{'uuid':'x','libraryUuid':'lib','x':False,'y':0}]}),

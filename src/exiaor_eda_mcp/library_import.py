@@ -6,11 +6,12 @@ from pathlib import Path
 import re
 from zipfile import ZipFile
 
+from .library_identity import matches_schema
 from .store import fingerprint, now
 from .updates import version
 from .library_file import file_spec, file_plan
 
-SCHEMA = 'otool-library-model-import-v1'
+SCHEMA = 'exiaor-eda-mcp-library-model-import-v1'
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_STEP_BYTES = 24 * 1024 * 1024
 
@@ -76,7 +77,7 @@ async def plan(w, p):
 
 def saved(w, key):
     record = w.store.get(key)
-    if record.get('schema') != SCHEMA or record.get('plan_hash') != fingerprint({k: v for k, v in record.items() if k != 'plan_hash'}):
+    if not matches_schema(record.get('schema'), SCHEMA) or record.get('plan_hash') != fingerprint({k: v for k, v in record.items() if k != 'plan_hash'}):
         raise ValueError('Invalid saved model import plan')
     return record
 

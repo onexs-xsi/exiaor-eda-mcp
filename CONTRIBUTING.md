@@ -7,7 +7,7 @@
 使用 [README](README.md#从源码运行) 中的命令同步依赖、检查类型并验证官方 CLI 适配器。自动化测试无需打开工作台或真实工程。在项目根目录用独立 PowerShell 终端执行以下命令，关闭此终端即可结束测试环境设置。
 
 ```powershell
-$env:OTOOL_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+$env:EXIAOR_EDA_MCP_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 $env:EXIAOR_UPDATE_CHECK = '0'
 $env:EXIAOR_TELEMETRY = '0'
 $env:QT_QPA_PLATFORM = 'offscreen'

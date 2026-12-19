@@ -43,7 +43,7 @@ class WorkbenchBridge(QObject):
         self._stop_event.clear()
         with self._lock:
             self._latest_state = dict(self._initial_state_fn())
-        self._thread = threading.Thread(target=self._run_thread, name='otool-workbench-bridge', daemon=True)
+        self._thread = threading.Thread(target=self._run_thread, name='exiaor-eda-mcp-workbench-bridge', daemon=True)
         self._thread.start()
 
     def _enqueue(self, message: dict):

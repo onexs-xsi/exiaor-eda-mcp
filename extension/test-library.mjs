@@ -214,7 +214,7 @@ async function fixture() {
   async function ok(parameters) { const response = await execute(parameters); assert.equal(response.ok, true, response.error); return response.result; }
   async function rejected(parameters, pattern) { const response = await execute(parameters); assert.equal(response.ok, false, JSON.stringify(response)); if (pattern) assert.match(response.error, pattern); return response; }
   async function create(kind = 'symbol', libraryUuid = 'personal') {
-    return await ok({ mode: 'create', kind, libraryUuid, name: 'OTool isolated fixture', classification: ['Fixtures'] });
+    return await ok({ mode: 'create', kind, libraryUuid, name: 'exiaor-eda-mcp isolated fixture', classification: ['Fixtures'] });
   }
   return { state, calls, mutations, assets, tabs, add, eda, execute, ok, rejected, create, stop };
 }
@@ -447,17 +447,17 @@ for (const [kind, type] of [['symbol', '2'], ['footprint', '4'], ['device', '3']
   assert.deepEqual(await f.ok({ ...spec, names: [] }), []);
   for (const names of [['a', 'b', 'c'], [''], ['valid', 1], null]) await f.rejected({ ...spec, names }, /classification names/i);
   assert.equal(f.calls.filter(call => call[0].startsWith('classification')).length, 0);
-  const first = await f.ok({ ...spec, names: ['OTool', 'Fixtures'] });
+  const first = await f.ok({ ...spec, names: ['Parts', 'Fixtures'] });
   assert(first.primaryClassificationUuid); assert(first.secondaryClassificationUuid);
-  assert.deepEqual(f.calls.find(call => call[0] === 'classification-primary'), ['classification-primary', 'personal', type, 'OTool']);
+  assert.deepEqual(f.calls.find(call => call[0] === 'classification-primary'), ['classification-primary', 'personal', type, 'Parts']);
   const created = f.calls.filter(call => ['classification-primary', 'classification-secondary'].includes(call[0])).length;
-  assert.deepEqual(await f.ok({ ...spec, names: ['OTool', 'Fixtures'] }), first);
-  const sibling = await f.ok({ ...spec, names: ['OTool', 'Connectors'] });
+  assert.deepEqual(await f.ok({ ...spec, names: ['Parts', 'Fixtures'] }), first);
+  const sibling = await f.ok({ ...spec, names: ['Parts', 'Connectors'] });
   assert.equal(sibling.primaryClassificationUuid, first.primaryClassificationUuid);
   assert.notEqual(sibling.secondaryClassificationUuid, first.secondaryClassificationUuid);
   assert.equal(f.calls.filter(call => call[0] === 'classification-primary').length, 1);
   assert.equal(f.calls.filter(call => ['classification-primary', 'classification-secondary'].includes(call[0])).length, created + 1);
-  const other = await f.ok({ ...spec, libraryUuid: 'other', names: ['OTool', 'Fixtures'] });
+  const other = await f.ok({ ...spec, libraryUuid: 'other', names: ['Parts', 'Fixtures'] });
   assert.notEqual(other.primaryClassificationUuid, first.primaryClassificationUuid);
   assert.equal(f.mutations.length, 0, 'Classification actions must not invoke geometry or document persistence'); f.stop();
 }
@@ -466,17 +466,17 @@ console.log('PASS: bounded classifications, correct asset type/library, primary 
 // Native V3 resolves an existing parent even when its requested child is absent.
 {
   const f = await fixture(), spec = { mode: 'classification', kind: 'symbol', libraryUuid: 'personal' };
-  const primary = await f.ok({ ...spec, names: ['OTool'] });
-  const lookup = await f.eda.lib_Classification.getIndexByName('personal', '2', 'OTool', 'RH850 Replica');
+  const primary = await f.ok({ ...spec, names: ['Parts'] });
+  const lookup = await f.eda.lib_Classification.getIndexByName('personal', '2', 'Parts', 'RH850 Replica');
   assert.equal(lookup.primaryClassificationUuid, primary.primaryClassificationUuid);
   assert.equal(lookup.secondaryClassificationUuid, null);
-  const child = await f.ok({ ...spec, names: ['OTool', 'RH850 Replica'] });
+  const child = await f.ok({ ...spec, names: ['Parts', 'RH850 Replica'] });
   assert.equal(child.primaryClassificationUuid, primary.primaryClassificationUuid);
   assert(child.secondaryClassificationUuid);
   assert.equal(f.calls.filter(call => call[0] === 'classification-primary').length, 1);
   assert.deepEqual(f.calls.filter(call => call[0] === 'classification-secondary'), [
     ['classification-secondary', 'personal', '2', primary.primaryClassificationUuid, 'RH850 Replica']]);
-  assert.deepEqual(await f.ok({ ...spec, names: ['OTool', 'RH850 Replica'] }), child);
+  assert.deepEqual(await f.ok({ ...spec, names: ['Parts', 'RH850 Replica'] }), child);
   assert.equal(f.calls.filter(call => call[0] === 'classification-secondary').length, 1);
   f.stop();
 }
@@ -487,7 +487,7 @@ for (const wrong of [
 ]) {
   const f = await fixture();
   f.eda.lib_Classification.getIndexByName = async () => wrong;
-  await f.rejected({ mode: 'classification', kind: 'symbol', libraryUuid: 'personal', names: ['OTool', 'RH850 Replica'] }, /another library|invalid classification/);
+  await f.rejected({ mode: 'classification', kind: 'symbol', libraryUuid: 'personal', names: ['Parts', 'RH850 Replica'] }, /another library|invalid classification/);
   assert.equal(f.calls.filter(call => call[0].startsWith('classification-')).length, 0);
   f.stop();
 }
@@ -501,7 +501,7 @@ for (const rejected of [
   f.eda.lib_Classification.getIndexByName = async () => ({ primaryClassificationUuid: 'parent', secondaryClassificationUuid: null });
   let attempts = 0;
   f.eda.lib_Classification.createSecondary = async () => { attempts++; return rejected; };
-  await f.rejected({ mode: 'classification', kind: 'symbol', libraryUuid: 'personal', names: ['OTool', 'RH850 Replica'] },
+  await f.rejected({ mode: 'classification', kind: 'symbol', libraryUuid: 'personal', names: ['Parts', 'RH850 Replica'] },
     /did not preserve|did not confirm|invalid classification|another library/);
   assert.equal(attempts, 1, 'Unacknowledged child creation must not retry in the same operation');
   assert.equal(f.calls.filter(call => call[0] === 'classification-primary').length, 0);
@@ -795,7 +795,7 @@ const cleanupPlan = 'a'.repeat(32);
 async function adoptedFixture(kind = 'symbol') {
   const f = await fixture(), target = { kind, uuid: `existing-${kind}`, libraryUuid: 'personal' };
   const meta = f.add(kind, target.libraryUuid, target.uuid);
-  meta.description = `Isolated test. OTool plan ${cleanupPlan}; source: fixture`;
+  meta.description = `Isolated test. exiaor-eda-mcp plan ${cleanupPlan}; source: fixture`;
   await f.ok({ mode: 'adopt', ...target, plan_id: cleanupPlan });
   return { f, target };
 }
@@ -803,7 +803,7 @@ for (const kind of ['symbol', 'footprint', 'device']) {
   const f = await fixture(), target = { kind, uuid: `existing-${kind}`, libraryUuid: 'personal' };
   const meta = f.add(kind, target.libraryUuid, target.uuid);
   await f.rejected({ mode: 'delete', ...target }, /adopted test assets/i);
-  meta.description = `OTool plan ${cleanupPlan}; source: fixture`;
+  meta.description = `exiaor-eda-mcp plan ${cleanupPlan}; source: fixture`;
   for (const plan of ['invalid', 'b'.repeat(32)]) await f.rejected({ mode: 'adopt', ...target, plan_id: plan }, /recorded by this creation plan/i);
   assert.equal(f.mutations.length, 0);
   await f.ok({ mode: 'adopt', ...target, plan_id: cleanupPlan });
@@ -962,7 +962,7 @@ async function derivationFixture(kind='symbol',nativeType=kind.toUpperCase()) {
   const originals=sourceRows(kind,source.uuid);originals[0].props.docType=nativeType;
   const original=joinRows(originals);f.state.source=original;
   const captured=await f.ok({mode:'copy_source',...source,plan_id:derivePlan});assert.equal(captured.source,original);
-  const target=await f.create(kind);f.assets.get(identity(kind,target.libraryUuid,target.uuid)).description=`OTool plan ${derivePlan}; source: Original geometry`;
+  const target=await f.create(kind);f.assets.get(identity(kind,target.libraryUuid,target.uuid)).description=`exiaor-eda-mcp plan ${derivePlan}; source: Original geometry`;
   await f.ok({mode:'open',...target});
   const blank=joinRows([{header:{type:'DOCHEAD'},props:{uuid:target.uuid,docType:nativeType,version:'target-version'}},
     {header:{type:'CANVAS',id:'CANVAS',ticket:1},props:{originX:0,originY:0}},
@@ -1035,7 +1035,7 @@ console.log('PASS: empty-target whitelist rejects dimensions/vias/future records
 
 // Native cross-library association localization and ownership boundaries.
 const localizationPlan = 'a'.repeat(32);
-const localizationDescription = `OTool plan ${localizationPlan}; source: fixture`;
+const localizationDescription = `exiaor-eda-mcp plan ${localizationPlan}; source: fixture`;
 function crossDevice(f, kinds = ['symbol', 'footprint']) {
   const association = {};
   for (const kind of kinds) {
@@ -1119,7 +1119,7 @@ console.log('PASS: invalid post-create identity and associations never trigger m
 
 {
   const f = await fixture();
-  let tree = [{uuid:'source', name:'OTool', children:[]}, {uuid:'target', name:'OTool_eda', children:[]}];
+  let tree = [{uuid:'source', name:'Parts', children:[]}, {uuid:'target', name:'exiaor-eda-mcp', children:[]}];
   f.eda.lib_Classification.getAllClassificationTree = async () => clone(tree);
   f.eda.lib_Classification.deleteByUuid = async (_lib, uuid) => { tree = tree.filter(r=>r.uuid!==uuid); return true; };
   const asset = f.assets.get(identity('symbol','personal','existing-symbol'));
@@ -1128,7 +1128,7 @@ console.log('PASS: invalid post-create identity and associations never trigger m
   const snap = await f.ok({...p,mode:'merge_snapshot'});
   assert.equal(snap.tree.length,2);
   await f.rejected({...p,libraryUuid:'team',mode:'merge_snapshot'},/personal/i);
-  await f.rejected({...p,mode:'merge_delete_empty',uuid:'source',name:'OTool'},/not empty/i);
+  await f.rejected({...p,mode:'merge_delete_empty',uuid:'source',name:'Parts'},/not empty/i);
   asset.name = 'originalcase';
   asset.optional = undefined;
   // Preserve undefined fields exactly as the native getter does; JSON cloning
@@ -1144,7 +1144,7 @@ console.log('PASS: invalid post-create identity and associations never trigger m
   asset.name='originalcase';
   await f.ok({...p,mode:'merge_restore_name',uuid:asset.uuid,expected:{...clone(asset),optional:null},classification:destination,restored_name:'OriginalCase'});
   assert.equal(asset.name,'OriginalCase');
-  await f.ok({...p,mode:'merge_delete_empty',uuid:'source',name:'OTool'});
+  await f.ok({...p,mode:'merge_delete_empty',uuid:'source',name:'Parts'});
   assert.equal(tree.length,1);
   f.state.searchHook=()=>Array.from({length:100},()=>({...asset}));
   await f.rejected({...p,mode:'merge_snapshot'},/repeated/i);
@@ -1156,8 +1156,8 @@ console.log('PASS: personal merge rejects stale/cross-library moves, nonempty ca
   const f = await fixture(), uuid = 'old-device', creation = 'a'.repeat(32);
   const device = f.add('device', 'personal', uuid);
   device.name = 'Old socket';
-  device.description = `OTool plan ${creation}; source: fixture`;
-  device.property = {otherProperty:{'OTool Plan':creation,'OTool Origin':'custom-library'}};
+  device.description = `exiaor-eda-mcp plan ${creation}; source: fixture`;
+  device.property = {otherProperty:{'exiaor-eda-mcp Plan':creation,'exiaor-eda-mcp Origin':'custom-library'}};
   const request = {mode:'device_delete',kind:'device',libraryUuid:'personal',uuid,
     plan_id:'b'.repeat(32),creation_plan_id:creation,name:'Old socket',expected:clone(device)};
   const before = clone([...f.assets]);

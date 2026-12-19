@@ -10,8 +10,8 @@ def launch_service(settings: Settings) -> int:
     frozen = getattr(sys, 'frozen', False)
     command = ([sys.executable, 'service'] if frozen else
                [sys.executable, '-m', 'exiaor_eda_mcp', 'service'])
-    environment = {**os.environ, 'OTOOL_DATA_DIR': str(settings.directory),
-                   'OTOOL_PORT': str(settings.port)}
+    environment = {**os.environ, 'EXIAOR_EDA_MCP_DATA_DIR': str(settings.directory),
+                   'EXIAOR_EDA_MCP_PORT': str(settings.port)}
     if frozen:
         environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     if os.name == 'nt':

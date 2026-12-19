@@ -13,7 +13,7 @@ from exiaor_eda_mcp.incident_editor import IncidentEditor
 
 @pytest.fixture
 def editor(qapp, monkeypatch, tmp_path):
-    monkeypatch.setenv('OTOOL_DATA_DIR', str(tmp_path / 'data'))
+    monkeypatch.setenv('EXIAOR_EDA_MCP_DATA_DIR', str(tmp_path / 'data'))
     widget = IncidentEditor()
     widget.show()
     qapp.processEvents()

@@ -1,7 +1,7 @@
 import {commandHost} from './test-host.mjs';
 import assert from 'node:assert/strict';
 
-const marker = 'OTOOL_NATIVE_EFFECT_V1=';
+const marker = 'EXIAOR_EDA_MCP_NATIVE_EFFECT_V1=';
 async function run(options = {}) {
   const path = options.path ?? 'sch_PrimitiveComponent.create';
   const [owner, method] = path.split('.');

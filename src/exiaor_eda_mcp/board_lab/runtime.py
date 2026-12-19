@@ -7,7 +7,7 @@ import sys
 
 
 def runtime_root() -> Path:
-    if configured := os.environ.get('OTOOL_LAB_RUNTIME_DIR'):
+    if configured := os.environ.get('EXIAOR_EDA_MCP_LAB_RUNTIME_DIR'):
         return Path(configured).expanduser().resolve()
     if getattr(sys, 'frozen', False):
         app = Path(sys.executable).resolve().parent

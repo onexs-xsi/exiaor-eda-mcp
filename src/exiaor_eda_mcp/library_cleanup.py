@@ -8,6 +8,7 @@ import base64
 import binascii
 from copy import deepcopy
 
+from .library_identity import matches_schema, has_marker
 from .store import now
 
 
@@ -140,8 +141,8 @@ async def remove_test_assets(workflows, p):
     """
     key = p['plan_id']
     plan = workflows.library_saved_plan(key)
-    if not isinstance(plan.get('spec', {}).get('name'), str) or not plan['spec']['name'].casefold().startswith('otool_test_'):
-        raise ValueError('Cleanup is restricted to OTool_Test_ creation plans')
+    if not isinstance(plan.get('spec', {}).get('name'), str) or not plan['spec']['name'].casefold().startswith(('exiaor-eda-mcp_test_', 'otool_test_')):
+        raise ValueError('Cleanup is restricted to exiaor-eda-mcp_Test_ creation plans')
     original = workflows.store.library_run(key)
     if (not isinstance(original, dict) or original.get('plan_id') != key
             or original.get('library_uuid') != plan['library_uuid']
@@ -161,8 +162,8 @@ async def remove_test_assets(workflows, p):
         # Do not retire the creation plan: explicit creation recovery may still
         # reconcile an already-created tagged object with its missing UUID.
         raise ValueError('A previous create outcome has no recorded asset UUID; recover or inspect its identity before cleanup')
-    cleanup = receipt.setdefault('cleanup', {'schema': 'otool-library-cleanup-v1', 'assets': {}, 'started_at': now()})
-    if cleanup.get('schema') != 'otool-library-cleanup-v1' or not isinstance(cleanup.get('assets'), dict):
+    cleanup = receipt.setdefault('cleanup', {'schema': 'exiaor-eda-mcp-library-cleanup-v1', 'assets': {}, 'started_at': now()})
+    if not matches_schema(cleanup.get('schema'), 'exiaor-eda-mcp-library-cleanup-v1') or not isinstance(cleanup.get('assets'), dict):
         raise ValueError('Invalid cleanup journal')
     if set(cleanup['assets']) - set(identities):
         raise ValueError('Cleanup targets changed after the journal was recorded')
@@ -245,8 +246,7 @@ async def remove_test_assets(workflows, p):
                 confirmed(identity, 'already_absent')
                 continue
             meta = _metadata(await workflows.library_api(p, 'get', **identity), identity)
-            marker = f'OTool plan {key}; source:'
-            if not isinstance(meta.get('description'), str) or marker not in meta['description']:
+            if not has_marker(meta.get('description'), key, plan):
                 raise ValueError('Recorded asset no longer has this creation plan\'s ownership marker')
             # Native adoption independently verifies the marker and binds the exact
             # identity to the current extension runtime's owned-asset set.

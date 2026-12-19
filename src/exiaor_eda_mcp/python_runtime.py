@@ -21,7 +21,7 @@ REQUIRED_FILES = frozenset({'python.exe', 'python315.dll', 'python315.zip',
                             'python315._pth', 'LICENSE.txt'})
 # The application worker is verified by the application release manifest. It is
 # not part of the unmodified, hash-pinned upstream CPython distribution.
-APPLICATION_FILES = frozenset({'otool_worker.py'})
+APPLICATION_FILES = frozenset({'exiaor_eda_mcp_worker.py'})
 LIMITS = {
     'timeout_seconds': 60, 'min_timeout_seconds': 1, 'max_timeout_seconds': 300,
     'concurrent_executions': 2, 'source_bytes': 128 * 1024,
@@ -37,7 +37,7 @@ LIMITS = {
 def runtime_directory() -> Path:
     if getattr(sys, 'frozen', False):
         return Path(sys.executable).resolve().parent / 'python'
-    return Path(__file__).resolve().parents[2] / '.otool' / 'python'
+    return Path(__file__).resolve().parents[2] / '.exiaor-eda-mcp' / 'python'
 
 
 def file_sha256(path: Path) -> str:
@@ -109,7 +109,7 @@ def runtime_info() -> dict:
               'backend_version': __version__, 'executable': str(executable),
               'path': str(executable), 'directory': str(directory),
               'implementation': 'CPython', 'architecture': ARCHITECTURE,
-              'modules': [], 'sdk': {'name': 'otool', 'context': 'python_execute'},
+              'modules': [], 'sdk': {'name': 'exiaor_eda_mcp', 'context': 'python_execute'},
               'limits': dict(LIMITS), 'integrity': integrity, 'error': None}
     if not integrity['valid']:
         report['error'] = 'Bundled Python runtime is missing or failed integrity verification'

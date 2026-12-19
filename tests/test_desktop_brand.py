@@ -43,7 +43,7 @@ def test_workbench_pages_titles_and_tooltips_use_current_name(ui, app):
     from PySide6.QtWidgets import QWidget
     for widget in [window, *window.findChildren(QWidget)]:
         for text in (widget.windowTitle(), widget.toolTip(), widget.accessibleName()):
-            assert 'OTool ' not in text and 'OTool ·' not in text
+            assert 'otool' not in text.casefold()
     assert any('官方 CLI' in label.text() for label in window.findChildren(QLabel))
     assert not any('配对' in label.text() for label in window.findChildren(QLabel))
     window._result_dialogs[-1].close()

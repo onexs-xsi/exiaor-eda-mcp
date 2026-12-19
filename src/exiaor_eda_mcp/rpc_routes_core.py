@@ -42,7 +42,7 @@ def _status(service: Any, _p: dict[str, Any]):
         'capabilities': {
             'jobs': [op for op in sorted(service.jobs.allowed) if service.operation_enabled(op)],
             'persistent_timings': True, 'bounded_responses': True,
-            'component_inspect': True, 'component_transform_plan': True, 'net_policy': 'otool-ascii-uppercase-v1',
+            'component_inspect': True, 'component_transform_plan': True, 'net_policy': 'exiaor-eda-mcp-ascii-uppercase-v1',
         },
         'sessions': [{
             'id': k, 'instance_id': v.get('instance_id'), 'document': v.get('document'),

@@ -13,7 +13,7 @@ PLAN = 'a' * 32
 class Workflows:
     def __init__(self, tmp_path, *, kind='device'):
         self.store = Store(tmp_path)
-        spec = {'name': 'OTool_Test_cleanup', 'kind': kind}
+        spec = {'name': 'exiaor-eda-mcp_Test_cleanup', 'kind': kind}
         if kind in ('device', 'symbol'):
             spec['symbol'] = {}
         if kind in ('device', 'footprint'):
@@ -25,7 +25,7 @@ class Workflows:
             'library_uuid': 'personal', 'state': 'created', 'assets': assets})
         self.objects = {}
         for identity in assets.values():
-            self.add(identity, description=f'OTool plan {PLAN}; source: fixture')
+            self.add(identity, description=f'exiaor-eda-mcp plan {PLAN}; source: fixture')
         self.calls = []
         self.delete_behavior = {}
         self.exists_behavior = {}
@@ -33,7 +33,7 @@ class Workflows:
         self.export_behavior = None
 
     def add(self, identity, **extra):
-        value = {**identity, 'name': 'OTool_Test_cleanup', 'association': {}, **extra}
+        value = {**identity, 'name': 'exiaor-eda-mcp_Test_cleanup', 'association': {}, **extra}
         self.objects[(identity['kind'], identity['libraryUuid'], identity['uuid'])] = value
 
     def library_saved_plan(self, key):
@@ -59,7 +59,7 @@ class Workflows:
         if mode == 'get':
             return deepcopy(self.objects[key])
         if mode == 'adopt':
-            assert f'OTool plan {PLAN}; source:' in self.objects[key]['description']
+            assert f'exiaor-eda-mcp plan {PLAN}; source:' in self.objects[key]['description']
             return {k: args[k] for k in ('kind', 'libraryUuid', 'uuid')}
         if mode == 'export':
             if self.export_behavior is not None:
@@ -319,7 +319,7 @@ async def test_recorded_project_copies_are_independently_owned_and_backed_up(wor
     receipt['project_copies'] = [{'libraryUuid': 'test-project', 'assets': copied}]
     w.store.library_run(PLAN, receipt)
     for identity in copied.values():
-        w.add(identity, description=f'OTool plan {PLAN}; source: fixture')
+        w.add(identity, description=f'exiaor-eda-mcp plan {PLAN}; source: fixture')
     result = await run(w)
     assert result['state'] == 'deleted' and len(result['cleanup']['assets']) == 6
     deletes = [args for mode, args in w.calls if mode == 'delete']

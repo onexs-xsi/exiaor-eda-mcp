@@ -23,7 +23,7 @@ def fixture():
     return [
         {'id': 'name', 'kind': 'text', 'parent_id': 'port', 'x': 310, 'y': 300,
          'bbox': {'minX': 310, 'maxX': 380, 'minY': 295, 'maxY': 305},
-         'text': 'OTOOL_TEST_B', 'movable': True},
+         'text': 'EXIAOR_EDA_MCP_TEST_B', 'movable': True},
         {'id': 'ground-pin', 'kind': 'pin', 'points': [[335, 300], [335, 290]]},
         {'id': 'wire', 'kind': 'wire', 'points': [[315, 300], [335, 300]]},
     ]

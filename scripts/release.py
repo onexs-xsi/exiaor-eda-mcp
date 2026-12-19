@@ -23,13 +23,13 @@ def main():
     if args.action == 'list':
         versions = [p for p in folder.glob('*') if p.is_dir() and re.fullmatch(r'\d+\.\d+\.\d+', p.name)]
         for path in sorted(versions, key=lambda p: tuple(map(int, p.name.split('.'))), reverse=True):
-            print(path.name, 'desktop' if (path / 'OToolEDA/desktop-release.json').exists() else 'partial')
+            print(path.name, 'desktop' if any(path.glob('*/desktop-release.json')) else 'partial')
         return
     version = tomllib.loads((ROOT / 'pyproject.toml').read_text('utf-8'))['project']['version']
     if not re.fullmatch(r'\d+\.\d+\.\d+', version):
         parser.error('Expected a numeric release version')
     output = folder / version
-    if (output / 'OToolEDA').exists():
+    if (output / 'exiaor-eda-mcp').exists() or any(output.glob('*/desktop-release.json')):
         parser.error('This desktop version already exists. Build in a clean checkout or increment the version.')
     ext = ROOT / 'extension'
     npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')

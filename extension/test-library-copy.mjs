@@ -50,7 +50,7 @@ for (const kind of ['symbol', 'footprint']) {
   const copied = await f.run(input(kind)); assert.equal(copied.ok, true, copied.error);
   assert.deepEqual(clone(copied.result), { kind, uuid: 'new-copy', libraryUuid: 'personal' });
   assert.deepEqual(f.mutations[0], ['copy', kind, 'source', 'system', 'personal', input(kind).classification, 'Copied native asset']);
-  const description = `OTool plan ${plan}; source: Original native library export`;
+  const description = `exiaor-eda-mcp plan ${plan}; source: Original native library export`;
   const marked = await f.run({ mode: 'copy_mark', ...copied.result, plan_id: plan, description });
   assert.equal(marked.ok, true, marked.error);
   assert.deepEqual(f.mutations[1], ['mark', kind, 'new-copy', 'personal', undefined, {}, description]);
@@ -79,14 +79,14 @@ for (const copyResult of [null, undefined, false, '', 'x'.repeat(129), 'bad iden
 console.log('PASS: device copies, invalid scope/reference/classification/name and unconfirmed copy identities fail without mutation replay.');
 
 for (const patch of [{ uuid: 'source', libraryUuid: 'system' }, { plan_id: 'b'.repeat(31) },
-  { description: 'Unrelated description' }, { description: `OTool plan ${plan}; source: ` + 'x'.repeat(256) }]) {
+  { description: 'Unrelated description' }, { description: `exiaor-eda-mcp plan ${plan}; source: ` + 'x'.repeat(256) }]) {
   const f = await fixture(), copied = await f.run(input('symbol'));
-  const result = await f.run({ mode: 'copy_mark', ...copied.result, plan_id: plan, description: `OTool plan ${plan}; source: Fixture`, ...patch });
+  const result = await f.run({ mode: 'copy_mark', ...copied.result, plan_id: plan, description: `exiaor-eda-mcp plan ${plan}; source: Fixture`, ...patch });
   assert.equal(result.ok, false); assert.equal(f.mutations.length, 1); f.stop();
 }
 {
   const f = await fixture({ markAccepted: false }), copied = await f.run(input('footprint'));
-  const result = await f.run({ mode: 'copy_mark', ...copied.result, plan_id: plan, description: `OTool plan ${plan}; source: Fixture` });
+  const result = await f.run({ mode: 'copy_mark', ...copied.result, plan_id: plan, description: `exiaor-eda-mcp plan ${plan}; source: Fixture` });
   assert.equal(result.ok, false); assert.match(result.error, /did not confirm/); assert.equal(f.mutations.length, 2); f.stop();
 }
 console.log('PASS: copy marker writes require target ownership and exact bounded plan provenance; uncertain metadata writes are never repeated.');

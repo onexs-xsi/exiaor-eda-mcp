@@ -85,8 +85,8 @@ async def test_frozen_service_autostart_uses_executable_subcommand_and_fresh_env
     monkeypatch.setattr(transport, 'connect', connect)
     monkeypatch.setattr(transport.asyncio, 'sleep', sleep)
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
-    monkeypatch.setenv('OTOOL_DATA_DIR', 'wrong inherited profile')
-    monkeypatch.setenv('OTOOL_PORT', '999')
+    monkeypatch.setenv('EXIAOR_EDA_MCP_DATA_DIR', 'wrong inherited profile')
+    monkeypatch.setenv('EXIAOR_EDA_MCP_PORT', '999')
     if os.name == 'nt':
         def launch(command, environment, directory):
             calls.append((command, {'env': environment}))
@@ -101,9 +101,9 @@ async def test_frozen_service_autostart_uses_executable_subcommand_and_fresh_env
     await transport.request(Settings(tmp_path, 1234, 'test-token'), 'status')
     assert calls[0][0] == [sys.executable, 'service']
     assert calls[0][1]['env']['PYINSTALLER_RESET_ENVIRONMENT'] == '1'
-    assert calls[0][1]['env']['OTOOL_DATA_DIR'] == str(tmp_path)
-    assert calls[0][1]['env']['OTOOL_PORT'] == '1234'
-    assert os.environ['OTOOL_DATA_DIR'] == 'wrong inherited profile'
+    assert calls[0][1]['env']['EXIAOR_EDA_MCP_DATA_DIR'] == str(tmp_path)
+    assert calls[0][1]['env']['EXIAOR_EDA_MCP_PORT'] == '1234'
+    assert os.environ['EXIAOR_EDA_MCP_DATA_DIR'] == 'wrong inherited profile'
 
 
 @pytest.mark.asyncio

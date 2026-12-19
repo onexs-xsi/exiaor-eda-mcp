@@ -15,7 +15,7 @@ def _load():
     path = (module / 'data' if getattr(sys, 'frozen', False)
             else module.parents[1] / 'lab_runtime' / 'benchmarks' / 'cpu') / 'pcb-grid-search.dll'
     try:
-        engine = ctypes.CDLL(str(path)).otool_pcb_grid_search
+        engine = ctypes.CDLL(str(path)).exiaor_eda_mcp_pcb_grid_search
     except (OSError, AttributeError):
         return None
     number, pointer, real = ctypes.c_int, ctypes.c_void_p, ctypes.c_float

@@ -3,7 +3,7 @@ import json
 import re
 
 
-MARKER = 'OTOOL_NATIVE_EFFECT_V1='
+MARKER = 'EXIAOR_EDA_MCP_NATIVE_EFFECT_V1='
 _ID = re.compile(r'[A-Za-z0-9_-]{1,128}\Z')
 _CREATE = re.compile(r'(?:sch|pcb)_Primitive[A-Za-z]{1,48}\.create\Z')
 _FIELDS = {'primitive_id', 'api_path', 'expected_document_id', 'observed_document_id'}

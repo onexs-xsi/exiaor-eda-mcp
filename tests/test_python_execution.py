@@ -25,7 +25,7 @@ async def finished(runner, code, **parameters):
 
 
 async def test_python_json_unicode_and_print_do_not_corrupt_tool_protocol(runner):
-    value = await finished(runner, 'print("中文输出")\nr = otool.call("eda_sessions")\nresult = {"n": inputs["n"] * 2, "version": r["version"]}',
+    value = await finished(runner, 'print("中文输出")\nr = exiaor_eda_mcp.call("eda_sessions")\nresult = {"n": inputs["n"] * 2, "version": r["version"]}',
                            inputs={'n': 21}, allowed_tools=['eda_sessions'])
     assert value['state'] == 'completed'
     assert value['result']['n'] == 42
@@ -149,19 +149,19 @@ async def test_python_preflight_validates_tool_names_and_cannot_bypass_capacity(
 
 
 async def test_tool_allowlist_and_reserved_identity_cannot_be_bypassed(runner):
-    denied = await finished(runner, 'result = otool.call("eda_sessions")')
+    denied = await finished(runner, 'result = exiaor_eda_mcp.call("eda_sessions")')
     assert denied['state'] == 'failed' and 'allowed_tools' in denied['error']
-    spoofed = await finished(runner, 'result = otool.call("eda_sessions", _client={"id":"other"})', allowed_tools=['eda_sessions'])
+    spoofed = await finished(runner, 'result = exiaor_eda_mcp.call("eda_sessions", _client={"id":"other"})', allowed_tools=['eda_sessions'])
     assert spoofed['state'] == 'failed' and 'internal' in spoofed['error'].lower()
     with pytest.raises(ValueError, match='recursive'):
         await runner.submit({'code': '', 'allowed_tools': ['python_execute']}, OWNER)
 
 
 async def test_sdk_reuses_existing_schema_and_original_owner(runner):
-    result = await finished(runner, 'result = otool.call("artifact_slice", artifact_id="missing", limit=9000)', allowed_tools=['artifact_slice'])
+    result = await finished(runner, 'result = exiaor_eda_mcp.call("artifact_slice", artifact_id="missing", limit=9000)', allowed_tools=['artifact_slice'])
     assert result['state'] == 'failed'
     assert result['calls'][0]['state'] == 'failed'
-    schema = await finished(runner, 'result = otool.schema("eda_sessions")', allowed_tools=['eda_sessions'])
+    schema = await finished(runner, 'result = exiaor_eda_mcp.schema("eda_sessions")', allowed_tools=['eda_sessions'])
     assert schema['result']['name'] == 'eda_sessions'
 
 
@@ -176,7 +176,7 @@ async def test_cancel_preserves_in_flight_tool_receipt(runner):
             return {'accepted': True}
         return await original(operation, parameters)
     runner.service.dispatch = dispatch
-    submitted = await runner.submit({'code': 'result = otool.call("eda_sessions")', 'allowed_tools': ['eda_sessions']}, OWNER)
+    submitted = await runner.submit({'code': 'result = exiaor_eda_mcp.call("eda_sessions")', 'allowed_tools': ['eda_sessions']}, OWNER)
     key = submitted['execution_id']
     await asyncio.wait_for(entered.wait(), 5)
     runner.cancel(key, OWNER)
@@ -214,7 +214,7 @@ async def test_real_embedded_runtime_and_service_routes(runner, monkeypatch):
     from exiaor_eda_mcp.python_runtime import runtime_executable
     monkeypatch.setattr('exiaor_eda_mcp.python_execution.runtime_executable', runtime_executable)
     service = runner.service
-    submitted = await service.dispatch('python.submit', {'code': 'import sys\nresult = {"version": list(sys.version_info[:3]), "sessions": otool.call("eda_sessions")}',
+    submitted = await service.dispatch('python.submit', {'code': 'import sys\nresult = {"version": list(sys.version_info[:3]), "sessions": exiaor_eda_mcp.call("eda_sessions")}',
                                       'allowed_tools': ['eda_sessions'], '_client': OWNER})
     await runner.tasks[submitted['execution_id']]
     result = await service.dispatch('python.status', {'execution_id': submitted['execution_id'], '_client': OWNER})
@@ -241,15 +241,15 @@ async def test_sdk_write_tool_keeps_schema_validation_and_owner(runner):
             return {'state': 'verified', 'new_net': parameters['new_net']}
         return await original(operation, parameters)
     runner.service.dispatch = dispatch
-    result = await finished(runner, 'result = otool.call("netlabel_modify", session="s", project_id="p", document_id="d", primitive_id="e1", new_net="TEST")',
+    result = await finished(runner, 'result = exiaor_eda_mcp.call("netlabel_modify", session="s", project_id="p", document_id="d", primitive_id="e1", new_net="TEST")',
                             allowed_tools=['netlabel_modify'])
     assert result['state'] == 'completed'
     assert result['result']['new_net'] == 'TEST'
     assert received == [{'session': 's', 'project_id': 'p', 'document_id': 'd', 'primitive_id': 'e1', 'new_net': 'TEST', '_client': OWNER}]
-    by_dict = await finished(runner, 'result = otool.call("netlabel_modify", {"session": "s", "project_id": "p", "document_id": "d", "primitive_id": "e1", "new_net": "DICT_OK"})',
+    by_dict = await finished(runner, 'result = exiaor_eda_mcp.call("netlabel_modify", {"session": "s", "project_id": "p", "document_id": "d", "primitive_id": "e1", "new_net": "DICT_OK"})',
                              allowed_tools=['netlabel_modify'])
     assert by_dict['state'] == 'completed' and by_dict['result']['new_net'] == 'DICT_OK'
-    mixed = await finished(runner, 'result = otool.call("netlabel_modify", {"session": "s"}, new_net="BAD")',
+    mixed = await finished(runner, 'result = exiaor_eda_mcp.call("netlabel_modify", {"session": "s"}, new_net="BAD")',
                            allowed_tools=['netlabel_modify'])
     assert mixed['state'] == 'failed' and 'TypeError' in mixed['error']
 
@@ -281,7 +281,7 @@ async def test_sdk_large_images_are_packed_after_tool_wrapper(runner, tool, oper
             return {'base64': data, 'mime': 'image/png'}
         return await original(name, parameters)
     runner.service.dispatch = dispatch
-    value = await finished(runner, 'result = otool.call(inputs["tool"], **inputs["arguments"])',
+    value = await finished(runner, 'result = exiaor_eda_mcp.call(inputs["tool"], **inputs["arguments"])',
                            inputs={'tool': tool, 'arguments': arguments}, allowed_tools=[tool])
     assert value['state'] == 'completed', value.get('error')
     content = runner.service.store.get(value['result']['artifact_id'])['content']
@@ -289,7 +289,7 @@ async def test_sdk_large_images_are_packed_after_tool_wrapper(runner, tool, oper
 
 
 async def test_sdk_unwraps_wrapped_tool_errors_and_wait_job_timeout(runner):
-    failed = await finished(runner, 'result = otool.call("artifact_slice", {"artifact_id": "nonexistent_probe"})',
+    failed = await finished(runner, 'result = exiaor_eda_mcp.call("artifact_slice", {"artifact_id": "nonexistent_probe"})',
                             allowed_tools=['artifact_slice'])
     assert failed['state'] == 'failed'
     assert failed['calls'][0]['error'].startswith('ValueError:')
@@ -312,7 +312,7 @@ async def test_sdk_unwraps_wrapped_tool_errors_and_wait_job_timeout(runner):
     runner.service.dispatch = dispatch
     timed_out = await finished(
         runner,
-        'result = otool.wait_job("job-hang", poll_seconds=0.1, timeout_seconds=0.15)',
+        'result = exiaor_eda_mcp.wait_job("job-hang", poll_seconds=0.1, timeout_seconds=0.15)',
         allowed_tools=['engineering_job_status'],
     )
     assert timed_out['state'] == 'failed' and 'Timed out waiting for job job-hang' in timed_out['error']
@@ -320,7 +320,7 @@ async def test_sdk_unwraps_wrapped_tool_errors_and_wait_job_timeout(runner):
     polls = 0
     completed = await finished(
         runner,
-        'result = otool.wait_job("job-ok", poll_seconds=0.1, timeout_seconds=5.0)',
+        'result = exiaor_eda_mcp.wait_job("job-ok", poll_seconds=0.1, timeout_seconds=5.0)',
         allowed_tools=['engineering_job_status'],
     )
     assert completed['state'] == 'completed' and completed['result']['state'] == 'finished'
@@ -342,6 +342,6 @@ async def test_sdk_formats_is_error_text_content_cleanly(runner, monkeypatch):
         return server
 
     monkeypatch.setattr(mcp_server_mod, 'create_server', wrapped_create)
-    failed = await finished(runner, 'result = otool.call("eda_sessions")', allowed_tools=['eda_sessions'])
+    failed = await finished(runner, 'result = exiaor_eda_mcp.call("eda_sessions")', allowed_tools=['eda_sessions'])
     assert failed['state'] == 'failed'
     assert failed['calls'][0]['error'] == 'RuntimeError: Clean domain error'

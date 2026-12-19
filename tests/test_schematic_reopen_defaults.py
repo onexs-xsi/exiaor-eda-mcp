@@ -65,7 +65,7 @@ def test_refuse_unproven_changes(stored, case):
 @pytest.mark.parametrize('field', [None, 'value', 'x', 'keyVisible', 'key', 'zIndex'])
 def test_only_unpositioned_generated_identity_may_serialize_its_placeholder_as_null(field):
     from exiaor_eda_mcp.schematic_reopen_defaults import _disk_match
-    old = dict(key='Unique ID', value='otool_'+'d'*32, zIndex=-5, x=None, y=None, keyVisible=None)
+    old = dict(key='Unique ID', value='exiaor_eda_mcp_'+'d'*32, zIndex=-5, x=None, y=None, keyVisible=None)
     if field:
         old[field] = dict(value='foreign', x=0, keyVisible=True, key='Name', zIndex=5)[field]
     stored = dict(old, zIndex=None, yAxisDirection='up')
@@ -115,7 +115,7 @@ def test_replaced_device_template_layers_do_not_mask_other_changes(case):
     component = dict(partId='unit', attrs=dict(DeviceName=json.dumps(dict(uuid=ref['uuid'], name='R0603', source=''))))
     before = dict(dev=dict(key='Device', value='', zIndex=5), sym=dict(key='Symbol', value='6'*16, zIndex=8),
                   ref=dict(key='Designator', value='R1', x=20, y=-30, zIndex=9),
-                  uid=dict(key='Unique ID', value='otool_'+'0'*32, zIndex=11),
+                  uid=dict(key='Unique ID', value='exiaor_eda_mcp_'+'0'*32, zIndex=11),
                   name=dict(key='Name', value=None, x=20, y=-10, zIndex=10, strikeout=False))
     before = {k:dict(v, parentId='r') for k,v in before.items()}
     after = {k:dict(v, strikeout=False) for k,v in before.items()}

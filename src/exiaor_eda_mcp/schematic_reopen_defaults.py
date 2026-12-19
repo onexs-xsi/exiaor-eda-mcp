@@ -38,7 +38,7 @@ def _disk_match(old, stored):
     # serializes it, the original -5 placeholder is stored as explicit null.
     if (old.get('key') == 'Unique ID' and old.get('zIndex') == -5
             and 'zIndex' in data and data['zIndex'] is None
-            and isinstance(old.get('value'), str) and re.fullmatch(r'otool_[a-f0-9]{32}', old['value'])
+            and isinstance(old.get('value'), str) and re.fullmatch(r'(?:exiaor_eda_mcp|otool)_[a-f0-9]{32}', old['value'])
             and all(old.get(f) is None for f in ('x', 'y', 'keyVisible', 'valueVisible'))):
         data['zIndex'] = -5
     return fingerprint(data) == fingerprint(old)

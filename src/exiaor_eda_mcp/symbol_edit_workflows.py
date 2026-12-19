@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from .library_identity import matches_schema
 from .jobs import JobCancelled
 from .library_export import inspect_library_export
 from .selection_models import Model
@@ -20,7 +21,7 @@ from .text_patch import source_records
 from .editor_previews import is_read_only_preview
 
 
-SCHEMA = 'otool-symbol-edit-plan-v1'
+SCHEMA = 'exiaor-eda-mcp-symbol-edit-plan-v1'
 ELECTRICAL = ('IN', 'OUT', 'BI', 'Passive', 'Open Collector', 'Open Emitter',
               'Power', 'Ground', 'HIZ', 'Terminator', 'Undefined')
 # Official native PIN format documents only these four numeric codes. Never
@@ -471,7 +472,7 @@ async def plan(w, p):
 
 def saved(w, key):
     record = w.store.get(key)
-    if record.get('schema') != SCHEMA or record.get('plan_hash') != fingerprint({k: v for k, v in record.items() if k != 'plan_hash'}):
+    if not matches_schema(record.get('schema'), SCHEMA) or record.get('plan_hash') != fingerprint({k: v for k, v in record.items() if k != 'plan_hash'}):
         raise ValueError('Invalid saved symbol edit plan')
     return record
 

@@ -121,9 +121,9 @@ async def test_existing_supplier_is_captured_without_inventing_one_and_checked_a
 def test_shared_profile_ignores_packaged_appdata_and_requires_explicit_migration(tmp_path,monkeypatch):
     monkeypatch.setenv('USERPROFILE',str(tmp_path/'user'))
     monkeypatch.setenv('LOCALAPPDATA',str(tmp_path/'isolated'))
-    monkeypatch.delenv('OTOOL_DATA_DIR',raising=False)
+    monkeypatch.delenv('EXIAOR_EDA_MCP_DATA_DIR',raising=False)
     legacy=tmp_path/'isolated'/'OTool'/'JLCEDA';legacy.mkdir(parents=True);(legacy/'token').write_text('private')
-    assert default_directory()==tmp_path/'user'/'.otool'/'jlceda'
+    assert default_directory()==tmp_path/'user'/'.exiaor-eda-mcp'/'jlceda'
     with pytest.raises(RuntimeError,match='migrate-profile'):settings()
     assert not default_directory().exists()
     assert 'private' not in repr(Settings(legacy,18767,'private'))
@@ -158,3 +158,22 @@ def test_finished_is_not_acceptance_and_drc_counts_remain_counts():
     assert jobs.status('j')['acceptance']=='needs_review'
     summary=drc_summary(row['result']['drc'])
     assert summary['warnings']==9 and summary['detail_level']=='summary_only' and not summary['fully_accepted']
+
+
+def test_rename_shared_profile_offline_keeps_identity_and_consent(tmp_path, monkeypatch):
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    monkeypatch.delenv('EXIAOR_EDA_MCP_DATA_DIR', raising=False)
+    source = tmp_path / '.otool' / 'jlceda'
+    source.mkdir(parents=True)
+    (source / 'token').write_text('fixture')
+    (source / 'profile.json').write_text('{"schema":1,"profile_id":"preserved"}')
+    with pytest.raises(RuntimeError, match='migrate-profile'):
+        settings()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    report = migrate_profile(port=port)
+    assert report['profile_id'] == 'preserved'
+    assert (source / 'token').is_file()
+    assert settings().token == 'fixture'
+    assert not (default_directory() / 'usage-consent-v2').exists()

@@ -1,6 +1,7 @@
 """Create isolated native library assets, journal every mutation, then verify reopening."""
 import base64
 from copy import deepcopy
+from .library_identity import matches_schema, PLAN_SCHEMA, plan_owner
 from .library_classification import classification_matches
 import hashlib
 import math
@@ -33,7 +34,7 @@ def bounded_native_text(value,limit=255,suffix='...'):
     return ''.join(result)+suffix
 
 
-def native_library_metadata(plan_id,spec):
+def native_library_metadata(plan_id,spec,plan=None):
     """Fit native 255-unit fields while preserving complete provenance in the plan.
 
     V3's device validator counts JavaScript string length.  Our full local spec
@@ -42,7 +43,8 @@ def native_library_metadata(plan_id,spec):
     source=spec['source'];description=spec['description']
     utf16_length(source);utf16_length(description)
     digest=hashlib.sha256(source.encode('utf-8')).hexdigest()
-    marker=f'OTool plan {plan_id}; source: '
+    owner=plan_owner(plan or {})
+    marker=f'{owner} plan {plan_id}; source: '
     original=description+'\n'+marker+source
     compact=utf16_length(original)>255
     if compact:
@@ -56,8 +58,8 @@ def native_library_metadata(plan_id,spec):
         if remaining>=4:native_description=bounded_native_text(description,remaining)+'\n'+native_description
     else:native_description=original
     native_source=bounded_native_text(source,suffix=f'... [full source in plan {plan_id}]')
-    properties={'OTool Origin':'custom-library','OTool Plan':plan_id,'OTool Source':native_source,
-                'OTool Source SHA256':digest}
+    properties={f'{owner} Origin':'custom-library',f'{owner} Plan':plan_id,f'{owner} Source':native_source,
+                f'{owner} Source SHA256':digest}
     if utf16_length(native_description)>255 or any(utf16_length(v)>255 for v in properties.values()):
         raise ValueError('Native library metadata exceeds its 255-unit limit')
     return {'description':native_description,'other_property':properties,'source_text_sha256':digest,
@@ -326,7 +328,7 @@ class LibraryWorkflows:
         blockers=host_blockers(spec)
         library=p.get('library_uuid') or self.store.library_preference('last_library')
         if not isinstance(library,str) or not library:raise ValueError('Select a target library UUID using library_libraries')
-        plan={'schema':'otool-library-v1','library_uuid':library,'spec':spec,'input_spec':deepcopy(p['spec']),
+        plan={'schema':PLAN_SCHEMA,'library_uuid':library,'spec':spec,'input_spec':deepcopy(p['spec']),
               'pad_shape_contract':PAD_SHAPE_CONTRACT,
               'spec_hash':fingerprint(spec),'created_at':now(),'state':'planned',
               'symbol_design_review':review_symbol(spec),
@@ -345,7 +347,7 @@ class LibraryWorkflows:
 
     def library_saved_plan(self,key):
         plan=self.store.get(key)
-        if plan.get('schema')!='otool-library-v1' or fingerprint(plan.get('spec'))!=plan.get('spec_hash'):
+        if not matches_schema(plan.get('schema'), PLAN_SCHEMA) or fingerprint(plan.get('spec'))!=plan.get('spec_hash'):
             raise ValueError('Invalid library plan artifact')
         from .library_regions import accepted_host_plan
         return accepted_host_plan(plan,self.store.library_run(key))
@@ -360,7 +362,7 @@ class LibraryWorkflows:
         from PySide6.QtSvg import QSvgRenderer
         os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
         _preview_app=QGuiApplication.instance() or QGuiApplication([])
-        family=getattr(_preview_app,'_otool_library_preview_family',None)
+        family=getattr(_preview_app,'_exiaor_eda_mcp_library_preview_family',None)
         if family is None:
             # Qt's offscreen platform on Windows starts with no system fonts.
             # Register a CJK font explicitly; it also covers Latin and numbers.
@@ -379,7 +381,7 @@ class LibraryWorkflows:
                 family=next((name for name in ('Microsoft YaHei','Noto Sans CJK SC','WenQuanYi Zen Hei','DejaVu Sans','Arial') if name in available),None)
                 if family is None and available:family=available[0]
             if family is None:raise ValueError('No font is available to render readable library labels')
-            _preview_app._otool_library_preview_family=family
+            _preview_app._exiaor_eda_mcp_library_preview_family=family
         document=ElementTree.fromstring(preview_svg(plan['spec']))
         for label in document.iter('{http://www.w3.org/2000/svg}text'):
             label.set('font-family',family)
@@ -470,7 +472,7 @@ class LibraryWorkflows:
             raise ValueError('accept_native_via_limit must be boolean')
         if p.get('accept_native_via_limit'):
             key=p['plan_id']; original=self.store.get(key)
-            if original.get('schema')!='otool-library-v1' or fingerprint(original.get('spec'))!=original.get('spec_hash'):
+            if not matches_schema(original.get('schema'), PLAN_SCHEMA) or fingerprint(original.get('spec'))!=original.get('spec_hash'):
                 raise ValueError('Invalid library plan artifact')
             previous=self.store.library_run(key)
             if not (previous or {}).get('native_limitations') and ('device' in (previous or {}).get('attempted_creates',[]) or (previous or {}).get('stage')=='creating_device'):
@@ -508,7 +510,7 @@ class LibraryWorkflows:
         if spec.get('copy_from'):
             from .library_copy import apply_library_copy
             return await apply_library_copy(self,p,plan,previous)
-        native_metadata=native_library_metadata(key,spec)
+        native_metadata=native_library_metadata(key,spec,plan)
         current=await self.library_api(p,'current')
         selected=await self.library_api(p,'libraries')
         valid={v.get('uuid') for v in selected.get('libraries',[]) if isinstance(v,dict)} | {selected.get('personal_library')}

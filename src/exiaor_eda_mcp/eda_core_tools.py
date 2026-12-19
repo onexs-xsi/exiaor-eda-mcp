@@ -18,7 +18,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='jobs', annotations=write, structured_output=True)
     async def engineering_workflow_submit(session: str, project_id: str, document_id: str, steps: Annotated[list[WorkflowStep], Field(min_length=1, max_length=20)]) -> dict[str, Any]:
-        """Persist a bounded single-document sequence and return job_id. Read otool_guidance(workflow) for step/reference schema; use engineering_job_status/steps. No automatic write replay."""
+        """Persist a bounded single-document sequence and return job_id. Read exiaor_eda_mcp_guidance(workflow) for step/reference schema; use engineering_job_status/steps. No automatic write replay."""
         from .sequences import validate
         parameters = validate(dict(session=session, project_id=project_id, document_id=document_id, steps=[payload(step) for step in steps]))
         return await request(settings, 'job.submit', {'operation': 'workflow.run', 'parameters': parameters})
@@ -243,7 +243,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='recovery', annotations=create, structured_output=True)
     async def eda_test_fixture_create(session: str, project_id: str, name: str) -> dict[str, Any]:
-        """Create a disposable board/schematic/PCB in the exact project authorized by local test-scope.json. The fixture label must start OTool_Test_. Use the returned board_name and document IDs. Projects with Panels and known affected EDA builds keep the host-generated board name."""
+        """Create a disposable board/schematic/PCB in the exact project authorized by local test-scope.json. The fixture label must start exiaor-eda-mcp_Test_. Use the returned board_name and document IDs. Projects with Panels and known affected EDA builds keep the host-generated board name."""
         return await request(settings, 'job.submit', {'operation': 'lab.fixture_create', 'parameters': dict(session=session, project_id=project_id, name=name)})
 
     @registrar.tool(domain='recovery', annotations=write, structured_output=True)

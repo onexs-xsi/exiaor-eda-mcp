@@ -31,7 +31,8 @@ def test_cli_entry_is_slim_and_delegates_to_runtime_modules():
     assert "from './runtime/context'" in text
     assert "from './runtime/action-router'" in text
     assert 'dispatchAction(context, request)' in text
-    assert 'createCommandContext(state, p, project, version)' in text
+    assert 'const readOnly = isReadOnlyRequest(request)' in text
+    assert 'createCommandContext(state, p, project, version, readOnly)' in text
     assert 'createNativeInvoker(context)' in (RUNTIME_DIR / 'command-context.ts').read_text('utf-8')
     assert 'SUPPORTED_ACTIONS.includes(request.action)' in text
     assert 'sys_WebSocket' not in text

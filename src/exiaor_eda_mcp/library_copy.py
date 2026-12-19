@@ -162,7 +162,7 @@ async def apply_library_copy(workflows,p,plan,previous=None):
     minimum=(0,1,37) if derived else (0,1,36)
     if version(peer.get('version','0.0.0'))<minimum:
         raise ValueError(f'Native library copy requires EDA runtime {".".join(map(str,minimum))} or newer')
-    native_metadata=native_library_metadata(key,spec)
+    native_metadata=native_library_metadata(key,spec,plan)
     selected=await workflows.library_api(p,'libraries')
     if selected.get('personal_library')!=library:
         raise ValueError('Native copy target must be the explicitly selected personal library')

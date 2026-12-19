@@ -82,10 +82,10 @@ def main():
             if json.loads(stream.readline(MAX_MESSAGE + 1)).get('ok') is not True:
                 raise RuntimeError('EXIAOR broker authentication failed')
             sdk = ExiaorSDK(stream)
-            namespace = {'__name__': '__main__', '__file__': '<otool-python>', 'otool': sdk,
+            namespace = {'__name__': '__main__', '__file__': '<exiaor-eda-mcp-python>', 'exiaor_eda_mcp': sdk,
                          'inputs': bootstrap['inputs'], 'artifacts': bootstrap['artifacts'], 'result': None}
             try:
-                exec(compile(bootstrap['code'], '<otool-python>', 'exec'), namespace)
+                exec(compile(bootstrap['code'], '<exiaor-eda-mcp-python>', 'exec'), namespace)
                 result = namespace.get('result')
                 try:
                     raw = json.dumps(result, ensure_ascii=False, allow_nan=False).encode('utf-8')

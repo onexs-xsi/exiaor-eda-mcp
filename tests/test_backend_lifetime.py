@@ -28,7 +28,7 @@ async def test_service_survives_autostarting_sdk_client_exit(tmp_path, monkeypat
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
     settings = Settings(profile, port, 'isolated-lifetime-test')
-    environment = {**os.environ, 'EXIAOR_CLI_OFFLINE':'1', 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'OTOOL_DATA_DIR': str(profile), 'OTOOL_PORT': str(port)}
+    environment = {**os.environ, 'EXIAOR_CLI_OFFLINE':'1', 'EXIAOR_TELEMETRY':'0', 'EXIAOR_UPDATE_CHECK':'0', 'EXIAOR_EDA_MCP_DATA_DIR': str(profile), 'EXIAOR_EDA_MCP_PORT': str(port)}
     pid = None
     try:
         async with Client(StdioServerParameters(

@@ -11,8 +11,8 @@ from .coordination import normalize_client
 
 
 _PROCESS_CLIENT = normalize_client({
-    'id': os.environ.get('OTOOL_CLIENT_ID') or ('mcp-' + uuid4().hex),
-    'name': os.environ.get('OTOOL_CLIENT_NAME') or f'EDA client (PID {os.getpid()})',
+    'id': os.environ.get('EXIAOR_EDA_MCP_CLIENT_ID') or ('mcp-' + uuid4().hex),
+    'name': os.environ.get('EXIAOR_EDA_MCP_CLIENT_NAME') or f'EDA client (PID {os.getpid()})',
     'pid': os.getpid(),
 })
 

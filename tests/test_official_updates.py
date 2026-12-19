@@ -39,7 +39,7 @@ def test_manifest_and_release_binding(signed):
 
 def test_failed_download_and_tampered_installation(signed, tmp_path, monkeypatch):
     payload, sign = signed
-    folder = tmp_path / 'OToolEDA'
+    folder = tmp_path / 'exiaor-eda-mcp'
     folder.mkdir()
     exe = folder / 'app.exe'
     exe.write_bytes(b'good')
@@ -54,7 +54,7 @@ def test_failed_download_and_tampered_installation(signed, tmp_path, monkeypatch
         updates.download(payload, {'windows':'fixture'}, 'windows', tmp_path)
 
 
-@pytest.mark.parametrize('path', ['../escape', 'OToolEDA/../escape', 'OToolEDA/C:/app.exe', 'OToolEDA/CON'])
+@pytest.mark.parametrize('path', ['../escape', 'exiaor-eda-mcp/../escape', 'exiaor-eda-mcp/C:/app.exe', 'exiaor-eda-mcp/CON'])
 def test_reject_invalid_archives_before_extraction(path, tmp_path):
     archive = tmp_path / 'bad.zip'
     with zipfile.ZipFile(archive, 'w') as stream:
@@ -152,18 +152,18 @@ def test_cli_bundle_requires_signed_adapter_and_no_extension(signed, tmp_path, v
     verified = updates.verify_manifest(sign(payload), 'v1.0.0')
     archive = tmp_path / 'bundle.zip'
     with zipfile.ZipFile(archive, 'w') as z:
-        for exe in ('OTool-EDA.exe', 'OTool-EDA-CLI.exe'):
-            z.writestr('OToolEDA/' + exe, b'fixture')
-        z.writestr('OToolEDA/desktop-release.json', json.dumps(dict(
+        for exe in ('exiaor-eda-mcp.exe', 'exiaor-eda-mcp-cli.exe'):
+            z.writestr('exiaor-eda-mcp/' + exe, b'fixture')
+        z.writestr('exiaor-eda-mcp/desktop-release.json', json.dumps(dict(
             version='1.0.0', complete=True, handoff_protocol=1, cli_host_sha256=digest)))
-        z.writestr('OToolEDA/_internal/runtime', b'runtime')
+        z.writestr('exiaor-eda-mcp/_internal/runtime', b'runtime')
         if variant != 'missing':
-            z.writestr('OToolEDA/_internal/exiaor_eda_mcp/data/cli-host.js',
+            z.writestr('exiaor-eda-mcp/_internal/exiaor_eda_mcp/data/cli-host.js',
                        b'wrong' if variant == 'digest' else b'editor-adapter')
         if variant == 'plugin':
-            z.writestr('OToolEDA/link.eext', b'obsolete')
+            z.writestr('exiaor-eda-mcp/link.eext', b'obsolete')
     if variant == 'ok':
-        assert updates.unpack(archive, tmp_path / 'check', verified).name == 'OToolEDA'
+        assert updates.unpack(archive, tmp_path / 'check', verified).name == 'exiaor-eda-mcp'
     else:
         with pytest.raises(ValueError):
             updates.unpack(archive, tmp_path / 'check', verified)
