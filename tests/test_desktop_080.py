@@ -90,6 +90,7 @@ def test_board_lab_inspector_fits_all_tabs_and_grows_without_clipping(ui, app):
     window._apply_feature_flags({'board_lab': True})
     window.navigate(6)
     page = window.board_lab_page
+    page.workspace.open_drawer('inspect')
     splitter = page.studio.splitter
     tabs = page.studio.old_tabs
     tab_bar = tabs.tabBar()

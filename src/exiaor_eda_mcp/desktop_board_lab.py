@@ -3,10 +3,10 @@ from dataclasses import dataclass
 from math import isfinite
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtGui import QAction, QFontMetrics
 from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QListWidget, QListWidgetItem, QSizePolicy,
-    QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .desktop import button, card, document_parameters, label
@@ -14,6 +14,7 @@ from .desktop_board_canvas import POUR_LAYERS
 from .desktop_board_library import BoardChoiceList, mirror_list_entry
 from .desktop_board_tools import WorkspaceCanvas as BoardCanvas
 from .desktop_board_studio import BoardStudio
+from .desktop_board_workspace import BoardWorkspace
 from .desktop_board_iterations import PREFIX as EXPERIMENT_OPERATION, RoutingPanel
 from .desktop_board_sandbox import BoardSandbox
 from .desktop_interaction import action_state
@@ -93,29 +94,34 @@ class BoardLabPage(QWidget):
         self._state_timer.timeout.connect(self.state_changed.emit)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(8)
-        self.feedback = label("打开 PCB 标签页后可采集新镜像。", "muted")
-        self.feedback.setMinimumHeight(26)
-        outer.addWidget(self.feedback)
+        outer.setSpacing(0)
+        self.feedback = label("", "boardFeedback")
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(8)
-
-        source, pane = card("PCB 镜像")
-        source.setMinimumWidth(165)
-        pane.setContentsMargins(12, 10, 12, 10)
-        pane.addWidget(label("嘉立创已打开的 PCB", "tiny"))
+        splitter.setHandleWidth(5)
+        source = QStackedWidget()
+        source.setMinimumWidth(238)
+        source.setMaximumWidth(340)
+        mirrors, pane = card("PCB 镜像")
+        source.addWidget(mirrors)
+        pane.setContentsMargins(14, 14, 14, 14)
+        self.mirror_tabs = QTabWidget()
+        self.mirror_tabs.setAccessibleName("镜像来源")
+        pane.addWidget(self.mirror_tabs, 1)
+        for title in ("已保存", "从 EDA 采集"):
+            tab = QWidget()
+            QVBoxLayout(tab).setContentsMargins(0, 8, 0, 0)
+            self.mirror_tabs.addTab(tab, title)
+        saved = self.mirror_tabs.widget(0).layout()
+        capture = self.mirror_tabs.widget(1).layout()
+        capture.addWidget(label("选择嘉立创 EDA 中已打开的 PCB", "tiny", True))
         self.target_list = BoardChoiceList("嘉立创已打开的 PCB")
-        self.target_list.setMinimumHeight(50)
-        self.target_list.setMaximumHeight(84)
-        pane.addWidget(self.target_list)
-        self.capture_button = button("从嘉立创采集", lambda: self._start(), True)
-        pane.addWidget(self.capture_button)
-        pane.addWidget(label("已保存镜像", "tiny"))
+        capture.addWidget(self.target_list, 1)
+        self.capture_button = button("采集所选 PCB", lambda: self._start(), True)
+        capture.addWidget(self.capture_button)
         self.saved_list = BoardChoiceList("已保存的 PCB 镜像")
         self.saved_list.setMinimumHeight(90)
-        self.saved_list.setMaximumHeight(176)
-        pane.addWidget(self.saved_list, 1)
+        saved.addWidget(self.saved_list, 1)
         mirror_actions = QHBoxLayout()
         mirror_actions.setSpacing(6)
         self.open_button = button("打开镜像", lambda: self._open_selected())
@@ -123,29 +129,23 @@ class BoardLabPage(QWidget):
         self.manage_button.setAccessibleName("管理 PCB 镜像")
         mirror_actions.addWidget(self.open_button, 1)
         mirror_actions.addWidget(self.manage_button)
-        pane.addLayout(mirror_actions)
+        saved.addLayout(mirror_actions)
         self.target_list.currentItemChanged.connect(self._actions)
         self.saved_list.currentItemChanged.connect(self._actions)
         self.saved_list.itemActivated.connect(lambda *_: self._open_selected())
-        pane.addWidget(label("可见图层", "cardTitle"))
+        layers, layer_layout = card("图层与网络")
+        source.addWidget(layers)
+        layer_layout.setContentsMargins(14, 14, 14, 14)
+        layer_layout.addWidget(label("活动铜层", "tiny"))
         self.layer_list = QListWidget()
         self.layer_list.setAccessibleName("可见 PCB 图层")
         self.layer_list.setMinimumHeight(74)
         self.layer_list.itemChanged.connect(self._change_layers)
-        pane.addWidget(self.layer_list, 3)
-        self.design_button = button("架构看板", show_design)
-        self.report_button = button("布线调研", show_report)
-        pane.addWidget(self.design_button)
-        pane.addWidget(self.report_button)
+        self.design_button = QAction("架构看板", self)
+        self.report_button = QAction("布线调研", self)
+        self.design_button.triggered.connect(show_design)
+        self.report_button.triggered.connect(show_report)
         splitter.addWidget(source)
-
-        center = QWidget()
-        center.setMinimumWidth(288)
-        geometry = QVBoxLayout(center)
-        geometry.setContentsMargins(0, 0, 0, 0)
-        geometry.setSpacing(6)
-        bar = QHBoxLayout()
-        bar.setSpacing(5)
         self.canvas = BoardCanvas()
         self.fit_button = button("适合窗口", self.canvas.fit_board)
         self.in_button = button("放大", lambda: self.canvas.zoom_step(1.2))
@@ -153,22 +153,15 @@ class BoardLabPage(QWidget):
         self.measure_button = button("测距", lambda: None)
         self.measure_button.setCheckable(True)
         self.measure_button.toggled.connect(self.canvas.set_measuring)
-        for item in (self.fit_button, self.in_button, self.out_button, self.measure_button):
-            bar.addWidget(item)
-        bar.addStretch()
-        geometry.addLayout(bar)
-        geometry.addWidget(self.canvas, 1)
-        self.measurement = label("毫米坐标 · 只读", "muted")
-        self.measurement.setMinimumHeight(22)
-        geometry.addWidget(self.measurement)
+        self.measurement = label("毫米坐标 · 只读", "boardCoordinates")
         self.canvas.ready.connect(self._canvas_ready)
         self.canvas.view_changed.connect(self._state_timer.start)
         self.canvas.measurement_changed.connect(lambda value: self.measurement.setText(
             value or ("毫米坐标 · 本地候选" if self._header.get("branch_id") else "毫米坐标 · 源镜像")))
         self.canvas.picked.connect(self._show_feature)
-        splitter.addWidget(center)
+        splitter.addWidget(self.canvas)
 
-        info, inspector = card("镜像检查")
+        info, inspector = card()
         info.setMinimumWidth(320)
         info.setMaximumWidth(460)
         inspector.setContentsMargins(12, 10, 12, 10)
@@ -178,10 +171,8 @@ class BoardLabPage(QWidget):
         self.board_size = label("尺寸与源指纹", "tiny", True)
         self.board_size.setMinimumHeight(36)
         inspector.addWidget(self.board_size)
-        inspector.addWidget(label("按网络高亮", "tiny"))
         self.network_combo = _combo("要高亮的网络")
         self.network_combo.currentIndexChanged.connect(self._change_net)
-        inspector.addWidget(self.network_combo)
         tabs = QTabWidget()
         tabs.setAccessibleName("镜像检查器")
         tabs.setUsesScrollButtons(False)
@@ -199,11 +190,15 @@ class BoardLabPage(QWidget):
         inspector.addWidget(tabs, 1)
         splitter.addWidget(info)
         splitter.setStretchFactor(1, 1)
-        splitter.setStretchFactor(2, 1)
-        splitter.setSizes([262, 803, 336])
         splitter.splitterMoved.connect(self._elide_title)
-        outer.addWidget(splitter, 1)
-        self.studio = BoardStudio(self, outer, splitter, geometry, bar, tabs, source, info)
+        self.studio = BoardStudio(self, splitter, tabs, source, info)
+        layer_layout.addWidget(self.studio.layer)
+        layer_layout.addWidget(label("按网络高亮", "tiny"))
+        layer_layout.addWidget(self.network_combo)
+        layer_layout.addWidget(label("可见图层", "tiny"))
+        layer_layout.addWidget(self.layer_list, 1)
+        layer_layout.addWidget(self.studio.analysis_menu)
+        self.workspace = BoardWorkspace(self, outer)
 
         self.target_list.replace([], "暂无已打开的 PCB")
         self.saved_list.replace([], "暂无保存的镜像")
@@ -265,6 +260,7 @@ class BoardLabPage(QWidget):
         self.sandbox.state(self._connected and self.canvas.loaded and self._pending is None,
                            self._local_pending is not None, self._header.get("branch_id"))
         self.routing.availability(self._connected,available and self.canvas.loaded)
+        self.workspace.sync(available)
 
     def _start(self):
         target = self.target_list.selected()
@@ -555,7 +551,7 @@ class BoardLabPage(QWidget):
 
     def set_snapshot(self, header, features):
         preserve = bool(self.canvas.loaded and self._header.get("mirror_id") == header["mirror_id"])
-        self._resume_view = self.canvas.ui_state() if preserve else None
+        self._resume_view = dict(self.canvas.ui_state(), fitted=self.canvas.fitted()) if preserve else None
         keep_net = self.network_combo.currentData() if preserve else ""
         previous_layers = set(self._resume_view["visible_layers"]) if self._resume_view else None
         self._header = header
@@ -595,6 +591,8 @@ class BoardLabPage(QWidget):
             if checked:
                 enabled.append(key)
         self.layer_list.blockSignals(blocked)
+        if self.workspace.drawer == "mirrors":
+            self.workspace.open_drawer(None)
         self.studio.set_board(header,features)
         self._show_coverage()
         sample = header["rules"]
@@ -615,7 +613,7 @@ class BoardLabPage(QWidget):
         branch = self._header.get("branch_id")
         self.feedback.setText(notice or (f"已打开本地候选 {branch[:7]}{detail}" if branch else f"已打开只读镜像{detail}"))
         self.measurement.setText("毫米坐标 · 本地候选" if branch else "毫米坐标 · 源镜像")
-        if self._resume_view and self._resume_view.get("viewport_mm"):
+        if self._resume_view and self._resume_view.get("viewport_mm") and not self._resume_view.get("fitted"):
             self.canvas.focus_viewport(self._resume_view["viewport_mm"])
         if not self._resume_view:
             self.studio.restore_view()

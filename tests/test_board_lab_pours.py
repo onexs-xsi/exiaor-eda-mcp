@@ -99,8 +99,11 @@ def test_workbench_saved_timestamp_and_independent_pour_layers(qapp, pour_board,
     local = datetime.fromisoformat(UTC_CAPTURE).astimezone().strftime("%Y-%m-%d %H:%M")
     assert page.saved_list.item(0).text() == f"Board\n{local} · saved"
     assert page.saved_list.selected() == "saved"
+    assert not page.saved_list.isVisible()
+    page.workspace.buttons["mirrors"].click()
     assert page.saved_list.isVisible()
     page.set_snapshot({"mirror_id": "saved", **raw["header"]}, raw["features"])
+    assert not page.saved_list.isVisible()
     for _ in range(20):
         if page.canvas.loaded:
             break

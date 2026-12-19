@@ -29,6 +29,9 @@ class WorkspaceCanvas(BoardCanvas):
         self.setAccessibleName('PCB 交互画布')
         self.setAccessibleDescription('滚轮缩放，中键平移。Tab 切换重叠对象，F 聚焦选区，Esc 取消草稿。')
         self.setMouseTracking(True)
+        self._fit_position = None
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.raw={}
         self.graphics={}
         self.active_layer=''
@@ -61,6 +64,7 @@ class WorkspaceCanvas(BoardCanvas):
         self._selection_layer=None
 
     def set_mirror(self,header,features,visible_layers):
+        self._fit_position = None
         self.selected_ids.clear()
         self.graphics.clear()
         self.raw={f['id']:f for f in features}
@@ -87,6 +91,21 @@ class WorkspaceCanvas(BoardCanvas):
     def fit_board(self):
         super().fit_board()
         self.apply_side()
+        if self.loaded:
+            self._fit_position = self._position()
+
+    def _position(self):
+        return (abs(self.transform().m11()), self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+
+    def fitted(self):
+        return self.loaded and self._fit_position == self._position()
+
+    def resizeEvent(self, event):
+        # Track the available area only while the user has kept the full-board view.
+        follow = self.fitted()
+        super().resizeEvent(event)
+        if follow:
+            self.fit_board()
 
     def focus_viewport(self, values):
         super().focus_viewport(values)

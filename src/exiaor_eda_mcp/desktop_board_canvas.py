@@ -65,46 +65,70 @@ def _pen(color, width=0, style=Qt.PenStyle.SolidLine):
 
 
 def _empty_workspace(painter, viewport):
-    """Paint a viewport-only placeholder without adding items to the PCB scene."""
+    """Draw only in viewport space. The welcome artwork never enters the mirror."""
     rect = QRectF(viewport)
     gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-    gradient.setColorAt(0, QColor("#112438"))
-    gradient.setColorAt(1, QColor("#153848"))
+    gradient.setColorAt(0, QColor("#0e1f32"))
+    gradient.setColorAt(1, QColor("#103344"))
     painter.fillRect(rect, gradient)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(_pen("#435b9fae", 1.6))
-    pitch = 20
+    painter.setPen(_pen("#485290a7", 1.6))
+    pitch = 22
     painter.drawPoints(QPolygonF([
         QPointF(x + .5, y + .5)
         for x in range(viewport.width() // 2 % pitch, viewport.width(), pitch)
         for y in range(viewport.height() // 2 % pitch, viewport.height(), pitch)
     ]))
-
-    message = "采集已打开的 PCB，或打开已保存镜像"
-    font = painter.font()
-    font.setPixelSize(14)
-    painter.setFont(font)
-    if painter.fontMetrics().horizontalAdvance(message) > rect.width() - 36:
-        message = message.replace("，", "，\n")
-    text_height = painter.fontMetrics().lineSpacing() * (message.count("\n") + 1) + 4
-    center = rect.center()
-    painter.translate(center.x(), center.y() - (text_height + 18) / 2)
-    painter.setPen(_pen("#61d7bf", 1.8))
-    painter.setBrush(QColor("#153c49"))
-    painter.drawRoundedRect(QRectF(-30, -23, 60, 46), 6, 6)
-    painter.drawRoundedRect(QRectF(-8, -8, 16, 16), 2, 2)
+    if viewport.height() < 350 or viewport.width() < 360:
+        return
+    painter.translate(rect.center().x(), rect.center().y() - 83)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    # Faint fan-out beyond the board, aligned to the viewport grid.
     for side in (-1, 1):
         painter.save()
         painter.scale(side, side)
-        painter.drawLine(0, -8, 0, -16)
-        painter.drawLine(8, 4, 20, 4)
-        painter.drawPolyline(QPolygonF([QPointF(8, -4), QPointF(14, -4), QPointF(21, -11)]))
-        for pad in (QPointF(0, -16), QPointF(21, -11), QPointF(21, 4)):
-            painter.drawEllipse(pad, 2, 2)
+        painter.setPen(_pen("#325270", 1.2))
+        for y, length, dy in ((-27, 146, -22), (-16, 178, -11), (-5, 215, 0), (6, 162, 22), (17, 124, 33)):
+            painter.drawPolyline(QPolygonF([QPointF(76, y), QPointF(90, y),
+                                           QPointF(90 + abs(dy), y + dy), QPointF(length, y + dy)]))
+            painter.drawEllipse(QPointF(length + 3, y + dy), 3, 3)
         painter.restore()
-    painter.setPen(QColor("#d8e9f3"))
-    painter.drawText(QRectF(-center.x(), 41, rect.width(), text_height),
-                     Qt.AlignmentFlag.AlignCenter, message)
+    painter.setPen(_pen("#327e7c", 1.4))
+    painter.setBrush(QColor("#102f39"))
+    painter.drawRoundedRect(QRectF(-78, -43, 156, 98), 9, 9)
+    painter.setBrush(QColor("#124747"))
+    painter.setPen(_pen("#68dec0", 1.7))
+    painter.drawRoundedRect(QRectF(-78, -49, 156, 98), 9, 9)
+    for side in (-1, 1):
+        painter.save()
+        painter.scale(side, side)
+        for y in (-39, 39):
+            painter.setPen(_pen("#79c9b8", 1.5))
+            painter.setBrush(QColor("#112a36"))
+            painter.drawEllipse(QPointF(67, y), 3.5, 3.5)
+        painter.setPen(_pen("#68d5ba", 1.4))
+        for i, y in enumerate((-15, -5, 5, 15)):
+            turn = 31 + (i % 2) * 6
+            yy = y * 1.6
+            painter.drawPolyline(QPolygonF([QPointF(20, y), QPointF(turn, y),
+                                           QPointF(turn + abs(yy-y), yy), QPointF(58, yy)]))
+            painter.drawEllipse(QPointF(61, yy), 2.8, 2.8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#edc98a"))
+        for x in range(-40, 41, 10):
+            painter.drawRoundedRect(QRectF(x - 2, -44, 4, 8), 1, 1)
+        painter.restore()
+    painter.setBrush(QColor("#0c2735"))
+    painter.setPen(_pen("#8ee9d1", 1.5))
+    painter.drawRoundedRect(QRectF(-21, -21, 42, 42), 4, 4)
+    for _ in range(4):
+        for x in range(-15, 16, 5):
+            painter.drawLine(x, 22, x, 26)
+        painter.rotate(90)
+    painter.setPen(_pen("#337c7e", 1))
+    painter.drawRoundedRect(QRectF(-14, -14, 28, 28), 2, 2)
+    painter.setBrush(QColor("#8ee9d1"))
+    painter.drawEllipse(QPointF(-9, -9), 2, 2)
 
 
 class _Text(QGraphicsSimpleTextItem):

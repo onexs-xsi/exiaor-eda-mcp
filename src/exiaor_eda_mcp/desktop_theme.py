@@ -327,6 +327,38 @@ QTabBar::tab:hover { background: $inset; }
 QTabBar::tab:selected { color: $body; background: $accentSoft; border-bottom-color: $accent; }
 QWidget#boardLabPage QDoubleSpinBox, QWidget#boardLabPage QSpinBox { min-height: 25px; }
 QWidget#boardLabPage QPushButton:checked { background: $accentSoft; border-color: $focus; }
+QFrame#boardBar, QFrame#boardStatus { background: #11293c; }
+QFrame#boardBar { border-top-left-radius: 10px; border-top-right-radius: 10px; border-bottom: 1px solid #254357; }
+QFrame#boardStatus { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; border-top: 1px solid #254357; }
+QFrame#boardBar QLabel, QFrame#boardStatus QLabel { color: #abcbda; background: transparent; font-size: 12px; }
+QFrame#boardBar QLabel#boardIdentity { color: #ccdfeb; padding-left: 8px; }
+QWidget#boardLabPage QPushButton#boardAction, QWidget#boardLabPage QFrame#boardBar QToolButton {
+    background: transparent; border: 1px solid transparent; color: #d8eafa; font-size: 13px;
+    padding: 5px 9px; min-height: 19px; border-radius: 6px;
+}
+QWidget#boardLabPage QFrame#boardBar QToolButton { padding-right: 16px; }
+QWidget#boardLabPage QFrame#boardBar QToolButton::menu-indicator { subcontrol-position: right center; subcontrol-origin: padding; right: 4px; }
+QWidget#boardLabPage QFrame#boardStatus QPushButton#boardAction { padding: 3px 7px; font-size: 12px; }
+QWidget#boardLabPage QPushButton#boardAction:hover, QWidget#boardLabPage QFrame#boardBar QToolButton:hover,
+QWidget#boardLabPage QPushButton#boardAction:focus, QWidget#boardLabPage QFrame#boardBar QToolButton:focus {
+    background: #203f55; border-color: #45657b; color: white;
+}
+QWidget#boardLabPage QPushButton#boardAction:checked { background: #17494a; border-color: #368477; color: #8bf3d3; }
+QFrame#boardBar QLineEdit { border: 1px solid #365468; background: #0e2233; border-radius: 6px; color: #e5f4ff; placeholder-text-color: #90adbd; padding: 5px 10px; }
+QFrame#boardBar QLineEdit:focus { border-color: #64ccbc; }
+QLabel#boardWelcome { background: transparent; color: #f1f9ff; font-size: 24px; font-weight: 600; }
+QLabel#boardHint { background: transparent; color: #a5c2d4; font-size: 13px; }
+QPushButton#boardPrimary, QPushButton#boardSecondary, QPushButton#boardExit {
+    color: #dceefa; background: #1b384d; border: 1px solid #45667c; padding: 6px 12px; font-size: 14px;
+}
+QPushButton#boardPrimary { background: #6ce4c1; color: #0b3440; border-color: #83efd0; font-weight: 600; }
+QPushButton#boardPrimary:hover, QPushButton#boardPrimary:focus { background: #9ef3d6; border-color: white; }
+QPushButton#boardSecondary:hover, QPushButton#boardSecondary:focus, QPushButton#boardExit:hover { background: #274a62; border-color: #77c2d8; }
+QPushButton#boardPrimary:disabled, QPushButton#boardSecondary:disabled { color: #9cb9c9; border-color: #344e63; background: #21394c; }
+QPushButton#boardRecent { background: transparent; border: 1px solid transparent; color: #a4cbd8; font-size: 12px; padding: 4px; }
+QPushButton#boardRecent:hover, QPushButton#boardRecent:focus { color: #8af2d2; border-color: #346071; }
+QPushButton#boardClose { background: transparent; border: none; color: $muted; font-size: 18px; padding: 0; }
+QPushButton#boardClose:hover, QPushButton#boardClose:focus { background: $inset; color: $accent; }
 QToolTip { background: #193047; color: #ffffff; border: none; padding: 6px; }
 QStatusBar { color: $quiet; background: $canvas; border-top: 1px solid $line; font-size: 12px; }
 

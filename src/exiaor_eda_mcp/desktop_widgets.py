@@ -8,7 +8,7 @@ from functools import lru_cache
 import time
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QPoint, QRunnable, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QHeaderView, QLabel, QPushButton,
@@ -93,6 +93,33 @@ def native_icon(kind: str, color: str = '#b8ccdd') -> QIcon:
         painter.drawLine(4, 12, 20, 12)
         painter.drawLine(14, 6, 20, 12)
         painter.drawLine(14, 18, 20, 12)
+    elif kind == 'layers':
+        painter.drawPolyline([QPoint(x, y) for x, y in [(2, 8), (12, 3), (22, 8), (12, 13), (2, 8)]])
+        for y in (12, 16):
+            painter.drawLine(2, y, 12, y + 5)
+            painter.drawLine(12, y + 5, 22, y)
+    elif kind in ('plus', 'minus'):
+        painter.drawLine(5, 12, 19, 12)
+        if kind == 'plus':
+            painter.drawLine(12, 5, 12, 19)
+    elif kind == 'pointer':
+        painter.drawPolyline([QPoint(x, y) for x, y in [(5, 3), (20, 13), (13, 14), (9, 21), (5, 3)]])
+    elif kind == 'measure':
+        painter.translate(12, 12)
+        painter.rotate(-45)
+        painter.drawRoundedRect(-10, -4, 20, 8, 1, 1)
+        for x in range(-6, 7, 4):
+            painter.drawLine(x, -4, x, -1)
+    elif kind == 'fit':
+        painter.drawRoundedRect(3, 5, 18, 14, 2, 2)
+        painter.drawRect(8, 9, 8, 6)
+    elif kind == 'focus':
+        for _ in range(4):
+            painter.drawLine(4, 9, 4, 4)
+            painter.drawLine(4, 4, 9, 4)
+            painter.translate(12, 12)
+            painter.rotate(90)
+            painter.translate(-12, -12)
     elif kind == 'folder':
         painter.drawRoundedRect(3, 7, 18, 13, 2, 2)
         painter.drawLine(3, 9, 3, 5)

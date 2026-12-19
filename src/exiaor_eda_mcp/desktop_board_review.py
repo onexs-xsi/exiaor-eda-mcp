@@ -53,11 +53,11 @@ class ReviewTools:
         self.event_list.itemActivated.connect(self.open_event)
         v.addWidget(self.event_list)
         self.events={}
-        studio.more.menu().addAction('板面批注',self.open_notes)
-        studio.more.menu().addAction('查看版本事件',lambda:studio.show(self.event_tab))
+        studio.review_menu.addAction('板面批注',self.open_notes)
+        studio.versions.addAction('查看版本事件',lambda:studio.show(self.event_tab))
         studio.tool.menu().addAction('在当前位置批注…',self.add_note)
-        studio.more.menu().addAction('与基线的问题变化',self.load_changes)
-        studio.more.menu().addAction('对照两次运行的参数和结果…',self.compare_runs)
+        studio.versions.addAction('与基线的问题变化',self.load_changes)
+        studio.versions.addAction('对照两次运行的参数和结果…',self.compare_runs)
         studio.panel.currentChanged.connect(self.tab_changed)
         self.note_pending=False
         self.note_generation=0

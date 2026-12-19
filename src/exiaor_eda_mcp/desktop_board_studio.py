@@ -5,11 +5,11 @@ from datetime import datetime
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QObject, QPointF, Qt, QSettings, QTimer
+from PySide6.QtCore import QObject, QPointF, Qt, QSettings, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPolygonF, QShortcut
-from PySide6.QtWidgets import (QBoxLayout,QCheckBox,QComboBox,QDialog,QDialogButtonBox,QDoubleSpinBox,QFileDialog,
+from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QDialogButtonBox,QDoubleSpinBox,QFileDialog,
     QFormLayout,QHBoxLayout,QInputDialog,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMenu,QMessageBox,QPushButton,
-    QScrollArea,QSizePolicy,QSplitter,QTabWidget,QToolButton,QVBoxLayout,QWidget)
+    QScrollArea,QSizePolicy,QTabWidget,QToolButton,QVBoxLayout,QWidget)
 
 from .desktop_theme import color as theme_color
 from .desktop import button, label
@@ -70,7 +70,7 @@ class Trend(QWidget):
 
 
 class BoardStudio(QObject):
-    def __init__(self,page,outer,splitter,geometry,bar,tabs,source,inspector):
+    def __init__(self,page,splitter,tabs,source,inspector):
         super().__init__(page)
         self.page=page
         self.canvas=page.canvas
@@ -110,10 +110,8 @@ class BoardStudio(QObject):
         self.persist_timer.timeout.connect(self.persist_view)
         self.canvas.view_changed.connect(self.persist_timer.start)
         self.splitter.splitterMoved.connect(self.persist_timer.start)
-        strip=QHBoxLayout()
-        self.identity=label('尚未打开 PCB','connectedTitle')
+        self.identity=label('', 'boardIdentity')
         self.identity.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
-        strip.addWidget(self.identity,1)
         self.tiles={}
         for key,title,slot in [('net','布通',lambda:self.show_info()),('open','待接',lambda:self.issues('open')),
                 ('weak','擦边',lambda:self.issues('contact')),('drc','DRC',lambda:self.issues('drc')),
@@ -121,34 +119,33 @@ class BoardStudio(QObject):
             tile=control(title+'　—',slot)
             tile.setObjectName('boardMetric')
             tile.setAccessibleName(title)
-            strip.addWidget(tile)
             self.tiles[key]=tile
-        self.runs_button=control('迭代控制',lambda:self.old_tabs.setCurrentWidget(self.page.routing))
-        self.runs_button.setObjectName('inlineAction')
-        strip.addWidget(self.runs_button)
-        self.more=menu_button('工作台')
-        strip.addWidget(self.more)
-        outer.insertLayout(0,strip)
         self.panel=QTabWidget()
         self.panel.setAccessibleName('绘板实验室工作面板')
         self.panel.setMinimumHeight(140)
         self.panel.setMaximumHeight(245)
         self.panel.hide()
-        outer.addWidget(self.panel)
         self.panel.currentChanged.connect(lambda _:self.refresh_resource_timer())
-        for name,fn in [('镜像库…',self.open_library),('版本与分支',self.open_history),('对比候选',self.compare),
-                        ('运行性能和资源',self.resources),('审阅写回…',self.write_review),('导出审阅包…',self.export),
-                        ('架构看板',page.design_button.click),('布线调研',page.report_button.click)]:
-            self.more.menu().addAction(name,fn)
-        page.design_button.setVisible(False)
-        page.report_button.setVisible(False)
-        self.library_btn=page.manage_button
+        self.more=menu_button('更多')
+        menu=self.more.menu()
+        menu.addAction('管理镜像…',self.open_library)
+        menu.addAction('继续上次工作区',self.last_board)
+        menu.addSeparator()
+        self.versions=menu.addMenu('版本与比较')
+        self.versions.addAction('版本与分支',self.open_history)
+        self.versions.addAction('对比候选',self.compare)
+        self.review_menu=menu.addMenu('审阅与导出')
+        self.review_menu.addAction('审阅写回…',self.write_review)
+        self.review_menu.addAction('导出审阅包…',self.export)
+        menu.addSeparator()
+        menu.addAction(page.design_button)
+        menu.addAction(page.report_button)
         self.layer=QComboBox()
         self.layer.setAccessibleName('活动铜层')
         self.layer.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.layer.setMinimumContentsLength(4)
         self.layer.currentIndexChanged.connect(self.layer_changed)
-        self.tool=menu_button('工具')
+        self.tool=menu_button('选择')
         for name,mode in [('选择',''),('框选','box'),('编辑走线端点','vertex'),('移动线段或过孔','translate'),
                           ('绘制走线','draw'),('拖动器件','move'),('画布线走廊','guide'),('放置通孔','via')]:
             self.tool.menu().addAction(name,lambda checked=False,m=mode,n=name:self.mode(m,n))
@@ -170,50 +167,26 @@ class BoardStudio(QObject):
         self.search.setPlaceholderText('位号 / 焊盘 / 网络 / X,Y')
         self.search.setAccessibleName('搜索并定位板上对象')
         self.search.returnPressed.connect(self.locate)
-        tools=QHBoxLayout()
         self.analysis_menu=menu_button('图层分析')
         for text,kind in [('走线与过孔密度','density'),('临界间距','clearance'),('参考铜与回流','reference')]:
             self.analysis_menu.menu().addAction(text,lambda checked=False,k=kind:self.layer_analysis(k))
         self.analysis_menu.menu().addAction('清除分析叠图',self.clear_overlay)
-        for w in (self.tool,self.layer,self.view,self.analysis_menu,self.search):
-            tools.addWidget(w,1 if w is self.search else 0)
-        geometry.removeItem(bar)
-        if bar.count() and bar.itemAt(bar.count()-1).spacerItem(): bar.takeAt(bar.count()-1)
-        self.tool_rows=QBoxLayout(QBoxLayout.Direction.TopToBottom)
-        self.tool_rows.setSpacing(5)
-        self.tool_rows.addLayout(bar)
-        self.tool_rows.addLayout(tools,1)
-        geometry.insertLayout(0,self.tool_rows)
-        self.center=geometry.parentWidget()
-        self.center.installEventFilter(self)
         self.canvas.edit_requested.connect(self.preview_edit)
         self.canvas.coordinates.connect(self.cursor)
         self.canvas.selection_count.connect(lambda n:page.measurement.setText(f'选中 {n} 个图元') if n>1 else None)
         self.canvas.picked.connect(self.describe)
         self.readout=label('资源采样待连接','tiny')
         self.readout.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
-        status=QHBoxLayout()
-        status.addWidget(self.readout,1)
-        status.addWidget(control('时间线',self.open_history))
-        status.addWidget(control('运行监测',self.resources))
-        status.addWidget(control('收起',lambda:self.panel.hide()))
-        outer.addLayout(status)
         self._panels()
         from .desktop_board_review import ReviewTools
         self.ext=ReviewTools(self)
         self.restore_attempted=False
         self.run_comparison_request=None
         self.run_comparison_result=None
-        self.more.menu().addAction('继续上次工作区',self.last_board)
         self.timer=QTimer(page)
         self.timer.timeout.connect(self.poll_resources)
         self.timer.start(5000)
 
-    def eventFilter(self,obj,event):
-        if obj is getattr(self,'center',None) and event.type()==QEvent.Type.Resize:
-            direction=QBoxLayout.Direction.LeftToRight if event.size().width()>=800 else QBoxLayout.Direction.TopToBottom
-            if self.tool_rows.direction()!=direction: self.tool_rows.setDirection(direction)
-        return super().eventFilter(obj,event)
 
     def _new_page(self,name):
         body=QWidget()
@@ -231,7 +204,7 @@ class BoardStudio(QObject):
         bar.addWidget(label('比较基线','tiny'))
         bar.addWidget(self.base,1)
         for title,fn in [('打开所选',self.open_node),('图形对比',self.compare),('并排查看',self.side_by_side),
-                         ('更多候选',self.more_branches),('迭代控制',lambda:self.old_tabs.setCurrentWidget(self.page.routing))]:
+                         ('更多候选',self.more_branches),('迭代控制',lambda:self.page.workspace.open_drawer('runs'))]:
             bar.addWidget(control(title,fn))
         v.addLayout(bar)
         self.history=QListWidget()
@@ -266,6 +239,7 @@ class BoardStudio(QObject):
         self.property_rows=QListWidget()
         v.addWidget(self.property_rows)
         self.resource_tab,v=self._new_page('性能与资源')
+        v.addWidget(self.readout)
         self.trend=Trend()
         v.addWidget(self.trend)
         self.resource_details=QListWidget()
@@ -290,17 +264,16 @@ class BoardStudio(QObject):
         v.addWidget(self.review_list)
 
     def show(self,tab):
-        self.panel.setCurrentWidget(tab)
-        self.panel.show()
-        self.refresh_resource_timer()
+        self.page.workspace.show_panel(tab)
 
     def toggle_panel(self):
-        self.panel.setVisible(not self.panel.isVisible())
+        if self.panel.isHidden():
+            self.show(self.panel.currentWidget())
+        else:
+            self.page.workspace.close_panel()
 
     def focus_canvas(self):
-        self.focused=not self.focused
-        for w in (self.source,self.inspector): w.setVisible(not self.focused)
-        if self.focused: self.panel.hide()
+        self.page.workspace.toggle_focus()
 
     def toggle_solo(self):
         self.canvas.solo=not self.canvas.solo
@@ -482,10 +455,10 @@ class BoardStudio(QObject):
         self.layer_changed()
         mirror,branch=self.page._snapshot_key()
         if mirror:
-            self.identity.setText(f"{header['board_name']}   ›   镜像 {mirror[:7]}"+(f'   ›   候选 {branch[:7]}' if branch else '   ·   只读源板'))
-            self.identity.setToolTip(self.identity.text()+'\n'+header['source_fingerprint'])
+            title=f"{header['board_name']}   ›   镜像 {mirror[:7]}"+(f'   ›   候选 {branch[:7]}' if branch else '   ·   只读源板')
+            self.identity.setToolTip(title+'\n'+header['source_fingerprint'])
         else:
-            self.identity.setText('尚未打开 PCB')
+            self.identity.clear()
             self.identity.setToolTip('')
         if getattr(self,'prior_mirror',None)!=mirror:
             self.redo_stack.clear()
@@ -516,7 +489,7 @@ class BoardStudio(QObject):
         if not self.canvas.loaded or not self.page._header or self.page._pending: return
         key=self.page._header['mirror_id']
         state=self.canvas.ui_state()
-        state.update(net=self.page.network_combo.currentData(),filter=self.issue_filter.text(),panes=self.splitter.sizes(),grid=self.canvas.grid_mm,snap=self.canvas.snap,
+        state.update(net=self.page.network_combo.currentData(),filter=self.issue_filter.text(),fitted=self.canvas.fitted(),grid=self.canvas.grid_mm,snap=self.canvas.snap,
                      opacity=self.canvas.fill_opacity,solo=self.canvas.solo)
         self.settings.setValue('view/'+key,json.dumps(state))
 
@@ -526,8 +499,8 @@ class BoardStudio(QObject):
             raw=self.settings.value('view/'+self.page._header['mirror_id'])
             try: d=json.loads(raw) if raw else {}
             except (ValueError,TypeError): return
-        if d.get('viewport_mm'): self.canvas.focus_viewport(d['viewport_mm'])
-        if d.get('panes'): self.splitter.setSizes(d['panes'])
+        if d.get('fitted'): self.canvas.fit_board()
+        elif d.get('viewport_mm'): self.canvas.focus_viewport(d['viewport_mm'])
         if d.get('active_layer'): self.layer.setCurrentIndex(max(0,self.layer.findData(d['active_layer'])))
         if 'visible_layers' in d:
             layers=self.page.layer_list
@@ -1006,7 +979,7 @@ class BoardStudio(QObject):
         info=item.data(Qt.ItemDataRole.UserRole)
         if not info: return
         panel=self.page.routing
-        self.old_tabs.setCurrentWidget(panel)
+        self.page.workspace.open_drawer('runs')
         panel._select_run(info['run_id'])
         for i in range(panel.history.count()):
             it=panel.history.item(i)
