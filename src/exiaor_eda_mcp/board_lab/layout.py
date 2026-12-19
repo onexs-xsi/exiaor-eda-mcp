@@ -67,9 +67,11 @@ def _transform(feature, owner, at, angle, flip, layers):
 
 
 def place(board, ids, action='move', *, dx_mm=0, dy_mm=0, rotation_deg=0, grid_mm=0,
-          alignment='center_x', locked=True, protected_locks=()):
+          alignment='center_x', locked=True, protected_locks=(), key_positions_mm=None):
     """Return an immutable candidate and its before/after component delta."""
     rows = _component_rows(board, ids)
+    if action not in ('key_layout', 'rule_place') and key_positions_mm is not None:
+        raise ValueError('键位坐标只适用于键盘布局')
     if action == 'lock':
         if type(locked) is not bool:
             raise ValueError('锁定值需要为布尔值')
@@ -79,7 +81,7 @@ def place(board, ids, action='move', *, dx_mm=0, dy_mm=0, rotation_deg=0, grid_m
         updated = replace(board, features=tuple(changes.get(f.id, f) for f in board.features))
         return updated, [{'id': r.id, 'ref': r.ref, 'locked_before': r.locked, 'locked_after': locked}
                          for r in rows if r.id in changes]
-    if action not in ('move', 'flip', 'align', 'distribute'):
+    if action not in ('move', 'flip', 'align', 'distribute', 'key_layout', 'rule_place'):
         raise ValueError('未知布局操作')
     if any(f.locked and (f.id in ids or f.owner_id in ids) for f in board.features):
         raise ValueError('选中器件或所属图元已锁定')
@@ -88,6 +90,17 @@ def place(board, ids, action='move', *, dx_mm=0, dy_mm=0, rotation_deg=0, grid_m
     if not 0 <= grid <= 5:
         raise ValueError('网格尺寸须在 0 到 5 mm 内')
     targets = {f.id: (f.anchor_mm[0] + dx, f.anchor_mm[1] + dy) for f in rows}
+    if action in ('key_layout', 'rule_place'):
+        if (not isinstance(key_positions_mm, dict) or set(key_positions_mm) != set(ids)
+                or any((dx, dy, turn, grid))):
+            raise ValueError('器件与目标坐标必须一一对应，不可叠加移动或旋转')
+        for uid, xy in key_positions_mm.items():
+            if (not isinstance(xy, (list, tuple)) or len(xy) != 2 or
+                    any(type(v) not in (int, float) or not -200000 <= v <= 200000 for v in xy)):
+                raise ValueError('器件需要有效的毫米坐标')
+            targets[uid] = tuple(xy)
+        if len(set(targets.values())) != len(ids):
+            raise ValueError('器件中心不能重叠')
     if action in ('align', 'distribute'):
         if alignment not in ('min_x', 'center_x', 'max_x', 'min_y', 'center_y', 'max_y'):
             raise ValueError('未知对齐方式')

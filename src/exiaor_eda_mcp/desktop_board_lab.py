@@ -11,7 +11,7 @@ from math import isfinite
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QFontMetrics
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QListWidget, QListWidgetItem, QSizePolicy,
+    QComboBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QSizePolicy,
     QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -21,6 +21,7 @@ from .desktop_board_library import BoardChoiceList, mirror_list_entry
 from .desktop_board_tools import WorkspaceCanvas as BoardCanvas
 from .desktop_board_studio import BoardStudio
 from .desktop_board_workspace import BoardWorkspace
+from .desktop_board_rules import DesignRules
 from .desktop_board_iterations import PREFIX as EXPERIMENT_OPERATION, RoutingPanel
 from .desktop_board_sandbox import BoardSandbox
 from .desktop_interaction import action_state
@@ -93,6 +94,7 @@ class BoardLabPage(QWidget):
         self._resume_view = None
         self._auto_check = False
         self._list_revision = 0
+        self.design_rows = {}
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
         self._status_timer.setInterval(400)
@@ -115,34 +117,54 @@ class BoardLabPage(QWidget):
         source = QStackedWidget()
         source.setMinimumWidth(238)
         source.setMaximumWidth(340)
-        mirrors, pane = card("PCB 镜像")
+        mirrors, pane = card("PCB 设计")
         source.addWidget(mirrors)
         pane.setContentsMargins(14, 14, 14, 14)
         self.mirror_tabs = QTabWidget()
-        self.mirror_tabs.setAccessibleName("镜像来源")
+        self.mirror_tabs.setAccessibleName("设计来源")
         pane.addWidget(self.mirror_tabs, 1)
-        for title in ("已保存", "从 EDA 采集"):
+        for title in ("我的设计", "新建设计"):
             tab = QWidget()
             QVBoxLayout(tab).setContentsMargins(0, 8, 0, 0)
             self.mirror_tabs.addTab(tab, title)
         saved = self.mirror_tabs.widget(0).layout()
         capture = self.mirror_tabs.widget(1).layout()
-        capture.addWidget(label("选择嘉立创 EDA 中已打开的 PCB", "tiny", True))
+        self.design_name = QLineEdit()
+        self.design_name.setAccessibleName('设计名称')
+        self.design_name.setMaxLength(100)
+        self.design_name.setPlaceholderText('设计名称，默认使用 PCB 名称')
+        capture.addWidget(self.design_name)
+        self.source_kind = QComboBox()
+        self.source_kind.setAccessibleName('设计起点')
+        self.source_kind.addItems(['嘉立创 EDA 中已打开的 PCB', '已有设计的原板基准'])
+        capture.addWidget(self.source_kind)
+        self.source_hint = label('读取板框、器件和规则，不改动原板。', 'tiny', True)
+        capture.addWidget(self.source_hint)
+        self.source_stack = QStackedWidget()
         self.target_list = BoardChoiceList("嘉立创已打开的 PCB")
-        capture.addWidget(self.target_list, 1)
-        self.capture_button = button("采集所选 PCB", lambda: self._start(), True)
+        self.local_sources = BoardChoiceList('选择已有设计的原板')
+        self.source_stack.addWidget(self.target_list)
+        self.source_stack.addWidget(self.local_sources)
+        capture.addWidget(self.source_stack, 1)
+        self.capture_button = button("创建设计", lambda: self._start(), True)
         capture.addWidget(self.capture_button)
-        self.saved_list = BoardChoiceList("已保存的 PCB 镜像")
+        self.saved_list = BoardChoiceList("已保存的 PCB 设计")
         self.saved_list.setMinimumHeight(90)
         saved.addWidget(self.saved_list, 1)
+        self.base_button = button('打开原板基准', lambda: self._open_selected(baseline=True))
+        self.base_button.setToolTip('查看设计起点，保留所有本地方案')
         mirror_actions = QHBoxLayout()
         mirror_actions.setSpacing(6)
-        self.open_button = button("打开镜像", lambda: self._open_selected())
+        self.open_button = button("打开设计", lambda: self._open_selected())
         self.manage_button = button("管理…", lambda: self.studio.open_library())
-        self.manage_button.setAccessibleName("管理 PCB 镜像")
+        self.manage_button.setAccessibleName("管理 PCB 设计")
         mirror_actions.addWidget(self.open_button, 1)
         mirror_actions.addWidget(self.manage_button)
         saved.addLayout(mirror_actions)
+        saved.addWidget(self.base_button)
+        self.local_sources.currentItemChanged.connect(self._actions)
+        self.source_kind.currentIndexChanged.connect(self._source_changed)
+        self.design_name.textChanged.connect(self._actions)
         self.target_list.currentItemChanged.connect(self._actions)
         self.saved_list.currentItemChanged.connect(self._actions)
         self.saved_list.itemActivated.connect(lambda *_: self._open_selected())
@@ -170,7 +192,7 @@ class BoardLabPage(QWidget):
         self.canvas.ready.connect(self._canvas_ready)
         self.canvas.view_changed.connect(self._state_timer.start)
         self.canvas.measurement_changed.connect(lambda value: self.measurement.setText(
-            value or ("毫米坐标 · 本地候选" if self._header.get("branch_id") else "毫米坐标 · 源镜像")))
+            value or ("毫米坐标 · 本地候选" if self._header.get("branch_id") else "毫米坐标 · 原板基准")))
         self.canvas.picked.connect(self._show_feature)
         splitter.addWidget(self.canvas)
 
@@ -178,7 +200,7 @@ class BoardLabPage(QWidget):
         info.setMinimumWidth(320)
         info.setMaximumWidth(460)
         inspector.setContentsMargins(12, 10, 12, 10)
-        self.board_title = label("尚未打开镜像", "connectedTitle")
+        self.board_title = label("尚未打开设计", "connectedTitle")
         self.board_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         inspector.addWidget(self.board_title)
         self.board_size = label("尺寸与源指纹", "tiny", True)
@@ -187,7 +209,7 @@ class BoardLabPage(QWidget):
         self.network_combo = _combo("要高亮的网络")
         self.network_combo.currentIndexChanged.connect(self._change_net)
         tabs = QTabWidget()
-        tabs.setAccessibleName("镜像检查器")
+        tabs.setAccessibleName("设计检查器")
         tabs.setUsesScrollButtons(False)
         tabs.setElideMode(Qt.TextElideMode.ElideNone)
         self.coverage = QListWidget()
@@ -211,14 +233,17 @@ class BoardLabPage(QWidget):
         layer_layout.addWidget(label("可见图层", "tiny"))
         layer_layout.addWidget(self.layer_list, 1)
         layer_layout.addWidget(self.studio.analysis_menu)
+        self.rule_panel = DesignRules(self)
+        inspector.addWidget(self.rule_panel, 1)
         self.workspace = BoardWorkspace(self, outer)
 
         self.target_list.replace([], "暂无已打开的 PCB")
-        self.saved_list.replace([], "暂无保存的镜像")
+        self.saved_list.replace([], "暂无保存的设计")
         _fill_combo(self.network_combo, "全部网络", [])
         self._actions()
 
     def _next_view(self):
+        self.rule_panel.clear()
         self.studio.exporter.cancel('画板或连接已切换，导出已停止。')
         self.epoch = uuid4().hex
         self._rules_request = None
@@ -277,7 +302,7 @@ class BoardLabPage(QWidget):
 
     def refresh_mirrors(self):
         self._list_revision += 1
-        self.request.emit('board_lab.summaries', {'list_revision': self._list_revision})
+        self.request.emit('board_lab.summaries', {'list_revision': self._list_revision, 'design_home': True})
 
     def update_context(self, connected, documents):
         was_connected = self._connected
@@ -302,20 +327,34 @@ class BoardLabPage(QWidget):
             self.studio.resource_pending=False
             self.studio.resource_history_due=True
             if self._pending:
-                self.fail("后台连接中断。原镜像仍可查看。")
+                self.fail("后台连接中断。当前设计仍可查看。")
             if self._local_pending:
                 self.fail("后台连接中断。重新连接后可继续核验。", self._local_pending)
         self._actions()
 
+    def _source_changed(self, index):
+        self.source_stack.setCurrentIndex(index)
+        self.design_name.setPlaceholderText('为新设计命名' if index else '设计名称，默认使用 PCB 名称')
+        self.source_hint.setText('只使用原板基准。新设计单独保存，不复制方案和批注。' if index
+                                 else '读取板框、器件和规则，不改动原板。')
+        self._actions()
+
     def _actions(self, *_):
         available = self._connected and self._pending is None and self._local_pending is None
-        action_state(self.capture_button, available=available and bool(self.target_list.selected()),
+        local = self.source_kind.currentIndex() == 1
+        ready = self.local_sources.selected() and self.design_name.text().strip() if local else self.target_list.selected()
+        self.source_kind.setEnabled(available)
+        self.local_sources.setEnabled(available)
+        self.design_name.setEnabled(available)
+        self.base_button.setVisible(bool(self.design_rows.get(self.saved_list.selected(), {}).get('latest_candidate')))
+        self.base_button.setEnabled(available)
+        action_state(self.capture_button, available=available and bool(ready),
                      busy=self._local_pending is not None or self._pending is not None and self._pending.mirror_id is None,
-                     reason="在嘉立创打开 PCB，然后刷新工作台的工程列表。")
+                     reason="填写设计名称并选择原板基准。" if local else "在嘉立创打开 PCB，然后刷新工作台的工程列表。")
         action_state(self.open_button, available=available and bool(self.saved_list.selected()),
                      busy=self._local_pending is not None or self._pending is not None and self._pending.mirror_id is not None,
-                     reason="先采集或选中一个已保存的镜像。")
-        action_state(self.manage_button, available=available, reason="连接后台后可以管理本地镜像。")
+                     reason="先新建或选择一个已有设计。")
+        action_state(self.manage_button, available=available, reason="连接后台后可以管理本地设计。")
         self.target_list.setEnabled(available)
         self.saved_list.setEnabled(available)
         if self.studio.library and self.studio.library.isVisible():
@@ -326,23 +365,38 @@ class BoardLabPage(QWidget):
         self.sandbox.state(self._connected and self.canvas.loaded and self._pending is None,
                            self._local_pending is not None, self._header.get("branch_id"))
         self.routing.availability(self._connected,available and self.canvas.loaded)
+        self.rule_panel.update_actions(available and self.canvas.loaded)
         self.workspace.sync(available)
         self.sync_availability()
 
     def _start(self):
-        target = self.target_list.selected()
-        if not target or not self._connected or self._pending or self._local_pending:
+        local = self.source_kind.currentIndex() == 1
+        name = self.design_name.text().strip()
+        target = self.local_sources.selected() if local else self.target_list.selected()
+        if (local and not name) or not target or not self._connected or self._pending or self._local_pending:
             return
         self._next_view()
         self._pending = _PendingMirror()
-        self.feedback.setText("正在采集 PCB 几何与官方规则…")
+        if local:
+            self.feedback.setText('正在从原板基准创建设计…')
+            self._actions()
+            self.request.emit('board_lab.mirror_lifecycle', dict(mirror_id=target, action='new_design',
+                              design_name=name, **self._submit_scope()))
+            return
+        if name:
+            target = dict(target, design_name=name)
+        self.feedback.setText("正在读取 PCB 几何与官方规则，创建设计…")
         self._actions()
         self.request.emit("board_lab.submit", {**target, **self._submit_scope()})
 
-    def _open_selected(self):
+    def _open_selected(self, *, baseline=False):
         mirror_id = self.saved_list.selected()
         if mirror_id and self._connected and self._pending is None and self._local_pending is None:
-            self._open(mirror_id)
+            self.open_design(self.design_rows.get(mirror_id, {'mirror_id': mirror_id}), baseline=baseline)
+
+    def open_design(self, row, *, baseline=False):
+        head = {} if baseline else row.get('latest_candidate') or {}
+        self._open(row['mirror_id'], head.get('branch_id'))
 
     def _open_branch(self, branch):
         key = self._header.get("mirror_id")
@@ -368,7 +422,7 @@ class BoardLabPage(QWidget):
             except (TypeError,ValueError,AttributeError):
                 self._preview_net = ''
         self._pending = _PendingMirror(mirror_id=mirror_id, branch_id=branch_id, notice=notice)
-        self.feedback.setText("正在打开本地候选…" if branch_id else "正在打开镜像…")
+        self.feedback.setText("正在打开本地候选…" if branch_id else "正在打开设计…")
         self._actions()
         params = {"mirror_id": mirror_id}
         if branch_id is not None:
@@ -380,6 +434,13 @@ class BoardLabPage(QWidget):
         return self._header.get("mirror_id"), self._header.get("branch_id")
 
     def mirror_changed(self, result, message):
+        if 'alias' in result and result['mirror_id'] == self._header.get('mirror_id'):
+            title = result['alias'] or self._header['board_name']
+            self._header['design_name'] = title
+            self.board_title.setAccessibleName(title)
+            self.board_title.setToolTip(title)
+            self._elide_title()
+            self.studio.update_design_identity(self._header)
         if result['state'] == 'trashed' and result['mirror_id'] == self._header.get('mirror_id'):
             self._dismiss_snapshot()
         self.feedback.setText(message)
@@ -398,8 +459,8 @@ class BoardLabPage(QWidget):
         self.canvas.set_mirror({}, [], [])
         self.routing.set_board({})
         self.studio.settings.remove('lastBoard')
-        self.board_title.setText("尚未打开镜像")
-        self.board_title.setAccessibleName("尚未打开镜像")
+        self.board_title.setText("尚未打开设计")
+        self.board_title.setAccessibleName("尚未打开设计")
         self.board_title.setToolTip("")
         self.board_size.setText("尺寸与源指纹")
         self.board_size.setToolTip("")
@@ -432,6 +493,10 @@ class BoardLabPage(QWidget):
         if operation != self._local_pending or (params.get("mirror_id"), params.get("branch_id")) != self._snapshot_key():
             return
         self._local_pending = None
+        if params.get('action') in ('rule_place','rule_route') and result.get('state') != 'completed':
+            self.rule_panel.response(result, params)
+            self._actions()
+            return
         if operation == _HISTORY:
             self._history_result(result, params)
         elif operation == 'board_lab.geometry' and result.get('state') in ('preview','blocked'):
@@ -522,7 +587,7 @@ class BoardLabPage(QWidget):
             self._refresh_branches()
         elif action == 'archive':
             self.routing.history_changed(archived=True)
-            notice = f"已归档 {result['candidate_count']} 个候选、{result['run_count']} 次迭代。已回到源镜像。"
+            notice = f"已归档 {result['candidate_count']} 个候选、{result['run_count']} 次迭代。已回到原板基准。"
             self._open(params['mirror_id'], notice=notice)
         elif action == 'restore':
             self.routing.history_changed()
@@ -554,9 +619,11 @@ class BoardLabPage(QWidget):
             if params.get('list_revision', self._list_revision) != self._list_revision:
                 return
             rows = result["items"]
-            self.saved_list.replace([mirror_list_entry(row) for row in rows], "暂无保存的镜像")
+            self.design_rows = {row['mirror_id']: row for row in rows}
+            self.local_sources.replace([mirror_list_entry(row, baseline=True) for row in rows], '暂无可用的原板基准')
+            self.saved_list.replace([mirror_list_entry(row) for row in rows], "暂无保存的设计")
             count = result.get('total', len(rows))
-            self.manage_button.setToolTip(f"管理全部 {count} 个已保存镜像、归档和回收站")
+            self.manage_button.setToolTip(f"管理全部 {count} 个已保存设计、归档和回收站")
             self._actions()
             return
         if operation == "board_lab.rules":
@@ -570,6 +637,15 @@ class BoardLabPage(QWidget):
                 self._rule_timer.start()
             return
         if self._pending is None:
+            return
+        if operation == 'board_lab.mirror_lifecycle' and params.get('action') == 'new_design':
+            if (result.get('state') != 'created' or result.get('source_id') != params.get('mirror_id')
+                    or not result.get('mirror_id') or result.get('mirror_id') == params.get('mirror_id')):
+                self.fail('未能创建独立设计，请核对原板或协作状态。')
+                return
+            self.design_name.clear()
+            self.refresh_mirrors()
+            self._open(result['mirror_id'])
             return
         if operation == "board_lab.submit":
             key = result.get("job_id")
@@ -587,6 +663,7 @@ class BoardLabPage(QWidget):
                 return
             board = (result.get("result") or {}).get("mirror_id")
             if state == "finished" and board:
+                self.design_name.clear()
                 self.refresh_mirrors()
                 self._open(board)
             else:
@@ -602,7 +679,7 @@ class BoardLabPage(QWidget):
                 return
             if (result['header'].get('mirror_id'),result['header'].get('branch_id')) != (
                     self._pending.mirror_id,self._pending.branch_id):
-                self.fail('返回的镜像与所选版本不一致。')
+                self.fail('返回的设计与所选版本不一致。')
                 return
             self.load_timing.update(result.get('load_timing', {}))
             self.set_snapshot(result["header"], result["features"])
@@ -618,6 +695,8 @@ class BoardLabPage(QWidget):
         if operation in _LOCAL:
             if self._local_pending == operation:
                 self._local_pending = None
+                if (params or {}).get('action') in ('rule_place','rule_route'):
+                    self.rule_panel.clear(message)
                 if operation == _HISTORY:
                     self.sandbox.retention_result(message)
                 self.feedback.setText(message[:140])
@@ -662,7 +741,7 @@ class BoardLabPage(QWidget):
         previous_layers = set(self._resume_view["visible_layers"]) if self._resume_view else None
         self._header = header
         self.routing.set_board(header)
-        name = header["board_name"]
+        name = header.get("design_name") or header["board_name"]
         self.board_title.setAccessibleName(name)
         self.board_title.setToolTip(name)
         self._elide_title()
@@ -706,7 +785,8 @@ class BoardLabPage(QWidget):
         self.measure_button.setChecked(False)
         self.canvas.set_mirror({**header, 'preview_net':keep_net or self._preview_net}, features, enabled)
         self.sandbox.load(features, header.get("branch_id"), preserve)
-        self.feedback.setText("正在绘制候选…" if header.get("branch_id") else "正在绘制镜像…")
+        self.rule_panel.load(header, features)
+        self.feedback.setText("正在绘制候选…" if header.get("branch_id") else "正在绘制设计…")
         self.feedback.setToolTip("")
         self._actions()
 
@@ -724,8 +804,8 @@ class BoardLabPage(QWidget):
             detail += f" · {len(missing)} 项采集缺失，请查看检查面板"
         self.saved_list.select_id(self._header.get("mirror_id"))
         branch = self._header.get("branch_id")
-        self.feedback.setText(notice or (f"已打开本地候选 {branch[:7]}{detail}" if branch else f"已打开只读镜像{detail}"))
-        self.measurement.setText("毫米坐标 · 本地候选" if branch else "毫米坐标 · 源镜像")
+        self.feedback.setText(notice or (f"已打开本地候选 {branch[:7]}{detail}" if branch else f"已打开设计 · 原板基准只读{detail}"))
+        self.measurement.setText("毫米坐标 · 本地候选" if branch else "毫米坐标 · 原板基准")
         if self._resume_view and self._resume_view.get("viewport_mm") and not self._resume_view.get("fitted"):
             self.canvas.focus_viewport(self._resume_view["viewport_mm"])
         if not self._resume_view:
@@ -787,7 +867,7 @@ class BoardLabPage(QWidget):
         self.coverage.clear()
         from collections import Counter
         counts = Counter(f['kind'] for f in self.studio.raw)
-        identity = '当前候选' if self._header.get('branch_id') else '源镜像'
+        identity = '当前候选' if self._header.get('branch_id') else '原板基准'
         self.coverage.addItem(f"{identity} · 走线 {counts['track']} · 过孔 {counts['via']}")
         detail = (self._header.get('candidate') or {}).get('result') or {}
         if detail.get('split_pad_groups'):
@@ -817,7 +897,7 @@ class BoardLabPage(QWidget):
             if rows := scope.get(key):
                 item = QListWidgetItem(f"几何{label} {len(rows)} 项 · 悬停查看对象", self.coverage)
                 item.setToolTip('\n'.join(f"{r['id']} · {r['field']}" for r in rows[:100]))
-        self.coverage.addItem("源镜像采集覆盖审计")
+        self.coverage.addItem("原板数据覆盖检查")
         for label_key, counts in self._header["coverage_audit"].items():
             name = _CATEGORIES.get(label_key, label_key)
             extra = "  ·  ".join(f"{counts[k]} {text}" for k, text in (("protected", "保护"), ("missing", "缺口")) if counts[k])
@@ -830,7 +910,7 @@ class BoardLabPage(QWidget):
             item = QListWidgetItem(f"{len(rows)} 项 · {rows[0]['message']}", self.coverage)
             item.setToolTip('\n'.join(f"{w['message']} · {w.get('source_ref') or ''}" for w in rows))
         if len(warnings) > _REPORT_LIMIT:
-            self.coverage.addItem(f"其余 {len(warnings) - _REPORT_LIMIT} 项见镜像审计记录")
+            self.coverage.addItem(f"其余 {len(warnings) - _REPORT_LIMIT} 项见设计审计记录")
 
     def _show_rules(self, net, rule, evidence):
         self.rules.clear()
@@ -839,7 +919,7 @@ class BoardLabPage(QWidget):
             item = QListWidgetItem("嘉立创官方自动布线导出", self.rules)
             item.setToolTip(source)
         if not rule:
-            self.rules.addItem("该镜像暂无已核验的规则。")
+            self.rules.addItem("该设计暂无已核验的规则。")
             return
         self.rules.addItem(f"网络 {net}")
         names = {layer["id"]: layer["name"] for layer in self._header["layers"]}
@@ -868,12 +948,12 @@ class BoardLabPage(QWidget):
 
     def navigate(self, params):
         if not self.canvas.loaded:
-            raise ValueError("请先打开 PCB 镜像")
+            raise ValueError("请先打开 PCB 设计")
         net = params.get("board_net")
         if net is not None:
             index = self.network_combo.findData(net)
             if index < 0:
-                raise ValueError("当前镜像没有该网络")
+                raise ValueError("当前设计没有该网络")
             self.network_combo.setCurrentIndex(index)
         if params.get("board_ref"):
             self.canvas.focus_ref(params["board_ref"])

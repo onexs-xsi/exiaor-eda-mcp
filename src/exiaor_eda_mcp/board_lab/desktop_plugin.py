@@ -105,7 +105,7 @@ def build_desktop_plugin() -> DesktopPagePlugin:
     return DesktopPagePlugin(
         page_key='board_lab',
         title='绘板实验室',
-        subtitle='在本地镜像上试验布局和布线，审阅后再决定是否写回。',
+        subtitle='按规则摆放器件、布线，预览并比较本地方案，审阅后再决定是否写回。',
         icon='route',
         feature_key='board_lab',
         rpc_prefixes=('board_lab.',),

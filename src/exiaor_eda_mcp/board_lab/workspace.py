@@ -24,17 +24,31 @@ def page_bounds(p, default=30):
 def library(store, p):
     offset, limit = page_bounds(p)
     query = str(p.get('query') or '').strip().casefold()
+    # Resolve the newest visible version before paginating, even for old boards.
     rows = store.db.execute("""
+        WITH latest AS (
+            SELECT json_extract(v.value,'$.candidate.mirror_id') AS design,
+                   count(*) AS versions, max(v.rowid) AS last_row
+            FROM artifacts v LEFT JOIN board_lab_archived_history h ON h.item_id=v.id
+            WHERE v.kind='board-lab-candidate' AND h.item_id IS NULL
+            GROUP BY design
+        )
         SELECT a.id,json_extract(a.value,'$.header.board_name'),
                json_extract(a.value,'$.header.captured_at'),json_extract(a.value,'$.header.document_id'),
                json_extract(a.value,'$.header.project_id'),json_extract(a.value,'$.header.source_fingerprint'),
-               m.bytes,n.value
+               m.bytes,n.value,a.created,l.versions,c.id,json_extract(c.value,'$.candidate.operation'),
+               c.created,k.name
         FROM artifacts a LEFT JOIN artifact_meta m ON m.id=a.id
         LEFT JOIN board_lab_mirror_labels n ON n.mirror_id=a.id
-        WHERE a.kind='board-lab-mirror' ORDER BY a.rowid DESC""")
+        LEFT JOIN latest l ON l.design=a.id
+        LEFT JOIN artifacts c ON c.rowid=l.last_row
+        LEFT JOIN board_lab_retained_candidates k ON k.branch_id=c.id
+        WHERE a.kind='board-lab-mirror'
+        ORDER BY CASE WHEN ? THEN coalesce(l.last_row,a.rowid) ELSE a.rowid END DESC""",
+        (bool(p.get('design_home')),))
     items = []
     total = 0
-    for uid, name, when, document, project, fingerprint, size, raw in rows:
+    for uid, name, when, document, project, fingerprint, size, raw, created, count, branch, op, changed, label in rows:
         note = json.loads(raw) if raw else {}
         trashed = bool(note.get('deleted_at'))
         if trashed != bool(p.get('trashed')):
@@ -47,10 +61,20 @@ def library(store, p):
         if query and not all(word in ' '.join(str(value or '') for value in fields).casefold() for word in query.split()):
             continue
         if offset <= total < offset + limit:
-            items.append(dict(mirror_id=uid, board_name=name, captured_at=when, document_id=document,
+            items.append(dict(mirror_id=uid, board_name=name, captured_at=when, design_created_at=created, document_id=document,
                               project_id=project, source_fingerprint=fingerprint, bytes=size, **note))
+            if branch and not trashed:
+                items[-1].update(candidate_count=count, latest_candidate=dict(
+                    branch_id=branch, operation=op, created_at=changed, name=label))
         total += 1
     return dict(items=items, total=total, offset=offset, next_offset=offset+limit if offset+limit < total else None)
+
+
+def design_name(p):
+    name = p.get('design_name', '')
+    if not isinstance(name, str) or len(name) > 100 or any(not c.isprintable() for c in name):
+        raise ValueError('请填写不超过 100 个字符的单行设计名称')
+    return name.strip()
 
 
 def _mirror_label(db, mirror):
@@ -92,6 +116,22 @@ def set_label(lab, p):
 
 def mirror_lifecycle(lab, p):
     mirror, action = p['mirror_id'], p.get('action')
+    if action == 'new_design':
+        if denied := lab.gate(p):
+            return denied
+        name = design_name(p)
+        if not name or p.get('branch_id') is not None:
+            raise ValueError('请为新设计命名，只能沿用原板基准')
+        lab._verify(mirror)
+        if _mirror_label(lab.store.db, mirror).get('archived'):
+            raise ValueError('请先恢复已归档的设计')
+        # Copy only the captured board. Never count candidate edits as native PCB content.
+        raw, = lab.store.db.execute('SELECT value FROM artifacts WHERE id=? AND kind=?',
+                                    (mirror, 'board-lab-mirror')).fetchone()
+        new_id = lab.store.save_serialized('board-lab-mirror', raw)
+        with lab.store.db:
+            _save_label(lab.store.db, new_id, {'alias': name})
+        return {'state':'created', 'mirror_id':new_id, 'alias':name, 'source_id':mirror}
     if action not in ('trash', 'restore'):
         raise ValueError('未知的镜像管理操作')
     if denied := lab.gate(p):

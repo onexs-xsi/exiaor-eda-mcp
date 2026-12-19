@@ -116,7 +116,7 @@ class Preview(QDialog):
         self.adjustSize()
         notes=self.data['items']['notes']
         if sharing:
-            text=(f"工程与文档标识已移除，镜像替换为 version-1。{len(notes)} 条批注只保留匿名记录。"
+            text=(f"工程与文档标识已移除，设计替换为 version-1。{len(notes)} 条批注只保留匿名记录。"
                   "仅导出脱敏 JSON，保留问题分类代号、测量值和计数，不包含截图。")
         else:
             h=self.data['board']

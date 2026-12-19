@@ -97,7 +97,9 @@ def test_workbench_saved_timestamp_and_independent_pour_layers(qapp, pour_board,
     page.accept("board_lab.summaries", {"items": [
         {"board_name": "Board", "captured_at": UTC_CAPTURE, "mirror_id": "saved"}]}, {})
     local = datetime.fromisoformat(UTC_CAPTURE).astimezone().strftime("%Y-%m-%d %H:%M")
-    assert page.saved_list.item(0).text() == f"Board\n{local} · saved"
+    item = page.saved_list.item(0)
+    assert item.text() == f"Board\n原板基准 · {local[5:]}"
+    assert local in item.toolTip() and '设计 saved' in item.toolTip()
     assert page.saved_list.selected() == "saved"
     assert not page.saved_list.isVisible()
     page.workspace.buttons["mirrors"].click()

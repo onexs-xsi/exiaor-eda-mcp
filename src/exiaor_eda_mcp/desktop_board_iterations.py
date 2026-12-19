@@ -117,7 +117,7 @@ class RoutingSettings(QDialog):
         form.addRow('每轮布线时限',self.seconds)
         self.quality = _select('同布通率时的优化目标',QUALITY_GOALS,settings['quality'])
         form.addRow('质量优先项',self.quality)
-        self.fabrication = _select('制板规则',{None:'仅使用镜像规则', PROFILE:TITLE},settings.get('manufacturing_profile'))
+        self.fabrication = _select('制板规则',{None:'仅使用原板规则', PROFILE:TITLE},settings.get('manufacturing_profile'))
         form.addRow('制板规则',self.fabrication)
         options.addLayout(form)
         self.vias = QCheckBox('允许满足全部铜层净空要求的通孔')
@@ -188,7 +188,7 @@ class RoutingPanel(QWidget):
         self.pause = button('暂停',lambda:self._send('pause',run_id=self.active) if self.active else self._send('resume',run_id=self.paused_run))
         actions.addWidget(self.pause)
         contents.addLayout(actions)
-        self.status = label('打开镜像查看布线迭代。','muted',True)
+        self.status = label('打开设计查看布线迭代。','muted',True)
         contents.addWidget(self.status)
         self.progress = QProgressBar()
         self.progress.setAccessibleName('迭代轮次进度')
@@ -241,7 +241,7 @@ class RoutingPanel(QWidget):
         self.progress.hide()
         self.paused_run = None
         self.performance = {}
-        self.status.setText('正在读取迭代记录…' if self.mirror else '尚未打开镜像')
+        self.status.setText('正在读取迭代记录…' if self.mirror else '尚未打开设计')
         self.refresh()
 
     def availability(self, connected, available):
@@ -258,9 +258,9 @@ class RoutingPanel(QWidget):
     def _actions(self,*_):
         pending = any(action!='view' for action in self.pending)
         ready = self.connected and self.available and self.profile is not None
-        action_state(self.settings,available=ready and not self.active,busy=pending,reason='先打开镜像或等待当前迭代完成。')
+        action_state(self.settings,available=ready and not self.active,busy=pending,reason='先打开设计或等待当前迭代完成。')
         self.page.sandbox.routing_settings(self.profile, self.settings.isEnabled())
-        action_state(self.start,available=ready and not self.active,busy=pending,reason='先打开镜像或等待当前迭代完成。')
+        action_state(self.start,available=ready and not self.active,busy=pending,reason='先打开设计或等待当前迭代完成。')
         action_state(self.stop,available=self.connected and bool(self.active),busy='cancel' in self.pending,reason='暂无正在运行的迭代。')
         self.pause.setText('暂停' if self.active or not self.paused_run else '继续')
         self.pause.setEnabled(self.connected and bool(self.active or self.paused_run) and not pending)
@@ -271,7 +271,7 @@ class RoutingPanel(QWidget):
         action_state(self.open_round,available=self.connected and self.available and row is not None,
                      reason='选择一条迭代记录。')
         action_state(self.manage_history,available=self.connected and self.available and bool(self.mirror),
-                     busy=pending,reason='先打开 PCB 镜像。')
+                     busy=pending,reason='先打开 PCB 设计。')
 
     def _send(self,action,**params):
         if not self.connected or not self.mirror or action in self.pending:

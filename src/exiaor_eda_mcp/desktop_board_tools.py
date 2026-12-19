@@ -416,7 +416,9 @@ class WorkspaceCanvas(BoardCanvas):
             for side,style in (('before','removed'),('after','added')):
                 f=row.get(side)
                 if f:
-                    self.diff_paths.extend((style,f['layers'],paint_path(s)) for s in f['geometry'])
+                    self.diff_paths.extend((style, f['layers'], paint_path(s),
+                                            s.get('width_mm', 0) if f['kind']=='track' and style=='added' else 0)
+                                           for s in f['geometry'])
         self.viewport().update()
 
     def drawForeground(self,painter,rect):
@@ -430,9 +432,9 @@ class WorkspaceCanvas(BoardCanvas):
                 shade=QColor('#df765b' if value>=50 else '#e4bd68' if value>=25 else '#69c7b3')
                 shade.setAlpha(38+int(min(100,value)*.9))
                 painter.fillRect(area,shade)
-        for style,layers,path in self.diff_paths:
+        for style,layers,path,width in self.diff_paths:
             if set(layers)&self._layers and path.boundingRect().adjusted(-.1,-.1,.1,.1).intersects(rect):
-                painter.setPen(_pen('#fff4aa' if style=='added' else '#f594d7',0,
+                painter.setPen(_pen('#fff4aa' if style=='added' else '#f594d7',width,
                                     Qt.PenStyle.SolidLine if style=='added' else Qt.PenStyle.DashLine))
                 painter.drawPath(path)
         for uid in (self.selected_ids | ({self.hover_id} if self.hover_id else set())):

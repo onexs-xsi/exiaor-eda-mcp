@@ -268,7 +268,9 @@ class _Board:
                         component_uid=_name(native.get("UniqueId") or (p.get("attrs") or {}).get("Unique ID")),
                         device_library_ref=_name((native.get("Component") or {}).get("libraryUuid")),
                         footprint_library_ref=_name((native.get("Footprint") or {}).get("libraryUuid")),
-                        label=_name(native.get("Name")), provenance="native component envelope" if bbox else "native source")
+                        label=_name(native.get("ManufacturerId") if native.get("Name") == "={Manufacturer Part}"
+                                    and native.get("ManufacturerId") else native.get("Name")),
+                        provenance="native component envelope" if bbox else "native source")
         if not part:
             return
         self.component_ids[key] = part

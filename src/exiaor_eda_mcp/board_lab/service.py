@@ -52,6 +52,7 @@ class BoardLabService:
         from .writeback import NativeWriteback
         self.writeback = NativeWriteback(self)
         self._local_reports = OrderedDict()
+        self._rule_previews = OrderedDict()
 
     def gate(self, p):
         requested = p.get("workbench_id")
@@ -78,12 +79,16 @@ class BoardLabService:
                     "current_revision": revision}
 
     def submit(self, p):
+        from .workspace import design_name
+        design_name(p)
         if any(not isinstance(p.get(key), str) or not p[key].strip() for key in ("session", "project_id", "document_id")):
             raise ValueError("镜像需要指定已打开 PCB 的 session、project_id 和 document_id")
         gate = self.gate(p)
         return gate or self.service.jobs.submit("board_lab.mirror", p, p.get("_client"))
 
     async def mirror(self, p):
+        from .workspace import design_name, _save_label
+        name = design_name(p)
         gate = self.gate(p)
         if gate is not None:
             return gate
@@ -109,6 +114,9 @@ class BoardLabService:
             return gate
         self.service.jobs.checkpoint(p.get("_job_id"))
         mirror_id = self.store.save_serialized(_MIRROR, payload)
+        if name:
+            with self.store.db:
+                _save_label(self.store.db, mirror_id, {'alias': name})
         header = self.header(mirror_id)
         warnings = header["coverage_warning_count"]
         return {
@@ -177,7 +185,9 @@ class BoardLabService:
 
     def header(self, mirror_id, branch_id=None):
         key, metadata = self._target(mirror_id, branch_id)
+        from .workspace import _mirror_label
         value = {"mirror_id": mirror_id, **self.store.read(key, "header")}
+        value['design_name'] = _mirror_label(self.store.db, mirror_id).get('alias') or value['board_name']
         if 'signal_groups' not in value:
             captured = self.store.read(key, 'rules') or {}
             value['signal_groups'] = {name:captured.get(name,{}) for name in ('differential_pairs','equal_length_groups')}
@@ -406,6 +416,46 @@ class BoardLabService:
                                          p.get('at_mm') or (), p.get('engine', 'auto'))
         return {**source, **result}
 
+    async def _rule_design(self, operation, p, raw, parent, context, manufacturing):
+        from uuid import uuid4
+        from .rule_design import propose
+
+        mirror, branch, action = p["mirror_id"], p.get("branch_id"), p["action"]
+        if action != 'rule_' + operation:
+            raise ValueError('规则操作与编辑类型不匹配')
+        source = dict(mirror_id=mirror, branch_id=branch, **limitations(raw['header']))
+        fields = {k:v for k,v in p.items() if not k.startswith('_') and k not in (
+            'plan_token', 'expected_revision', 'workbench_id') and v is not None}
+        signature = fingerprint([operation, fields, manufacturing, context])
+        cache = self._rule_previews
+        for token, entry in list(cache.items()):
+            if perf_counter() > entry[0]:
+                del cache[token]
+        if p.get('plan_token') is not None:
+            token = p['plan_token']
+            entry = cache.get(token) if isinstance(token, str) else None
+            if not entry or entry[1] != signature:
+                raise ValueError('预览已失效或参数已改变，请重新预览')
+            # The source is immutable. Save exactly the validated preview, once.
+            del cache[token]
+            candidate_id = self.store.save_serialized(_CANDIDATE, entry[2])
+            return {**source, 'state':'completed', 'parent_id':branch, 'branch_id':candidate_id, 'result':entry[3]}
+        try:
+            board, result, geometry = await asyncio.to_thread(propose, parent, p, manufacturing)
+            if isinstance(board, str):
+                return {**source, 'state':board, 'result':{**result, 'geometry':geometry}}
+            payload = await asyncio.to_thread(self._candidate_payload, board, raw, mirror, branch, action, result, context)
+        except ValueError as error:
+            return {**source, 'state':'blocked', 'result':dict(messages=[str(error)], ready=False, eda_writes=0)}
+        if denied := self.gate(p):
+            return denied
+        self._target(mirror, branch)
+        token = uuid4().hex
+        while len(cache) >= 3:
+            cache.popitem(last=False)
+        cache[token] = (perf_counter()+300, signature, payload, result)
+        return {**source, 'state':'preview', 'plan_token':token, 'result':{**result, 'geometry':geometry}}
+
     async def edit(self, operation, p):
         from .layout import place
         from .repour import repour, split_pads
@@ -427,7 +477,7 @@ class BoardLabService:
         if (action == 'match_length' and (p.get('group') or not p.get('nets')) and
                 health.get('sections', {}).get('groups', {}).get('state') == 'missing'):
             raise ValueError('工程等长组未确认，请补采或明确指定网络')
-        if operation == 'route' and action in ('route','via','differential','match_length','clean_routes'):
+        if operation == 'route' and action in ('route','rule_route','via','differential','match_length','clean_routes'):
             settings = self.service.routing_experiments.settings(mirror, baseline)
             dimensions = p.get('via_diameter_mm'), p.get('via_hole_mm')
             if dimensions == (None, None):
@@ -438,6 +488,8 @@ class BoardLabService:
             manufacturing = manufacturing or settings.manufacturing_profile
         if profile_enabled(manufacturing):
             context['manufacturing_profile'] = manufacturing
+        if action in ('rule_place', 'rule_route') or p.get('plan_token') is not None:
+            return await self._rule_design(operation, p, raw, parent, context, manufacturing)
         if operation == 'geometry':
             from .interactive import evaluate_edit
             candidate, result = await asyncio.to_thread(evaluate_edit, parent, p, profile_enabled(manufacturing))
@@ -456,13 +508,18 @@ class BoardLabService:
 
             candidate, result = await asyncio.to_thread(rebuild)
         elif operation == "place":
-            fields = ("dx_mm", "dy_mm", "rotation_deg", "grid_mm", "alignment", "locked")
+            if action == 'key_layout':
+                from .keyboard import validate_placement
+                review = await asyncio.to_thread(validate_placement, parent, p.get('key_positions_mm'), p.get('mechanical'))
+            fields = ("dx_mm", "dy_mm", "rotation_deg", "grid_mm", "alignment", "locked", "key_positions_mm")
             locks = tuple(row.id for row in baseline.features if row.kind == "component" and row.locked)
             candidate, changes = await asyncio.to_thread(
                 place, parent, p.get("component_ids"), action, protected_locks=locks,
                 **{name: p[name] for name in fields if p.get(name) is not None},
             )
             result = {"component_deltas": changes}
+            if action == 'key_layout':
+                result['mechanical'] = review
         elif action == "ripup":
             nets = p.get("nets") or []
             if len(nets) > 1:

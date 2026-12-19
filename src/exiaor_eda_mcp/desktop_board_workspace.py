@@ -44,10 +44,13 @@ class BoardWorkspace(QObject):
         status.setContentsMargins(14, 3, 10, 3)
         outer.addWidget(self.footer)
         self.buttons = {}
-        for key, name, icon in (("mirrors", "镜像", "folder"), ("layers", "图层", "layers"),
+        for key, name, icon in (("mirrors", "设计", "folder"), ("layers", "图层", "layers"),
+                                ("place", "摆放", "grid"), ("route", "布线", "route"),
                                 ("inspect", "检查", "sliders"), ("experiment", "实验", "flask")):
             self.buttons[key] = action(name, icon, lambda checked=False, k=key: self.toggle_drawer(k), toggle=True)
         row.addWidget(self.buttons["mirrors"])
+        row.addWidget(self.buttons['place'])
+        row.addWidget(self.buttons['route'])
         row.addWidget(self.buttons["layers"])
         row.addWidget(s.identity, 1)
         s.tool.setIcon(native_icon("pointer", "#c0dded"))
@@ -118,10 +121,21 @@ class BoardWorkspace(QObject):
             grid.addWidget(tile, r, c, 1, span)
         s.inspector.layout().insertWidget(2, self.metrics)
         s.old_tabs.currentChanged.connect(self._tab_changed)
+        s.more.menu().insertAction(s.more.menu().actions()[0], self._keyboard_action())
         self._start_screen()
         self.open_drawer(None)
         page.installEventFilter(self)
         page.canvas.viewport().installEventFilter(self)
+
+    def _keyboard_action(self):
+        from PySide6.QtGui import QAction
+        item = QAction('键盘布局…', self)
+        item.triggered.connect(self.open_keyboard)
+        return item
+
+    def open_keyboard(self):
+        from .desktop_keyboard import open_keyboard
+        open_keyboard(self.page)
 
     def _start_screen(self):
         p = self.page
@@ -131,8 +145,8 @@ class BoardWorkspace(QObject):
         content = QVBoxLayout(self.start)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
-        self.title = label("载入 PCB 画板", "boardWelcome")
-        self.hint = label("选择已保存的镜像，或从已打开的 PCB 采集。", "boardHint")
+        self.title = label("开始 PCB 设计", "boardWelcome")
+        self.hint = label("选择 PCB，按规则摆放器件、连接网络，预览后保存方案。", "boardHint")
         for item in (self.title, self.hint):
             item.setAlignment(Qt.AlignmentFlag.AlignCenter)
             content.addWidget(item)
@@ -140,17 +154,21 @@ class BoardWorkspace(QObject):
         content.addSpacing(12)
         actions = QHBoxLayout()
         actions.setSpacing(10)
-        self.saved = button("打开镜像", lambda: self.pick(False), name="boardPrimary")
-        self.saved.setIcon(native_icon("folder", "#0e3640"))
-        self.capture = button("从 EDA 采集", lambda: self.pick(True), name="boardSecondary")
-        self.capture.setIcon(native_icon("chip", "#c0dded"))
-        for item in (self.saved, self.capture):
+        self.saved = button("打开设计", lambda: self.pick(False), name="boardSecondary")
+        self.saved.setIcon(native_icon("folder", "#c0dded"))
+        self.capture = button("新建设计", lambda: self.pick(True), name="boardPrimary")
+        self.capture.setIcon(native_icon("chip", "#0e3640"))
+        for item in (self.capture, self.saved):
             item.setFixedSize(136, 40)
             actions.addWidget(item)
         content.addLayout(actions)
         content.addSpacing(12)
+        self.keyboard = button("键盘设计 · 打开机械样板…", self.open_keyboard, name="boardSecondary")
+        self.keyboard.setFixedSize(282, 36)
+        content.addWidget(self.keyboard, 0, Qt.AlignmentFlag.AlignHCenter)
         self.recent = button("", self._open_recent, name="boardRecent")
-        self.recent.setMaximumWidth(280)
+        self.recent.setFixedSize(282, 52)
+        content.addSpacing(5)
         content.addWidget(self.recent, 0, Qt.AlignmentFlag.AlignHCenter)
         self.exit_focus = action("退出专注", "focus", self.toggle_focus)
         self.exit_focus.setParent(viewport)
@@ -166,7 +184,8 @@ class BoardWorkspace(QObject):
         self.start.setFixedWidth(min(360, max(280, width - 12)))
         self.start.adjustSize()
         y = height // 2 + (0 if compact else 4)
-        self.start.move((width - self.start.width()) // 2, y - (self.start.height() // 2 if compact else 0))
+        top = y - (self.start.height() // 2 if compact else 0)
+        self.start.move((width - self.start.width()) // 2, max(0, min(top, height - self.start.height() - 4)))
         self.exit_focus.adjustSize()
         self.exit_focus.move(width - self.exit_focus.width() - 14, 12)
 
@@ -185,7 +204,7 @@ class BoardWorkspace(QObject):
     def pick(self, capture):
         self.open_drawer("mirrors")
         self.page.mirror_tabs.setCurrentIndex(int(capture))
-        target = self.page.target_list if capture else self.page.saved_list
+        target = self.page.source_stack.currentWidget() if capture else self.page.saved_list
         target.setFocus()
 
     def _identity(self):
@@ -217,12 +236,16 @@ class BoardWorkspace(QObject):
         self.recent.setEnabled(available)
         self.recent.setProperty("mirrorId", key)
         if key:
+            from .desktop_board_library import design_version
+            design = p.design_rows[key]
+            version = design_version(design)
             name = first.text().splitlines()[0]
             elided = self.recent.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 188)
-            self.recent.setText("最近镜像    " + elided + "    →")
+            version = self.recent.fontMetrics().elidedText(version, Qt.TextElideMode.ElideRight, 128)
+            self.recent.setText(f"继续设计  ·  {version}    →\n{elided}".replace('&','&&'))
             self.recent.setToolTip(first.toolTip())
         for w in (*self.tools, *self.zoom, self.timeline, p.measurement,
-                  self.buttons["layers"], self.buttons["inspect"], self.buttons["experiment"], self.focus):
+                  self.buttons['place'], self.buttons['route'], self.buttons["layers"], self.buttons["inspect"], self.buttons["experiment"], self.focus):
             w.setVisible(loaded)
         if not p._header:
             if s.focused:
@@ -254,14 +277,14 @@ class BoardWorkspace(QObject):
         timings = {**p._header.get('timing',{}), **p.load_timing, **p.canvas.load_stats}
         if p._header:
             menu.addSeparator()
-            for key,title in (('capture_ms','宿主采集'), ('geometry_ms','其中几何批读'), ('decode_ms','镜像解码'),
-                              ('header_ms','读取镜像头'),('pages_ms','本地分页或缓存'),('draw_ms','Qt 图元创建'),
+            for key,title in (('capture_ms','宿主采集'), ('geometry_ms','其中几何批读'), ('decode_ms','原板解析'),
+                              ('header_ms','读取设计信息'),('pages_ms','本地分页或缓存'),('draw_ms','Qt 图元创建'),
                               ('paint_ms','Qt 至首次完整绘制'), ('first_feedback_ms','首次加载提示'),
                               ('total_ms','选板至可操作')):
                 if key in timings:
                     menu.addAction(f"{title}   {timings[key]:,.1f} ms").setEnabled(False)
             if 'pages' in timings:
-                source = '稳定镜像缓存' if timings['cache_hit'] else f"{timings['pages']} 页"
+                source = '本地设计缓存' if timings['cache_hit'] else f"{timings['pages']} 页"
                 menu.addAction(f"{source} · {timings['payload_bytes']:,} 字节").setEnabled(False)
             if 'geometry_batches' in timings:
                 menu.addAction(f"几何 {timings['geometry_batches']} 批 · {timings['geometry_bytes']:,} 字节").setEnabled(False)
@@ -298,12 +321,23 @@ class BoardWorkspace(QObject):
             self.toggle_focus()
         if key and p.height() < 720:
             self.close_panel()
+        if key == 'mirrors' and p.canvas.loaded and p.connected and not p._pending and self.drawer != key:
+            p.refresh_mirrors()
         self.drawer = "experiment" if key == "runs" else key
         s.source.setVisible(key in ("mirrors", "layers"))
-        s.inspector.setVisible(key in ("inspect", "experiment", "runs"))
+        designing = key in ('place', 'route')
+        s.inspector.setVisible(designing or key in ("inspect", "experiment", "runs"))
+        p.rule_panel.setVisible(designing)
+        s.old_tabs.setVisible(not designing)
+        self.metrics.setVisible(not designing and s.old_tabs.currentIndex() in (0,1))
+        if designing:
+            p.rule_panel.open_mode(key)
+        elif p.rule_panel.kind:
+            p.rule_panel.kind = None
+            p.rule_panel.clear()
         if key in ("mirrors", "layers"):
             s.source.setCurrentIndex(int(key == "layers"))
-        elif key:
+        elif key and not designing:
             s.old_tabs.setCurrentIndex({"inspect": 0, "experiment": 2, "runs": 4}[key])
         self._size_drawer()
         self._sync_buttons()
@@ -311,6 +345,8 @@ class BoardWorkspace(QObject):
             p.canvas.setFocus()
 
     def _tab_changed(self, index):
+        if self.drawer in ('place', 'route'):
+            return
         self.metrics.setVisible(index in (0, 1))
         if not self.s.inspector.isHidden():
             self.drawer = "experiment" if index in (2, 4) else "inspect"
@@ -366,6 +402,11 @@ class BoardWorkspace(QObject):
                 self._identity()
             elif obj is self.page:
                 compact = event.size().width() < 1000
+                self.s.search.setMinimumWidth(62 if compact else 92)
+                for key in ('layers','inspect','experiment'):
+                    w = self.buttons[key]
+                    w.setToolTip(w.accessibleName())
+                    w.setText('' if compact else w.accessibleName())
                 self.s.search.setPlaceholderText("定位" if compact else "位号、网络或坐标")
                 self.s.view.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if compact
                                                else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)

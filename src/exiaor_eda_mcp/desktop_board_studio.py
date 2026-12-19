@@ -133,8 +133,8 @@ class BoardStudio(QObject):
         self.panel.currentChanged.connect(lambda _:self.refresh_resource_timer())
         self.more=menu_button('更多')
         menu=self.more.menu()
-        menu.addAction('管理镜像…',self.open_library)
-        menu.addAction('继续上次工作区',self.last_board)
+        menu.addAction('管理设计…',self.open_library)
+        menu.addAction('继续上次设计',self.last_board)
         menu.addSeparator()
         self.versions=menu.addMenu('版本与比较')
         self.versions.addAction('版本与分支',self.open_history)
@@ -357,7 +357,7 @@ class BoardStudio(QObject):
         self.page.board_size.setText(title)
         self.page.board_size.setToolTip(title+'  ·  视图 → 选区属性')
         item_row(self.property_rows,title)
-        item_row(self.property_rows,('已锁定' if f.get('locked') else '未锁定')+'   '+str(f.get('provenance') or '源镜像'))
+        item_row(self.property_rows,('已锁定' if f.get('locked') else '未锁定')+'   '+str(f.get('provenance') or '原板基准'))
         item_row(self.property_rows,'图元 ID   '+f['id'])
         if f.get('anchor_mm'):
             x,y=f['anchor_mm']
@@ -468,21 +468,26 @@ class BoardStudio(QObject):
         self.layer.blockSignals(False)
         self.layer_changed()
         mirror,branch=self.page._snapshot_key()
-        if mirror:
-            title=f"{header['board_name']}   ›   镜像 {mirror[:7]}"+(f'   ›   候选 {branch[:7]}' if branch else '   ·   只读源板')
-            self.identity.setToolTip(title+'\n'+header['source_fingerprint'])
-        else:
-            self.identity.clear()
-            self.identity.setToolTip('')
+        self.update_design_identity(header)
         if getattr(self,'prior_mirror',None)!=mirror:
             self.redo_stack.clear()
             self.external_base=None
             self.base.clear()
-            self.base.addItem('源镜像',None)
+            self.base.addItem('原板基准',None)
         self.prior_mirror=mirror
         saved_metrics=((header.get('candidate') or {}).get('result') or {}).get('metrics') or {}
         self.render_tiles(saved_metrics if 'electrically_connected_nets' in saved_metrics else {})
         self.send('metrics','metrics')
+
+    def update_design_identity(self, header):
+        if not header.get('mirror_id'):
+            self.identity.clear()
+            self.identity.setToolTip('')
+            return
+        name = header.get('design_name') or header['board_name']
+        branch = header.get('branch_id')
+        version = '方案 ' + branch[:7] if branch else '原板基准 · 只读'
+        self.identity.setToolTip(f"{name}   ›   {version}\n来源 PCB · {header['board_name']}\n{header['source_fingerprint']}")
 
     def render_tiles(self,m):
         counts=Counter(f['kind'] for f in self.raw)
@@ -620,9 +625,9 @@ class BoardStudio(QObject):
         self.history_next=data.get('next_offset')
         previous=self.base.currentData()
         self.base.clear()
-        self.base.addItem('源镜像',None)
+        self.base.addItem('原板基准',None)
         self.history.clear()
-        item_row(self.history,'源镜像 · '+self.page._header['mirror_id'][:7],{})
+        item_row(self.history,'原板基准 · '+self.page._header['mirror_id'][:7],{})
         for uid,row in self.branch_rows.items():
             parent=row.get('parent_id') or self.page._header['mirror_id']
             title=row.get('retained_name') or row.get('operation') or '本地候选'
@@ -731,7 +736,7 @@ class BoardStudio(QObject):
         if not self.metrics:
             item_row(self.quality,'正在读取当前候选的几何与核验结果')
             return
-        for title,key in [('源镜像','source'),('当前版本','current')]:
+        for title,key in [('原板基准','source'),('当前版本','current')]:
             s=self.metrics[key]
             item_row(self.quality,f"{title}   走线 {s['tracks']:,}   过孔 {s['vias']}   实填 {s['fills']}/{s['pours']}")
         r=self.metrics.get('rule_summary') or self.metrics['rules']; c=r['compliance']; v=r['coverage']
@@ -1028,7 +1033,7 @@ class BoardStudio(QObject):
         bound = self.review.get('capture_target') or {}
         if (not bound or any(target.get(k) != bound.get(k) for k in ('session','project_id','document_id'))
                 or (target.get('project_id'),target.get('document_id'))!=(h.get('project_id'),h.get('document_id'))):
-            self.page.feedback.setText('请在来源 PCB 列表选中与此镜像一致的工程和板。')
+            self.page.feedback.setText('请在来源 PCB 列表选中与此设计一致的工程和板。')
             return
         self.submitting=True
         self.page.sync_availability()

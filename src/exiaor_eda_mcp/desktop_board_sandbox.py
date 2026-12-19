@@ -11,7 +11,7 @@ from .board_lab.history import MAX_CANDIDATE_NAME
 from .board_lab.manufacturing import PROFILE
 from .board_lab.routing_options import ROUTING_MODES, routing_mode
 
-_ACTIONS = {'move':'移动','flip':'翻面','align':'对齐','distribute':'等距','lock':'锁定',
+_ACTIONS = {'rule_place':'规则摆放','rule_route':'规则布线','key_layout':'键盘布局','move':'移动','flip':'翻面','align':'对齐','distribute':'等距','lock':'锁定',
             'ripup':'拆线','route':'布线','via':'放置通孔','repour':'重新铺铜',
             'differential':'差分成对布线','match_length':'等长调谐','clean_routes':'整理走线',
             'explore':'探索','merge':'合并','route-iteration':'布线迭代','fabrication-repair':'制板净空修复',
@@ -77,7 +77,7 @@ class BoardSandbox:
         edits=QWidget()
         edit_column=QVBoxLayout(edits)
         edit_column.setContentsMargins(6,8,6,8)
-        self.branch_list=_combo('本地候选',[('源镜像','')])
+        self.branch_list=_combo('本地候选',[('原板基准','')])
         self.open_branch=button('打开',lambda:page._open_branch(self.branch_list.currentData() or None))
         self.undo=button('上一步',lambda:page._open_branch((page._header.get('candidate') or {}).get('parent_id')))
         self.retention=button('保留设置…',self._edit_retention)
@@ -186,7 +186,7 @@ class BoardSandbox:
         self.report.setWordWrap(True)
         self.report.setAccessibleName('本地 PCB 核验结果')
         self.report.itemActivated.connect(self._jump)
-        self.report.addItem('打开镜像后可运行本地核验。')
+        self.report.addItem('打开设计后可运行本地核验。')
         results.addWidget(self.report,1)
         tabs.addTab(analysis,'核验')
         self.branch_list.currentIndexChanged.connect(page._actions)
@@ -284,7 +284,7 @@ class BoardSandbox:
         diameter,hole=profile.get('via_diameter_mm'),profile.get('via_hole_mm')
         dimensions='过孔取网络规则' if diameter is None else f'过孔 {diameter:.3f} / {hole:.3f} mm'
         self.route_summary.setText(f'{mode} · {dimensions}')
-        action_state(self.route_options,available=enabled,reason='先打开镜像或等待当前迭代完成。')
+        action_state(self.route_options,available=enabled,reason='先打开设计或等待当前迭代完成。')
 
     def _analyze(self, kind):
         params={'preset':self.preset.currentData()} if kind in ('compare','score') else {}
@@ -306,7 +306,7 @@ class BoardSandbox:
         reference=self.return_net.currentData()
         for button_,allowed,reason in (
             (self.open_branch,(self.branch_list.currentData() or None)!=branch,'选择另一个候选。'),
-            (self.undo,bool(branch),'当前是源镜像。'),
+            (self.undo,bool(branch),'当前是原板基准。'),
             (self.retention,bool(self.branch_list.currentData()),'先选择一个本地候选。'),
             (self.move,count>0,'先选择器件。'),(self.rotate,count>0,'先选择器件。'),
             (self.flip,count>0,'先选择器件。'),(self.lock,count>0,'先选择器件。'),
@@ -322,7 +322,7 @@ class BoardSandbox:
             (self.score,True,''),(self.compare,bool(branch),'先打开本地候选。'),
             (self.pours,True,''),(self.plan,bool(branch),'先打开本地候选。'),
         ):
-            action_state(button_,available=bool(ready and allowed),busy=busy,reason=reason or '先打开 PCB 镜像。')
+            action_state(button_,available=bool(ready and allowed),busy=busy,reason=reason or '先打开 PCB 设计。')
         if not ready:
             self.drag_mode.setChecked(False)
             self.guide.setChecked(False)
@@ -374,7 +374,7 @@ class BoardSandbox:
             self._branches[row['branch_id']]=row
         self.branch_list.blockSignals(True)
         self.branch_list.clear()
-        self.branch_list.addItem('源镜像','')
+        self.branch_list.addItem('原板基准','')
         for uid,row in self._branches.items():
             name=_ACTIONS.get(row['operation'],row['operation'])
             if retained:=row.get('retained_name'):
@@ -455,13 +455,13 @@ class BoardSandbox:
         box=QMessageBox(self.page)
         box.setWindowTitle('管理迭代历史')
         box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText(f"当前镜像 · {info['retained_count']} 个已保留候选")
-        detail=(f"清理会归档 {info['candidate_count']} 个普通候选和 {info['run_count']} 次迭代，并回到源镜像。"
+        box.setText(f"当前设计 · {info['retained_count']} 个已保留候选")
+        detail=(f"清理会归档 {info['candidate_count']} 个普通候选和 {info['run_count']} 次迭代，并回到原板基准。"
                 f"\n可恢复的历史有 {info['archived_candidate_count']} 个候选、{info['archived_run_count']} 次迭代。")
         if info['active_run']:
             detail+='\n当前迭代结束后可以清理。'
         box.setInformativeText(detail)
-        archive=box.addButton('清理并回到源镜像',QMessageBox.ButtonRole.DestructiveRole)
+        archive=box.addButton('清理并回到原板基准',QMessageBox.ButtonRole.DestructiveRole)
         archive.setEnabled(not info['active_run'] and bool(info['candidate_count'] or info['run_count']))
         restore=box.addButton('恢复历史',QMessageBox.ButtonRole.ActionRole)
         restore.setEnabled(bool(info['archived_candidate_count'] or info['archived_run_count']))
@@ -569,12 +569,12 @@ class BoardSandbox:
     def show_pours(self, rows):
         self.report.clear()
         if not rows:
-            self.report.addItem('当前镜像没有铺铜定义。')
+            self.report.addItem('当前设计没有铺铜定义。')
         layers = {layer['id']: layer['name'] for layer in self.page._header['layers']}
         for row in rows:
             self.report.addItem(f"{row['name'] or row['net']} · {layers[row['layer']]}")
             if row['fill_state'] in ('captured','preview','rebuilt','rebuilt_empty'):
-                mode = {'captured':'镜像实填','preview':'本地让线','rebuilt':'本地重铺',
+                mode = {'captured':'原板实填','preview':'本地让线','rebuilt':'本地重铺',
                         'rebuilt_empty':'本地重铺无铜岛'}[row['fill_state']]
                 self.report.addItem(f"{mode} {row['filled_mm2']:.3f} mm² · {len(row['island_areas_mm2'])} 个铜岛")
                 if row['filled_outside_board_mm2'] > .000001:

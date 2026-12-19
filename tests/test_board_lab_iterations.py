@@ -273,7 +273,7 @@ def test_candidate_controls_keep_draft_and_return_to_source(qapp, two_pads):
     page.accept(op,info,parameters)
     box = page.findChild(QMessageBox)
     assert box.defaultButton().text()=='取消'
-    next(btn for btn in box.buttons() if btn.text()=='清理并回到源镜像').click()
+    next(btn for btn in box.buttons() if btn.text()=='清理并回到原板基准').click()
     op, parameters = requests[-1]
     assert parameters['preview_token']=='preview' and parameters['action']=='archive'
     page.accept(op,{**info,'state':'archived'},parameters)
@@ -283,8 +283,8 @@ def test_candidate_controls_keep_draft_and_return_to_source(qapp, two_pads):
         if page.canvas.loaded:
             break
         QTest.qWait(10)
-    assert '已回到源镜像' in page.feedback.text()
+    assert '已回到原板基准' in page.feedback.text()
     assert page._snapshot_key()==('fixture',None)
     page.accept('board_lab.branches',{'mirror_id':'fixture','items':[kept]},{'mirror_id':'fixture'})
-    assert sandbox.branch_list.count()==2 and sandbox.branch_list.currentText()=='源镜像'
+    assert sandbox.branch_list.count()==2 and sandbox.branch_list.currentText()=='原板基准'
     page.close()

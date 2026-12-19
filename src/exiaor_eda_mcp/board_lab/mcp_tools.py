@@ -40,21 +40,30 @@ def register(registrar, s, request) -> None:
     @registrar.tool(domain=DOMAIN, feature=FEATURE, annotations=control, structured_output=True)
     async def board_lab_place(
         mirror_id: str, component_ids: list[str], branch_id: str | None = None,
-        action: Literal['move','flip','align','distribute','lock'] = 'move',
+        action: Literal['move','flip','align','distribute','lock','key_layout','rule_place'] = 'move',
         dx_mm: float = 0, dy_mm: float = 0, rotation_deg: float = 0, grid_mm: float = 0,
         alignment: Literal['min_x','center_x','max_x','min_y','center_y','max_y'] = 'center_x',
         locked: bool = True, workbench_id: str | None = None, expected_revision: int | None = None,
+        key_positions_mm: dict[str, list[float]] | None = None, mechanical: dict[str, Any] | None = None,
+        placement_rules: dict[str, Any] | None = None, plan_token: str | None = None,
     ) -> dict[str, Any]:
-        """Move, flip, align, distribute or lock components in a separate local PCB candidate. Values are in mm and CCW degrees."""
+        """Place components in a separate local PCB candidate. Units are mm and CCW degrees.
+        rule_place previews a top-side array in component_ids order (+X then -Y). Provide placement_rules
+        {columns, gap_mm, edge_mm, pitch_x_mm?, pitch_y_mm?, origin_mm?}. Zero pitch fits envelopes.
+        After review, repeat unchanged with the returned plan_token to save locally within 5 minutes.
+        For key_layout supply key_positions_mm mapping every selected component ID to its absolute [x,y]
+        switch origin, +Y up. Supply mechanical={gap_mm, models:{component_id:{digest,hull,z}}} with
+        SHA256 and local XY convex hull and Z range of the registered meshes in mm. Review DRC."""
         return await request(s, 'board_lab.place', dict(
             mirror_id=mirror_id, branch_id=branch_id, component_ids=component_ids, action=action,
             dx_mm=dx_mm, dy_mm=dy_mm, rotation_deg=rotation_deg, grid_mm=grid_mm, alignment=alignment,
+            key_positions_mm=key_positions_mm, mechanical=mechanical, placement_rules=placement_rules, plan_token=plan_token,
             locked=locked, workbench_id=workbench_id, expected_revision=expected_revision))
 
     @registrar.tool(domain=DOMAIN, feature=FEATURE, annotations=control, structured_output=True)
     async def board_lab_route(
         mirror_id: str, nets: list[str] | None = None, branch_id: str | None = None,
-        action: Literal['route','ripup','via','differential','match_length','clean_routes'] = 'route', feature_ids: list[str] | None = None,
+        action: Literal['route','ripup','via','differential','match_length','clean_routes','rule_route'] = 'route', feature_ids: list[str] | None = None,
         bounds_mm: tuple[float,float,float,float] | None = None, corners: Literal[45,90] | None = None,
         guide: list[tuple[float,float]] | None = None, guide_width_mm: float = 1,
         layers: list[str] | None = None, width_mm: float | None = None, allow_vias: bool = True,
@@ -66,10 +75,13 @@ def register(registrar, s, request) -> None:
         via_diameter_mm: float | None = None, via_hole_mm: float | None = None,
         group: str | None = None, gap_mm: float | None = None, tolerance_mm: float | None = None,
         target_mm: float | None = None, amplitude_mm: float | None = None, max_uncoupled_mm: float | None = None,
+        plan_token: str | None = None,
     ) -> dict[str, Any]:
-        """Route from pad centers, route a coupled pair, match a point-to-point group, clean old routes, add a via or rip up copper. Length and edge gaps use mm."""
+        """Route from pad centers, route a coupled pair, match a point-to-point group, clean old routes, add a via or rip up copper. Length and edge gaps use mm.
+        rule_route previews 1-8 ordinary nets using board rules, optional layers and allow_vias.
+        After review repeat unchanged with plan_token within 5 minutes to save a local candidate."""
         return await request(s, 'board_lab.route', dict(
-            mirror_id=mirror_id, branch_id=branch_id, nets=nets, action=action, feature_ids=feature_ids,
+            mirror_id=mirror_id, branch_id=branch_id, nets=nets, action=action, feature_ids=feature_ids, plan_token=plan_token,
             bounds_mm=bounds_mm, corners=corners, guide=guide, guide_width_mm=guide_width_mm, layers=layers,
             width_mm=width_mm, allow_vias=allow_vias, step_mm=step_mm, timeout_s=timeout_s, at_mm=at_mm,
             rebuild_pours=rebuild_pours, manufacturing_profile=manufacturing_profile, routing_mode=routing_mode,

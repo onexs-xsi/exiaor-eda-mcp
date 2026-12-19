@@ -37,7 +37,7 @@ async def open_snapshot(local, params, profile, progress=None):
     scope = {k: params[k] for k in ('mirror_id', 'branch_id') if params.get(k)}
     header = await local('board_lab.header', scope)
     if any(header.get(k) != scope.get(k) for k in ('mirror_id', 'branch_id')):
-        raise RuntimeError('镜像或候选身份不一致。')
+        raise RuntimeError('设计或候选身份不一致。')
     expected = header['feature_count']
     timing = dict(header_ms=round((perf_counter()-started)*1000,2), pages=0, payload_bytes=0)
     key = _key(profile, header)
@@ -69,13 +69,13 @@ async def open_snapshot(local, params, profile, progress=None):
             items = page.get('items')
             if (page.get('total') != expected or not isinstance(items, list) or not items
                     or len(features)+len(items) > expected):
-                raise RuntimeError('镜像分页缺少图元或数量不一致，请重新打开镜像。')
+                raise RuntimeError('设计分页缺少图元或数量不一致，请重新打开设计。')
             timing['pages'] += 1
             timing['payload_bytes'] += len(json.dumps(page, ensure_ascii=False, separators=(',', ':')).encode())
             for f in items:
                 uid = f.get('id')
                 if not uid or uid in ids:
-                    raise RuntimeError('镜像图元身份无效或分页重复。')
+                    raise RuntimeError('设计图元身份无效或分页重复。')
                 ids.add(uid)
                 if f['kind'] == 'outline' and len(outlines) < 128:
                     outlines.append(f)

@@ -197,7 +197,7 @@ class ReviewTools:
         self.event_list.clear()
         for group in ('event_receipts','event_run','event_branches'):
             for title,branch in self.events.get(group,[]): item_row(self.event_list,title,branch)
-        if not self.event_list.count(): item_row(self.event_list,'这个镜像尚无可显示的版本事件。')
+        if not self.event_list.count(): item_row(self.event_list,'这个设计尚无可显示的版本事件。')
 
     def open_event(self,item):
         branch=item.data(Qt.ItemDataRole.UserRole)
@@ -207,7 +207,7 @@ class ReviewTools:
         panel=self.s.page.routing
         rows=[(panel.runs.itemText(i),panel.runs.itemData(i)) for i in range(panel.runs.count()) if panel.runs.itemData(i)]
         if len(rows)<2:
-            self.s.page.feedback.setText('同一镜像至少需要两次布线运行，才可以比较参数和结果。')
+            self.s.page.feedback.setText('同一设计至少需要两次布线运行，才可以比较参数和结果。')
             panel.refresh()
             return
         dialog=QDialog(self.s.page)

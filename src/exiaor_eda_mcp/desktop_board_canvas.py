@@ -480,7 +480,7 @@ class BoardCanvas(QGraphicsView):
     def focus_ref(self, ref):
         anchor = self._refs.get(ref)
         if anchor is None:
-            raise ValueError("当前镜像没有该器件")
+            raise ValueError("当前设计没有该器件")
         self.centerOn(_point(anchor))
         self._selected = {"ref": ref}
         self._changed()
@@ -545,7 +545,7 @@ class BoardCanvas(QGraphicsView):
 
     def thumbnail(self, max_width):
         if not self._loaded:
-            raise ValueError("当前没有可抓取的 PCB 镜像")
+            raise ValueError("当前没有可抓取的 PCB 设计")
         if self._thumb is not None and self._thumb[0] == max_width:
             return self._thumb[1]
         w = min(max_width, max(self.viewport().width(), int(self.viewport().width() * self.devicePixelRatioF())))
@@ -666,7 +666,7 @@ class BoardCanvas(QGraphicsView):
             painter.resetTransform()
             if self._data:
                 painter.setPen(QColor("#c7ddd8"))
-                painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, "正在绘制 PCB 镜像")
+                painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, "正在绘制 PCB 设计")
             else:
                 _empty_workspace(painter, self.viewport().rect())
             painter.restore()

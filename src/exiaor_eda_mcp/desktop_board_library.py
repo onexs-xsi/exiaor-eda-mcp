@@ -56,15 +56,28 @@ class BoardChoiceList(QListWidget):
             self.verticalScrollBar().setValue(position)
 
 
-def mirror_list_entry(row, *, in_library=False):
+def design_version(row):
+    head = row.get('latest_candidate')
+    if not head:
+        return '原板基准'
+    from .desktop_board_sandbox import _ACTIONS
+    return head.get('name') or _ACTIONS.get(head.get('operation'), '最新方案')
+
+
+def mirror_list_entry(row, *, in_library=False, baseline=False):
     identity = row['mirror_id']
     original = row.get('board_name') or identity
     title = row.get('alias') or original
     when = local_time(row.get('captured_at'), pattern='%Y-%m-%d %H:%M')
-    caption = f'{when} · {identity[:7]}'
+    head = row.get('latest_candidate') if not baseline else None
+    version = design_version(row) if head else '原板基准'
+    updated = (head or {}).get('created_at') or row.get('design_created_at') or row.get('captured_at')
+    caption = f"{version} · {local_time(updated, pattern='%m-%d %H:%M')}"
     if in_library and row.get('favorite'):
         title = '★ ' + title
-    details = [title, when, f'镜像 {identity[:7]}']
+    details = [title, f'原板读取于 {when}', f'设计 {identity[:7]}']
+    if head:
+        details.append(f"打开最新方案 · {version} · {head['branch_id'][:7]}")
     if row.get('alias'):
         details.append(original)
     if row.get('source_fingerprint'):
@@ -82,7 +95,7 @@ class MirrorLibrary(QDialog):
     def __init__(self, page):
         super().__init__(page)
         self.page = page
-        self.setWindowTitle('PCB 镜像库')
+        self.setWindowTitle('PCB 设计库')
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(720, 530)
         self.serial = 0
@@ -97,15 +110,15 @@ class MirrorLibrary(QDialog):
 
         layout = QVBoxLayout(self)
         self.views = QTabBar()
-        self.views.setAccessibleName('镜像库分区')
+        self.views.setAccessibleName('设计库分区')
         self.views.setExpanding(False)
         for title, mode in (('已保存', 'saved'), ('已归档', 'archived'), ('回收站', 'trashed')):
             self.views.setTabData(self.views.addTab(title), mode)
         layout.addWidget(self.views)
         filters = QHBoxLayout()
         self.query = QLineEdit()
-        self.query.setPlaceholderText('搜索板名、别名、指纹、标签或备注')
-        self.query.setAccessibleName('搜索镜像库')
+        self.query.setPlaceholderText('搜索设计名、板名、标签或备注')
+        self.query.setAccessibleName('搜索设计库')
         self.query.setClearButtonEnabled(True)
         filters.addWidget(self.query, 1)
         self.favorite = QCheckBox('只看收藏')
@@ -116,8 +129,8 @@ class MirrorLibrary(QDialog):
 
         body = QHBoxLayout()
         results = QVBoxLayout()
-        self.list = BoardChoiceList('PCB 镜像列表')
-        self.list.replace([], '等待读取镜像')
+        self.list = BoardChoiceList('PCB 设计列表')
+        self.list.replace([], '等待读取设计')
         self.list.currentItemChanged.connect(self.selection)
         self.list.itemActivated.connect(self.open_selected)
         results.addWidget(self.list, 1)
@@ -139,17 +152,17 @@ class MirrorLibrary(QDialog):
         self.alias = QLineEdit()
         self.tags = QLineEdit()
         self.note = QLineEdit()
-        self.star = QCheckBox('收藏此镜像')
+        self.star = QCheckBox('收藏此设计')
         self.alias.setMaxLength(100)
         self.note.setMaxLength(2000)
-        form.addRow('镜像别名', self.alias)
+        form.addRow('设计名称', self.alias)
         form.addRow('标签（逗号分隔）', self.tags)
         form.addRow('备注', self.note)
         form.addRow(self.star)
         details.addLayout(form)
         self.save = QPushButton('保存信息')
         self.compare_button = QPushButton('设为对比基线')
-        self.compare_button.setToolTip('比较同一项目、同一 PCB 的采集版本')
+        self.compare_button.setToolTip('比较同一项目、同一 PCB 的原板基准')
         details.addWidget(self.save)
         details.addWidget(self.compare_button)
         details.addStretch()
@@ -157,17 +170,17 @@ class MirrorLibrary(QDialog):
         layout.addLayout(body, 1)
 
         self.status = QLabel()
-        self.status.setAccessibleName('镜像库操作结果')
+        self.status.setAccessibleName('设计库操作结果')
         self.status.setWordWrap(True)
         self.status.setMinimumHeight(26)
         layout.addWidget(self.status)
         actions = QHBoxLayout()
         self.delete = QPushButton('删除…')
-        self.archive = QPushButton('归档镜像')
+        self.archive = QPushButton('归档设计')
         actions.addWidget(self.delete)
         actions.addWidget(self.archive)
         actions.addStretch()
-        self.open_button = QPushButton('打开镜像')
+        self.open_button = QPushButton('打开设计')
         close = QPushButton('关闭')
         actions.addWidget(self.open_button)
         actions.addWidget(close)
@@ -211,7 +224,7 @@ class MirrorLibrary(QDialog):
         self.serial += 1
         self.offset = offset
         self.loading = True
-        self.count.setText('正在读取镜像…')
+        self.count.setText('正在读取设计…')
         self.update_actions()
         mode, query, favorites, _ = self._scope()
         self.page.request.emit('board_lab.summaries', dict(
@@ -226,14 +239,14 @@ class MirrorLibrary(QDialog):
             self.search(max(0, (data['total'] - 1) // self.PAGE_SIZE) * self.PAGE_SIZE)
             return
         self.rows = {row['mirror_id']: row for row in data['items']}
-        empty = '没有匹配的镜像' if self.query.text() or self.favorite.isChecked() else {
-            'saved': '暂无已保存的镜像', 'archived': '暂无归档镜像', 'trashed': '回收站为空',
+        empty = '没有匹配的设计' if self.query.text() or self.favorite.isChecked() else {
+            'saved': '暂无已保存的设计', 'archived': '暂无归档设计', 'trashed': '回收站为空',
         }[self._mode()]
         self.list.replace([mirror_list_entry(row, in_library=True) for row in self.rows.values()],
                           empty, preferred=self.preferred)
         self.preferred = None
         self.next_offset = data['next_offset']
-        self.count.setText(f"共 {data['total']} 个镜像 · 本页 {len(self.rows)}")
+        self.count.setText(f"共 {data['total']} 个设计 · 本页 {len(self.rows)}")
         self.loaded_scope = self._scope()
         self.loading = False
         self.selection()
@@ -267,7 +280,7 @@ class MirrorLibrary(QDialog):
             self.rows[self.current()].get(field) == self.page._header.get(field)
             for field in ('project_id', 'document_id')
         )
-        self.archive.setText('恢复镜像' if self._mode() != 'saved' else '归档镜像')
+        self.archive.setText('恢复设计' if self._mode() != 'saved' else '归档设计')
         self.delete.setVisible(not trashed)
         for control, available in ((self.save, editable), (self.delete, editable and page_idle),
                                    (self.archive, ready), (self.compare_button, compatible),
@@ -283,7 +296,7 @@ class MirrorLibrary(QDialog):
             return
         target = self.current()
         self.mutation = (operation, target)
-        self.status.setText('正在更新镜像…')
+        self.status.setText('正在更新设计…')
         self.update_actions()
         self.page.request.emit(operation, dict(
             mirror_id=target, studio_action='mirror_mutation', **values, **self.page._submit_scope(),
@@ -307,7 +320,7 @@ class MirrorLibrary(QDialog):
         row = self.rows[target]
         title = row.get('alias') or row.get('board_name') or target
         confirm = QMessageBox(self)
-        confirm.setWindowTitle('删除本地镜像')
+        confirm.setWindowTitle('删除本地设计')
         confirm.setTextFormat(Qt.TextFormat.PlainText)
         confirm.setText(f'将「{title}」移到回收站？')
         confirm.setInformativeText('恢复时会带回关联的本地候选与迭代记录。')
@@ -327,11 +340,11 @@ class MirrorLibrary(QDialog):
             self.status.setText('协同状态已变化，刷新后可重试。')
             self.update_actions()
             return
-        message = {'trashed': '已移到回收站。', 'restored': '镜像已恢复。'}.get(data['state'])
+        message = {'trashed': '已移到回收站。', 'restored': '设计已恢复。'}.get(data['state'])
         if message is None:
-            message = '镜像信息已保存。'
+            message = '设计信息已保存。'
             if 'archived' in parameters:
-                message = '镜像已归档。' if parameters['archived'] else '镜像已恢复。'
+                message = '设计已归档。' if parameters['archived'] else '设计已恢复。'
         self.status.setText(message)
         self.editor_key = None
         self.search(self.offset)
@@ -357,5 +370,5 @@ class MirrorLibrary(QDialog):
 
     def open_selected(self, *_):
         if self.open_button.isEnabled():
-            self.page._open(self.current())
+            self.page.open_design(self.rows[self.current()])
             self.accept()
