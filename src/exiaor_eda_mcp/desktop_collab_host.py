@@ -205,5 +205,5 @@ def decide_current_proposal(window, decision: str) -> None:
         window.perform('workbench.proposal_decide', {'proposal_id': pid, 'decision': decision})
     remaining = [item for item in window._pending_proposals if item.get('proposal_id') != pid]
     render_proposals(window, remaining)
-    window._show_banner(f'已{"批准" if decision == "approved" else "驳回"}协同提议 #{pid}。')
+    window._show_banner(f'已提交{"批准" if decision == "approved" else "驳回"}决定 #{pid}，请以回执为准。')
     window._bump_ui_state()

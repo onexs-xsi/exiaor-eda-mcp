@@ -64,8 +64,16 @@ export async function run(input: Input) {
       if (active?.id !== p.document_id || (project && active.project_id !== project)
           || (tab && active.tab_id !== tab)) throw Error('Active tab changed. Refresh sessions.');
     }
+    const verifyPinned = (doc: Data | null) => {
+      if (p.expected_tab_id !== undefined && (!doc || !project || !p.document_id || doc.id !== p.document_id
+          || doc.project_id !== project || doc.tab_id !== p.expected_tab_id || doc.type !== p.expected_document_type))
+        throw Error('Pinned document changed. Review the original target.');
+    };
+    verifyPinned(active);
     const result = await dispatchAction(context, request);
-    return { ...envelope, ok: true, stage: command.stage, result: result ?? null, document: await responseDocument() };
+    const document = await responseDocument();
+    verifyPinned(document);
+    return { ...envelope, ok: true, stage: command.stage, result: result ?? null, document };
   } catch (error) {
     return { ...envelope, ok: false, stage: command.stage, error: String(error).slice(0, 2048),
       document: await responseDocument() };

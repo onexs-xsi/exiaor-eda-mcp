@@ -398,6 +398,8 @@ class ServiceRequest(QRunnable):
         started = time.perf_counter()
         try:
             async def execute():
+                from .desktop_connection import request_progress
+                request_progress.set(lambda partial: self.signals.result.emit(self.operation, partial, self.parameters))
                 request = self.request_fn(self.settings, self.operation, self.parameters, client=self.client)
                 return await asyncio.wait_for(request, 8) if self.operation in STATE_READS else await request
             result = asyncio.run(execute())

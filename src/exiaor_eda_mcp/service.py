@@ -163,6 +163,8 @@ class Service:
         async with self.telemetry.acquire(self.locks.setdefault(session, asyncio.Lock()), 'host_queue', action):
             if self.extensions.get(session) is not peer or peer.get('retiring'):
                 raise ValueError('EDA session changed while waiting for the host; refresh the workspace')
+            from .native_scope import scoped_request
+            parameters, journal = scoped_request(self, session, action, parameters)
             from .check_recovery import recovery_call_allowed
             from .navigation_recovery import read_allowed as navigation_read_allowed
             recovery_read = recovery_request_id and (
@@ -199,7 +201,7 @@ class Service:
             self.pending[key] = session
             context = self.coordinator.current() or {}
             drc_job_id = None
-            if action == 'api.call' and path == PCB_DRC_PATH and context.get('operation') == 'pcb.drc':
+            if action == 'api.call' and path == PCB_DRC_PATH and (context.get('operation') == 'pcb.drc' or journal):
                 drc_job_id = context.get('job_id')
             snapshot_job_id = (context.get('job_id') if action == 'api.call' and path == NATIVE_NETLIST
                                and context.get('operation') == SEMANTIC_SNAPSHOT else None)
@@ -207,7 +209,9 @@ class Service:
                 if snapshot_job_id:
                     self.jobs.checkpoint(snapshot_job_id, stage='native_netlist', native_request_id=key)
                 if version(peer.get('version') or '0.0.0') >= (0, 2, 1):
+                    correlation = journal(key, path) if journal and is_write else {}
                     self.host_receipts.dispatched(key, {
+                        **correlation,
                         'request_id': key, 'session': session, 'instance_id': peer.get('instance_id', session),
                         'action': action, 'path': path, 'runtime_version': peer.get('version'),
                         'project_id': parameters.get('project_id') or context.get('project_id') or (peer.get('document') or {}).get('project_id'),

@@ -1,5 +1,6 @@
 """Layered, read-only Qt view of canonical PCB geometry."""
 from math import dist
+from time import perf_counter
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTransform
@@ -173,6 +174,8 @@ class BoardCanvas(QGraphicsView):
         self._data = []
         self._cursor = 0
         self._loaded = False
+        self._preview = None
+        self.load_stats = {}
         self._pan = None
         self._measuring = False
         self._marks = []
@@ -204,8 +207,57 @@ class BoardCanvas(QGraphicsView):
             return ("through",)
         return feature["layers"]
 
+    def preview(self, partial=None):
+        # Never install provisional objects in the interactive scene.
+        if partial and 'stage' not in partial and not self._preview:
+            self._draw_start = perf_counter()
+            self.load_stats = {}
+        self._preview = partial
+        self.viewport().update()
+
+    def paintEvent(self, event):
+        partial = getattr(self, '_preview', None)
+        if not partial:
+            super().paintEvent(event)
+            if self.loaded and 'paint_ms' not in self.load_stats and self.load_stats:
+                self.load_stats['paint_ms'] = round((perf_counter()-self._draw_start)*1000,2)
+            return
+        painter = QPainter(self.viewport())
+        try:
+            view = self.viewport().rect()
+            painter.fillRect(view, QColor(BACKGROUND))
+            painter.setPen(QColor('#c0dded'))
+            net = partial.get('net')
+            stage = partial.get('stage','读取')
+            painter.drawText(18, 26, f"{stage} {partial['read']} / {partial['total']}  ·  预览" +
+                             (f"  ·  {net}" if net else ''))
+            if bounds := partial.get('bounds'):
+                x0, y0, x1, y1 = bounds
+                if x1 <= x0 or y1 <= y0:
+                    return
+                painter.translate(view.center())
+                scale = .82 * min(view.width()/(x1-x0), view.height()/(y1-y0))
+                painter.scale(scale,scale)
+                painter.translate(-(x0+x1)/2, (y0+y1)/2)
+                painter.setPen(_pen(OUTLINE))
+                if not partial.get('outlines'):
+                    painter.setPen(_pen(OUTLINE,0,Qt.PenStyle.DashLine))
+                    painter.drawRect(QRectF(x0,-y1,x1-x0,y1-y0))
+                for group,color in (('outlines',OUTLINE),('tracks','#ffc367')):
+                    painter.setPen(_pen(color))
+                    for feature in partial.get(group,()):
+                        for shape in feature['geometry']:
+                            painter.drawPath(paint_path(shape))
+            self.load_stats.setdefault('first_preview_ms',round((perf_counter()-self._draw_start)*1000,2))
+        finally:
+            painter.end()
+
     def set_mirror(self, header, features, visible_layers):
         self._tick.stop()
+        self._draw_start = self._last_frame = perf_counter()
+        self.load_stats = dict(draw_batches=0, features=len(features))
+        self._preview = None
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
         self._loaded = False
         self._data = features
         self._cursor = 0
@@ -240,6 +292,20 @@ class BoardCanvas(QGraphicsView):
         self._order = {key: 2 + (len(copper) - i) * 0.1 for i, key in enumerate(copper)}
         self._order.update(outline=10, through=11, protection=9, fly=12)
         if header:
+            if len(features) > 160:
+                net = getattr(self, 'net', '')
+                outlines, priority, rest = [], [], []
+                for feature in features:
+                    if feature['kind'] == 'outline':
+                        outlines.append(feature)
+                    elif net and feature.get('net') == net:
+                        priority.append(feature)
+                    else:
+                        rest.append(feature)
+                self._data = outlines + priority + rest
+                self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.NoViewportUpdate)
+                self.preview(dict(bounds=header.get('outline_bounds_mm'), stage='绘制', read=0,
+                                  total=len(features), net=net, outlines=outlines[:128], tracks=priority[:320]))
             self._tick.start(0)
         else:
             self.setSceneRect(QRectF())
@@ -267,11 +333,16 @@ class BoardCanvas(QGraphicsView):
         return group
 
     def _add_batch(self):
+        self.load_stats['draw_batches'] += 1
         stop = min(self._cursor + 80, len(self._data))
         for feature in self._data[self._cursor:stop]:
             self._add_feature(feature)
         self._cursor = stop
         if stop < len(self._data):
+            if self._preview and perf_counter()-self._last_frame >= .10:
+                self._last_frame = perf_counter()
+                self._preview['read'] = stop
+                self.viewport().update()
             self._tick.start(0)
             return
         outline = self._outline.boundingRect()
@@ -289,9 +360,13 @@ class BoardCanvas(QGraphicsView):
         self.scene().setSceneRect(bounds.adjusted(-reserve, -reserve, reserve, reserve))
         self.scene().setItemIndexMethod(QGraphicsScene.ItemIndexMethod.BspTreeIndex)
         self._data = []
+        self._preview = None
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
         self._loaded = True
         self.set_layers(self._layers)
         self.fit_board()
+        self.load_stats['draw_ms'] = round((perf_counter()-self._draw_start)*1000,2)
+        self.viewport().update()
         self.ready.emit()
 
     def _add_feature(self, feature):

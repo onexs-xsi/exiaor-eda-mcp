@@ -240,3 +240,40 @@ async def test_stalled_read_requires_same_record_window_and_action(editor, patch
         svc.host_receipts.not_sent(key)
         await svc.cli_host.refresh(force=True)
         assert not svc.cli_host._stalled_reads
+
+
+async def test_late_bound_cli_response_is_collected_once(editor, monkeypatch):
+    from exiaor_eda_mcp.native_scope import pin_target
+    svc, fake = editor
+    peer = svc.extensions['live']
+    target = dict(session='live', instance_id=peer['instance_id'], project_id='project',
+                  document_id='page', tab_id='tab', document_type=1)
+    called, release = threading.Event(), threading.Event()
+    keys = []
+
+    def journal(key, path):
+        keys.append(key)
+        return dict(native_phase='save')
+
+    original = cli_host.EditorClient._call
+
+    def slow(self, name, fields):
+        if name == 'invoke' and fields['code'] == 'fixed adapter':
+            called.set()
+            release.wait(4)
+        return original(self, name, fields)
+
+    monkeypatch.setattr(cli_host.EditorClient, '_call', slow)
+    try:
+        with pin_target(svc, target, writing=True, journal=journal):
+            with pytest.raises(TimeoutError):
+                await svc.call('live', 'api.call', WRITE, timeout=.75)
+        assert called.is_set() and len(keys) == 1
+    finally:
+        release.set()
+    for _ in range(100):
+        if svc.host_receipts.get(keys[0]).get('receipt'):
+            break
+        await asyncio.sleep(.02)
+    assert svc.host_receipts.get(keys[0])['receipt']['id'] == 'cli-'+keys[0]
+    assert len(fake.calls) == 1

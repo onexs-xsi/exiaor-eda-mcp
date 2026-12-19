@@ -159,3 +159,51 @@ for (const [ids, options, trace] of [
   assert.deepEqual(attempt.trace, trace);
 }
 console.log('Schematic reads OK: fixed methods, bounded components, independent identities and document guards.');
+
+// The PCB document can retain the same UUID across views. Both boundaries matter.
+for (const change of ['stable','before','tab','type','project','tooMany','pinnedType']) {
+  const doc = { uuid:'board', parentProjectUuid:'project', tabId:'tab', documentType:3 };
+  if (change === 'before') doc.tabId = 'other';
+  let calls = 0;
+  const mock = {
+    dmt_SelectControl: {getCurrentDocumentInfo: async () => ({...doc})},
+    pcb_Primitive: {getPrimitivesBBox: async () => {
+      calls++;
+      if (change === 'tab') doc.tabId = 'other';
+      if (change === 'type') doc.documentType = 1;
+      if (change === 'project') doc.parentProjectUuid = 'other';
+      return [1, 2];
+    }},
+  };
+  const item = input();
+  item.args.request.action = 'api.read_batch';
+  item.args.request.parameters = {document_id:'board', project_id:'project',
+    calls:Array.from({length:change === 'tooMany' ? 65 : 1}, () =>
+      ({path:'pcb_Primitive.getPrimitivesBBox',args:[['object']]}))};
+  if (change === 'pinnedType') Object.assign(item.args.request.parameters,
+    {expected_tab_id:'tab',expected_document_type:1});
+  const reply = await run(mock, item);
+  assert.equal(reply.ok, change === 'stable', change);
+  assert.equal(calls, ['before','tooMany','pinnedType'].includes(change) ? 0 : 1, change);
+}
+console.log('PCB batches OK: seven stable, oversized and changed-target cases.');
+
+for (const change of ['stable','wrongTab','wrongType','during']) {
+  const doc = {uuid:'board', tabId:'tab', documentType:3, parentProjectUuid:'project'};
+  let saves = 0;
+  const mock = {
+    dmt_SelectControl:{getCurrentDocumentInfo:async () => ({...doc})},
+    pcb_Document:{save:async () => {
+      saves++;
+      if (change === 'during') doc.tabId = 'another';
+      return true;
+    }},
+  };
+  const item = input();
+  item.args.request.parameters = {document_id:'board', project_id:'project', path:'pcb_Document.save', args:[],
+    expected_tab_id:change === 'wrongTab' ? 'old' : 'tab', expected_document_type:change === 'wrongType' ? 1 : 3};
+  const reply = await run(mock, item);
+  assert.equal(reply.ok, change === 'stable', reply.error);
+  assert.equal(saves, ['stable','during'].includes(change) ? 1 : 0, change);
+}
+console.log('PCB save OK: validate pinned tab and type before and after a single native call.');

@@ -220,10 +220,10 @@ def register(registrar, s, request) -> None:
     async def board_lab_diff(
         mirror_id: str, branch_id: str | None = None, base_mirror_id: str | None = None,
         base_branch_id: str | None = None, offset: int = 0, limit: int = 100, include_metrics: bool = False,
-        issue_kind: Literal['drc','contact','fab'] | None = None, change: Literal['new','resolved','existing'] | None = None,
+        issue_kind: Literal['drc','contact','fab'] | None = None, change: Literal['new','worsened','resolved','existing'] | None = None,
         severity: str | None = None,
     ) -> dict[str, Any]:
-        """Compare geometry and measured quality, or classify findings as new, resolved and existing for two versions of the same PCB."""
+        """Compare geometry and measured quality, or classify findings as new, worsened, resolved or existing for two versions of the same PCB."""
         options = dict(mirror_id=mirror_id, branch_id=branch_id, base_mirror_id=base_mirror_id, base_branch_id=base_branch_id,
                        offset=offset, limit=limit)
         if issue_kind:
@@ -268,6 +268,6 @@ def register(registrar, s, request) -> None:
         branch_id: str | None = None, profile: dict | None = None, workbench_id: str | None = None,
         expected_revision: int | None = None,
     ) -> dict[str, Any]:
-        """Start or inspect persistent local routing iterations, manage layer uses and quality goals, or stop a local run."""
+        """Run local routing experiments or compare evidence, per-net failures and timings. Only comparable completed runs may report a speed ratio."""
         return await request(s, 'board_lab.experiment.' + action, dict(mirror_id=mirror_id, run_id=run_id, base_run_id=base_run_id,
                              branch_id=branch_id, profile=profile, workbench_id=workbench_id, expected_revision=expected_revision))

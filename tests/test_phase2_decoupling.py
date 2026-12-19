@@ -98,10 +98,14 @@ def test_service_and_jobs_eliminate_inline_dispatch_and_hardcoded_whitelists(tmp
     service = Service(Settings(tmp_path, 18767, 'offline'))
     try:
         routes = service.rpc_router.routes()
-        # Core routes + 44 board_lab routes
+        # Core routes + 45 board_lab routes
         assert not any(key.startswith(('update.shell.', 'pairing.')) or key == 'update.sync' for key in routes)
         assert len(CORE_ROUTES) >= 138
-        assert len(routes) == len(CORE_ROUTES) + 44
+        assert len(routes) == len(CORE_ROUTES) + 45
+        review_page = routes['board_lab.review_page']
+        assert review_page.feature == 'board_lab' and review_page.scope == 'local'
+        assert review_page.is_read and not review_page.job_capable
+        assert 'board_lab.review_page' not in service.jobs.allowed
         assert len(service.jobs.allowed) == 72  # 69 core + 3 board_lab
 
         # Every schematic_dispatch handler is declaratively registered

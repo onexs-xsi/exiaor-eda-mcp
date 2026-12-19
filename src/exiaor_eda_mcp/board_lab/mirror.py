@@ -3,6 +3,7 @@ import asyncio
 import base64
 from dataclasses import replace
 from hashlib import sha256
+from time import perf_counter
 import json
 
 from ..capabilities import BATCH_LIMIT
@@ -10,7 +11,9 @@ from ..document_source import content_fingerprint, parse_source
 from ..pcb_rules import EXPORT_APIS, RULE_CONFIGURATION_API
 from ..pcb_workflows import clean
 from ..store import now
+from ..native_scope import TargetChanged, pin_target
 from .adapters.base import BoardAdapter
+from .adapters.jlceda_geometry import native_bounds
 from .adapters.jlceda_pro import JlcedaProAdapter, copper_pours, plated_spans
 from .ir import BoardSnapshot
 from .rules import with_rules
@@ -47,7 +50,7 @@ def read_mirror(data):
     return board
 
 
-async def capture_open_board(service, p):
+async def capture_open_board(service, p, *, bound=None):
     session, project, document = (p[key] for key in ("session", "project_id", "document_id"))
     job = p.get("_job_id")
     start = now()
@@ -56,10 +59,24 @@ async def capture_open_board(service, p):
     tabs = [row for row in listing.get("tabs", []) if row.get("document_id") == document
             and row.get("project_id") == project and row.get("type") == 3 and row.get("tab_id")]
     if len(tabs) != 1:
-        raise ValueError("请指定唯一已打开的 PCB 标签页")
+        raise TargetChanged("请指定唯一已打开的 PCB 标签页")
     target = tabs[0]
     tab = target["tab_id"]
-    await service.activate_target(session, project, document, tab_id=tab)
+    instance = service.extensions[session]["instance_id"]
+    target_id = dict(session=session, project_id=project, document_id=document, tab_id=tab,
+                     instance_id=instance, document_type=3)
+    if bound is None:
+        await service.activate_target(session, project, document, tab_id=tab)
+    elif target_id != bound:
+        raise TargetChanged('写回目标不再是已审阅的唯一标签')
+    with pin_target(service, target_id, writing=bound is not None):
+        return await _capture(service, p, target, target_id, start)
+
+
+async def _capture(service, p, target, target_id, start):
+    session, project, document, tab, instance = (target_id[key] for key in
+        ('session', 'project_id', 'document_id', 'tab_id', 'instance_id'))
+    job = p.get('_job_id')
     identity = {"uuid": document, "parentProjectUuid": project, "tabId": tab, "documentType": 3}
     expected_scope = {k: p[k] for k in ("session", "project_id", "document_id")}
     issues = []
@@ -79,6 +96,8 @@ async def capture_open_board(service, p):
             if value is None:
                 issues.append(path)
             return value
+        except TargetChanged:
+            raise
         except (RuntimeError, ValueError, TimeoutError, OSError):
             issues.append(path)
             return None
@@ -135,16 +154,22 @@ async def capture_open_board(service, p):
         issues.append("pcb_ManufactureData.getNetlistFile")
         netlist = None
     service.jobs.checkpoint(job, stage="board-lab:geometry")
-    geometry, bounds = await _measure(service, expected_scope, job, parsed["records"], issues)
+    measurements = {}
+    measure_start = perf_counter()
+    geometry, bounds = await _measure(service, expected_scope, job, parsed["records"], issues, measurements)
+    measurements['elapsed_ms'] = round(1000 * (perf_counter() - measure_start), 2)
     after = await read("sys_FileManager.getDocumentSource")
     await require_identity()
     _, after_fingerprint, after_sha = await asyncio.to_thread(parse, after)
+    if service.extensions.get(session, {}).get('instance_id') != instance:
+        raise ValueError("采集期间窗口实例已变化")
     if after_fingerprint != source_fingerprint:
         raise ValueError("采集期间 PCB 内容指纹已变化，请从稳定的副板重新镜像")
     return {
         "source": before, "source_fingerprint": source_fingerprint, "after_fingerprint": after_fingerprint,
         "raw_before_sha256": source_sha, "raw_after_sha256": after_sha, "stable": True,
         "identity": identity, "identity_after": identity, "captured_at": start,
+        "measurements": measurements, "instance_id": instance,
         "target": {**expected_scope, "tab_id": tab, "name": target.get("title") or document},
         "native": native, "component_geometry": geometry, "primitive_bounds": bounds,
         "rules_export": rules, "netlist_export": netlist, "unavailable_reads": sorted(set(issues)),
@@ -175,7 +200,7 @@ async def _ratlines(optional):
     return {"items": items, "complete": False}
 
 
-async def _measure(service, scope, job, records, issues):
+async def _measure(service, scope, job, records, issues, audit=None):
     geometry, bounds, probes = {}, {}, []
     for row in records:
         key, kind = row.get("id"), row["type"]
@@ -188,24 +213,46 @@ async def _measure(service, scope, job, records, issues):
         elif kind in {"POLY", "POUR", "REGION", "FILL", "ARC", "CARC", "PAD", "HOLE", "SLOT",
                       "OBJECT", "IMAGE", "STRING", "TEXT", "VIA", "TEARDROP"}:
             probes.append((key, "bounds", "pcb_Primitive.getPrimitivesBBox", [[key]]))
+    audit = audit if audit is not None else {}
+    audit.update(total=len(probes), confirmed=0, missing=[], not_attempted=[], batches=0, response_bytes=0)
+
+    def scope_item(probe):
+        return dict(id=probe[0], field=probe[1])
+
     for start in range(0, len(probes), BATCH_LIMIT):
         service.jobs.checkpoint(job)
         chunk = probes[start:start + BATCH_LIMIT]
+        audit['batches'] += 1
         try:
             result = await service.call(scope["session"], "api.read_batch", {
                 **scope, "calls": [{"path": path, "args": args} for _, _, path, args in chunk]
             })
+            audit['response_bytes'] += len(json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode())
             rows = result.get("results") if isinstance(result, dict) else None
             if not isinstance(rows, list) or len(rows) != len(chunk):
                 raise ValueError("批量测量结果不完整")
+        except TargetChanged:
+            raise
         except (RuntimeError, ValueError, TimeoutError, OSError):
+            audit['missing'].extend(map(scope_item, chunk))
+            audit['not_attempted'].extend(map(scope_item, probes[start+len(chunk):]))
             issues.append("api.read_batch")
             break
         for (key, field, path, _), row in zip(chunk, rows, strict=True):
-            if not isinstance(row, dict) or row.get("ok") is not True:
+            if not isinstance(row, dict) or row.get("ok") is not True or "result" not in row:
+                audit['missing'].append(dict(id=key, field=field))
                 issues.append(path)
                 continue
             value = clean(row.get("result"))
+            if field == "pads":
+                valid = isinstance(value, list) and all(isinstance(row, dict) for row in value)
+            else:
+                valid = native_bounds(value) is not None
+            if not valid:
+                audit['missing'].append(dict(id=key, field=field))
+                issues.append(path)
+                continue
+            audit['confirmed'] += 1
             if field == "bounds":
                 bounds[key] = value
             else:

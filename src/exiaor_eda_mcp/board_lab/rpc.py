@@ -46,6 +46,11 @@ def _mirror_lifecycle(service: Any, p: dict):
     return mirror_lifecycle(_get_board_lab(service), p)
 
 
+async def _review_page(service, p):
+    from .review_export import review_page
+    return await review_page(_get_board_lab(service), p)
+
+
 def build_routes() -> tuple[RpcRoute, ...]:
     def local(op: str, handler, *, is_read: bool = False, blocked_shell: bool = False) -> RpcRoute:
         return RpcRoute(
@@ -72,7 +77,7 @@ def build_routes() -> tuple[RpcRoute, ...]:
         local('board_lab.summaries', lambda svc, p: _get_board_lab(svc).summaries(p), is_read=True),
         local('board_lab.writeback.plan', lambda svc, p: _get_board_lab(svc).writeback.plan(p), is_read=True),
         local('board_lab.writeback.submit', lambda svc, p: _get_board_lab(svc).writeback.propose(p)),
-        local('board_lab.writeback.status', lambda svc, p: _get_board_lab(svc).writeback.status(p), is_read=True),
+        local('board_lab.writeback.status', lambda svc, p: _get_board_lab(svc).writeback.read_status(p), is_read=True),
         local('board_lab.writeback.history', lambda svc, p: _get_board_lab(svc).writeback.history(p), is_read=True),
         local('board_lab.writeback.recovery', lambda svc, p: _get_board_lab(svc).writeback.recovery(p)),
         RpcRoute(
@@ -81,6 +86,7 @@ def build_routes() -> tuple[RpcRoute, ...]:
             feature=FEATURE_KEY,
             scope='document',
             job_capable=True,
+            skip_auto_activate=True,
         ),
         RpcRoute(
             operation='board_lab.writeback.apply',
@@ -88,7 +94,9 @@ def build_routes() -> tuple[RpcRoute, ...]:
             feature=FEATURE_KEY,
             scope='document',
             job_capable=True,
+            skip_auto_activate=True,
         ),
+        local('board_lab.review_page', _review_page, is_read=True),
         local('board_lab.issue_changes', _issue_changes, is_read=True),
         local('board_lab.map_notes', lambda svc, p: _map_notes(svc, p, view_only=False)),
         local('board_lab.map_notes.view', lambda svc, p: _map_notes(svc, p, view_only=True), is_read=True),
@@ -147,9 +155,9 @@ def _validate_proposal(service: Any, existing: dict, decision: str, source_windo
         raise ValueError('请在收到该离线提议的工作台内审批')
 
 
-def _on_proposal_decided(service: Any, existing: dict, decision: str, source_window: str | None) -> None:
+async def _on_proposal_decided(service: Any, existing: dict, decision: str, source_window: str | None) -> str | None:
     if existing.get('kind') in ('board_lab_native_write', 'board_lab_native_restore'):
-        _get_board_lab(service).writeback.decide(existing, decision, source_window)
+        return await _get_board_lab(service).writeback.decide(existing, decision, source_window)
 
 
 def register_backend(service: Any) -> None:

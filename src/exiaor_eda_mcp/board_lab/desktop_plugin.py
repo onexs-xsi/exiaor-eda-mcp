@@ -28,7 +28,8 @@ def _create_widget(window: Any):
     )
     page.design_button.setVisible(window.board_lab_design_path.is_file())
     page.report_button.setVisible(window.routing_report_path.is_file())
-    page.request.connect(window.perform)
+    page.session_state = lambda: window.state
+    page.request.connect(lambda op, params: window.perform(op, page.tag_request(op, params)))
     page.state_changed.connect(window._bump_ui_state)
     window.open_board_design_button = page.design_button
     window.open_routing_report_button = page.report_button
@@ -44,7 +45,7 @@ def _handle_result(page: Any, operation: str, result: Any, parameters: dict) -> 
 
 
 def _handle_error(page: Any, operation: str, message: str, parameters: dict | None) -> None:
-    if parameters and parameters.get('studio_action'):
+    if parameters:
         page.fail(message, operation, parameters)
     else:
         page.fail(message, operation)

@@ -2,12 +2,11 @@
 import json
 from collections import Counter, deque
 from datetime import datetime
-from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QObject, QPointF, Qt, QSettings, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPolygonF, QShortcut
-from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QDialogButtonBox,QDoubleSpinBox,QFileDialog,
+from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QDialogButtonBox,QDoubleSpinBox,
     QFormLayout,QHBoxLayout,QInputDialog,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMenu,QMessageBox,QPushButton,
     QScrollArea,QSizePolicy,QTabWidget,QToolButton,QVBoxLayout,QWidget)
 
@@ -73,6 +72,8 @@ class BoardStudio(QObject):
     def __init__(self,page,splitter,tabs,source,inspector):
         super().__init__(page)
         self.page=page
+        from .desktop_board_export import ReviewExport
+        self.exporter=ReviewExport(self)
         self.canvas=page.canvas
         self.splitter=splitter
         self.source=source
@@ -92,6 +93,7 @@ class BoardStudio(QObject):
         self.redo_stack=[]
         self.issue_mode='contact'
         self.issue_rows=[]
+        self.issue_total=None
         self.issue_next=None
         self.issue_generation=0
         self.diff_generation=0
@@ -102,6 +104,9 @@ class BoardStudio(QObject):
         self.resource_history_due=True
         self.t0=0
         self.review=None
+        self.review_generation=0
+        self.watched_plan=None
+        self.submitting=False
         self.geometry_request=None
         self.focused=False
         self.persist_timer=QTimer(page)
@@ -136,7 +141,8 @@ class BoardStudio(QObject):
         self.versions.addAction('对比候选',self.compare)
         self.review_menu=menu.addMenu('审阅与导出')
         self.review_menu.addAction('审阅写回…',self.write_review)
-        self.review_menu.addAction('导出审阅包…',self.export)
+        self.review_menu.addAction('导出画布快照…',lambda:self.exporter.start(False))
+        self.review_menu.addAction('导出完整审阅包…',lambda:self.exporter.start(True))
         menu.addSeparator()
         menu.addAction(page.design_button)
         menu.addAction(page.report_button)
@@ -261,7 +267,9 @@ class BoardStudio(QObject):
         v.addWidget(self.review_progress)
         self.review_list=QListWidget()
         self.review_list.itemClicked.connect(self.select_receipt)
-        v.addWidget(self.review_list)
+        from .desktop_board_changes import WriteReview
+        self.write_view=WriteReview(self)
+        v.addWidget(self.write_view,1)
 
     def show(self,tab):
         self.page.workspace.show_panel(tab)
@@ -400,6 +408,8 @@ class BoardStudio(QObject):
 
     def send(self,op,tag,**params):
         if self.page.connected and self.page._header:
+            if tag.startswith('write_'):
+                params.update(review_generation=self.review_generation)
             if tag=='run_compare':
                 self.run_comparison_request=(self.scope()['mirror_id'],params['base_run_id'],params['run_id'])
             self.page.request.emit('board_lab.'+op,{**self.scope(),**params,'studio_action':tag})
@@ -422,11 +432,14 @@ class BoardStudio(QObject):
         self.layer_request+=1
         self.analysis=None
         self.write_status={}
+        self.review_generation += 1
+        self.watched_plan=None
+        self.submitting=False
         self.review_progress.setText('选择候选后可以审阅目标、图元和所需重铺。')
         self.restore_button.setEnabled(False)
         self.review=None
         self.commit_write.setEnabled(False)
-        self.review_list.clear()
+        self.write_view.reset()
         self.diff_rows=[]
         self.diff_generation+=1
         self.issue_generation+=1
@@ -434,6 +447,7 @@ class BoardStudio(QObject):
         self.diff_filter={}
         self.issue_list.clear()
         self.issue_rows=[]
+        self.issue_total=None
         self.issue_next=None
         self.quality.clear()
         self.issue_more.setEnabled(False)
@@ -630,6 +644,7 @@ class BoardStudio(QObject):
     def issues(self,kind):
         self.issue_mode=kind
         self.issue_rows=[]
+        self.issue_total=None
         self.issue_list.clear()
         self.issue_generation+=1
         self.issue_next=0
@@ -655,6 +670,7 @@ class BoardStudio(QObject):
         else:
             sub=data; rows=data['violations']
             if mode=='open': rows=[r for r in rows if r['code']=='open' or 'island' in r['code']]
+        self.issue_total=sub.get('weak_contacts' if mode=='contact' else 'total')
         self.issue_rows.extend(rows)
         self.issue_next=sub.get('next_offset')
         self.issue_more.setEnabled(self.issue_next is not None)
@@ -993,52 +1009,43 @@ class BoardStudio(QObject):
     def write_review(self):
         self.show(self.review_tab)
         if self.page._header.get('branch_id'):
+            if self.submitting or self.write_status.get('state') in ('awaiting_approval','queued','writing'):
+                self.page.feedback.setText('当前提议仍在等待，先核对历史回执。')
+                return
+            self.review_generation += 1
+            self.review = None
+            self.watched_plan = None
+            self.write_status = {}
+            self.page.sync_availability()
             self.send('writeback.plan','write_plan')
         else: self.page.feedback.setText('先打开需要写回的本地候选。')
 
     def confirm_write(self):
-        if not self.review: return
+        self.page.sync_availability()
+        if not self.review or not self.page.availability['can_submit']: return
         target=self.page.target_list.selected() or {}
         h=self.page._header
-        if (target.get('project_id'),target.get('document_id'))!=(h.get('project_id'),h.get('document_id')):
+        bound = self.review.get('capture_target') or {}
+        if (not bound or any(target.get(k) != bound.get(k) for k in ('session','project_id','document_id'))
+                or (target.get('project_id'),target.get('document_id'))!=(h.get('project_id'),h.get('document_id'))):
             self.page.feedback.setText('请在来源 PCB 列表选中与此镜像一致的工程和板。')
             return
-        self.commit_write.setEnabled(False)
+        self.submitting=True
+        self.page.sync_availability()
         self.send('writeback.submit','write_submit',plan_id=self.review['plan_id'],**target,**self.page._submit_scope())
 
     def export(self):
-        if not self.page._header or not self.canvas.loaded:
-            self.page.feedback.setText('请在板面加载完成后导出。')
-            return
-        from zipfile import ZipFile,ZIP_DEFLATED
-        file,_=QFileDialog.getSaveFileName(self.page,'导出本地审阅包','board-review.zip','ZIP 文件 (*.zip)')
-        if not file: return
-        from PySide6.QtCore import QBuffer,QIODevice
-        buf=QBuffer()
-        buf.open(QIODevice.OpenModeFlag.WriteOnly)
-        self.canvas.thumbnail(1600).save(buf,'PNG')
-        data={'board':self.page._header,'metrics':self.metrics,'comparison':self.diff_rows,'comparison_scope':self.diff_summary,
-              'native_receipt':self.write_status,'layer_analysis':self.analysis,'annotations':self.ext.notes,'issue_changes_loaded':self.ext.changes,'issues_loaded':self.issue_rows,'next_issue_offset':self.issue_next,'issue_kind':self.issue_mode,
-              'resources':self.last_resources,'samples':list(self.samples),'view':self.canvas.ui_state(),
-              'profile':self.page.routing.profile,'run':getattr(self.page.routing,'run_snapshot',None),
-              'writeback_review':self.review}
-        try:
-            from tempfile import NamedTemporaryFile
-            import os
-            with NamedTemporaryFile(dir=Path(file).parent,delete=False,suffix='.tmp') as tmp: path=tmp.name
-            try:
-                with ZipFile(path,'w',ZIP_DEFLATED) as z:
-                    z.writestr('review.json',json.dumps(data,ensure_ascii=False,indent=2))
-                    z.writestr('viewport.png',bytes(buf.data()))
-                os.replace(path,file)
-            finally:
-                Path(path).unlink(missing_ok=True)
-            self.page.feedback.setText('已导出本地审阅包。')
-        except OSError as error: self.page.feedback.setText(str(error))
+        choice,ok=QInputDialog.getItem(self.page,'本地导出','选择导出范围',
+                                        ['画布快照 · 仅已载入内容','完整审阅包 · 核对全部分页'],0,False)
+        if ok:
+            self.exporter.start(choice.startswith('完整'))
 
     def response(self,op,d,p):
         tag=p.get('studio_action')
         if not tag: return False
+        if tag=='export_page':
+            self.exporter.response(d,p)
+            return True
         if tag in ('library', 'mirror_mutation'):
             if self.library:
                 if tag == 'library':
@@ -1047,6 +1054,10 @@ class BoardStudio(QObject):
                     self.library.mutation_result(op, d, p)
             return True
         if d.get('accepted') is False:
+            if tag.startswith('write_'):
+                self.submitting=False
+                self.review=None
+                self.page.sync_availability()
             if tag=='map_notes': self.ext.note_pending=False
             self.page.feedback.setText('工作台未接受操作 · '+str(d.get('reason') or d.get('state')))
             return True
@@ -1076,21 +1087,34 @@ class BoardStudio(QObject):
         elif tag=='issues': self.present_issues(d,p)
         elif tag=='branches': self.branches(d)
         elif tag=='diff': self.present_diff(d,p)
+        elif tag=='write_focus':
+            self.write_view.overlay(d,p)
         elif tag=='write_plan':
             self.review=d
-            self.review_list.clear()
-            self.review_progress.setText(f"候选 {d['branch_id'][:7]} · {len(d['layers'])} 层铜 · 写入 {d['edit_count']} 项 · 宿主重铺 {len(d['native_pours'])} 处")
+            self.write_view.present(d)
+            self.review_progress.setText(f"候选 {d['branch_id'][:7]} · {d.get('change_count',len(d.get('changes',[])))} 个差异图元 · {d['edit_count']} 次铜操作 · 重铺 {len(d['native_pours'])} 处 · 阻断 {len(d['blockers'])} 项")
+            bound = d.get('capture_target') or {}
+            if bound:
+                item_row(self.review_list, f"窗口 {bound['instance_id'][:8]} · 标签 {bound['tab_id']} · 仅限原活动板")
             for text in d.get('blockers',[]): item_row(self.review_list,'阻断 · '+text)
             item_row(self.review_list,f"目标 {self.page._header['board_name']} · {d['edit_count']} 项 · 源指纹 {d['source_fingerprint'][:12]}")
-            for row in d.get('changes',[]): item_row(self.review_list,f"{row['action']}  {row['kind']}  {row['net']}  {row['layer']}  {row['id']}")
-            self.commit_write.setEnabled(d.get('ready',False))
+            item_row(self.review_list,'在「按网络审阅」中选择图元，可查看原位置和候选变化。')
+            self.page.sync_availability()
         elif tag=='write_submit':
-            item_row(self.review_list,'已提交审阅 · 请在工作台提议条核对目标并决定。')
+            self.submitting=False
+            self.write_status=d
+            self.write_view.setCurrentWidget(self.review_list)
+            self.page.sync_availability()
+            if delta := d.get('restore_delta'):
+                item_row(self.review_list, f"整板恢复 · 将移除或改写 {delta['removed_or_modified']} 条，恢复或改写 {delta['restored_or_modified']} 条")
+            if d.get('state') == 'awaiting_approval':
+                item_row(self.review_list,'已提交审阅 · 请在工作台提议条核对目标并决定。')
             self.watch_write(d.get('plan_id'))
         elif tag=='write_status':
             self.present_receipt(d)
             if d.get('state') in ('awaiting_approval','queued','writing'): self.watch_write(p['plan_id'])
         elif tag=='write_history':
+            self.write_view.setCurrentWidget(self.review_list)
             self.review_list.clear()
             if not d['items']: item_row(self.review_list,'这个候选尚无已提交的写回。')
             for r in d['items']:
@@ -1100,29 +1124,52 @@ class BoardStudio(QObject):
     def select_receipt(self,it):
         receipt=it.data(Qt.ItemDataRole.UserRole)
         if receipt and receipt.get('plan_id'):
+            self.write_view.show_native(receipt)
+            if self.submitting or (self.write_status.get('state') in ('awaiting_approval','queued','writing')
+                                   and self.write_status.get('plan_id') != receipt['plan_id']):
+                return
+            if self.review and self.review.get('plan_id') != receipt['plan_id']:
+                self.review=None
             self.write_status=receipt
-            self.restore_button.setEnabled(bool(receipt.get('backup_id')) and not receipt.get('recovery_of') and receipt.get('state') in ('needs_review','written_needs_review','verified'))
-
+            self.page.sync_availability()
     def recover_board(self):
         receipt=self.write_status
-        if not receipt.get('backup_id'): return
+        self.page.sync_availability()
+        if not receipt.get('backup_id') or not self.restore_button.isEnabled(): return
         text=f"将审阅整板恢复。候选 {receipt['branch_id'][:8]}，写前备份 {receipt['backup_id']}。当前工程内容会再次备份。"
         if QMessageBox.question(self.page,'核对恢复目标',text)==QMessageBox.StandardButton.Yes:
+            self.submitting=True
+            self.page.sync_availability()
             self.send('writeback.recovery','write_submit',plan_id=receipt['plan_id'],**self.page._submit_scope())
 
     def present_receipt(self,r,history=False):
-        names={'awaiting_approval':'等待人工审批','queued':'排队','writing':'写入中','verified':'读回已核验',
-               'restored':'已恢复并核验写前板','written_needs_review':'已写回 · 原生结果需审阅','needs_review':'部分操作待复核',
+        names={'invalidated':'原目标变化，审批失效','awaiting_approval':'等待人工审批','queued':'排队','writing':'写入中','verified':'读回已核验',
+               'restored':'已恢复并核验当前页','written_needs_review':'已写回 · 原生结果需审阅','needs_review':'部分操作待复核',
                'failed':'写回失败','cancelled':'已停止','rejected':'已拒绝','interrupted':'已中断'}
         state=r.get('state')
         title=f"{names.get(state,state)}   {r.get('applied_count',0)}/{r.get('edit_count','—')} 项"
         if not history:
             self.write_status=r
+            self.write_view.show_native(r)
+            self.page.sync_availability()
             self.review_progress.setText(title)
-            if state in ('awaiting_approval','queued','writing'): return
+            if state in ('awaiting_approval','queued','writing'):
+                self.restore_button.setEnabled(False)
+                return
         it=item_row(self.review_list,title+'   '+r.get('plan_id','')[:12],r)
         if not history: self.select_receipt(it)
         if r.get('error'): item_row(self.review_list,str(r['error']))
+        if counts := r.get('operation_counts'):
+            item_row(self.review_list, f"已确认 {counts['confirmed']} · 待核对 {counts['unconfirmed']} · 未派发 {counts['not_dispatched']}")
+            if counts.get('request_id'):
+                item_row(self.review_list, f"原请求 {counts['request_id']} · {counts['receipt_state']} · 不重复派发")
+        for phase, label in [('drc_before','写前 DRC'),('repour','重铺'),('save','保存'),('drc_after','写后 DRC'),('restore','整板恢复')]:
+            if rid := (r.get('requests') or {}).get(phase):
+                item_row(self.review_list, label+' · '+rid)
+        if r.get('save_confirmed'):
+            item_row(self.review_list, '宿主已确认保存 · 未验证重新打开后的持久化')
+        if (r.get('pending') or {}).get('action') in ('drc_before','drc_after'):
+            item_row(self.review_list, '原生检查尚待核实，刷新历史回执可核对原请求。')
         for field,name in [('backup_id','写前备份'),('before_restore_backup','恢复前备份'),('artifact_id','写回回执'),('after_fingerprint','保存后指纹')]:
             if r.get(field): item_row(self.review_list,name+'   '+r[field])
         for pour in (r.get('pour_readback') or {}).get('items',[]):
@@ -1136,11 +1183,21 @@ class BoardStudio(QObject):
             item_row(self.review_list,f"相对写前   错误 {delta.get('errors',0):+d}   警告 {delta.get('warnings',0):+d}")
 
     def watch_write(self,key):
-        target=self.scope()
-        if key: QTimer.singleShot(750,self.page,lambda:self.page.request.emit('board_lab.writeback.status',
-            {**target,'studio_action':'write_status','plan_id':key}) if self.scope()==target else None)
+        self.watched_plan=key
+        epoch=self.page.epoch
+        if key:
+            QTimer.singleShot(750,self.page,lambda:self.send('writeback.status','write_status',plan_id=key)
+                              if self.page.epoch==epoch and self.watched_plan==key else None)
 
     def failure(self,op,message,p=None):
+        if (p or {}).get('studio_action')=='export_page':
+            if self.exporter.token==p.get('export_id'):
+                self.exporter.cancel('未导出 · '+message[:120])
+            return True
+        if (p or {}).get('studio_action') in ('write_plan','write_submit','write_status'):
+            self.submitting=False
+            self.review=None
+            self.page.sync_availability()
         if (p or {}).get('studio_action') in ('library', 'mirror_mutation'):
             if self.library:
                 self.library.failure(op, message, p)

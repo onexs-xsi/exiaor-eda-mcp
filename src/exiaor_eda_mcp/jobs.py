@@ -92,6 +92,10 @@ class Jobs:
                     attention = attention or drc_needs_attention(result[field])
             if value.get('operation') in {'pcb.drc', 'schematic.drc'} or 'drc_schema_version' in result:
                 attention = attention or drc_needs_attention(result)
+        decision = {}
+        if isinstance(result, dict) and ('can_continue' in result or state in ('paused', 'written_needs_review', 'rejected')):
+            attention = attention or result.get('can_continue') is not True
+            decision = dict(can_continue=not attention, reason=result.get('reason') or (state if attention else None))
         current_verified = not isinstance(result, dict) or result.get('current_state_verified') is not False
         steps = self.service.store.job_steps(key)['items'] if value.get('operation') == 'workflow.run' else []
         verified_change = state in {'created','transformed','merged','updated'} or (
@@ -115,7 +119,7 @@ class Jobs:
             acceptance = {'electrical_pass': 'pin_intent_pass', 'clear': 'geometry_clear',
                           'deleted': 'verified_deletion'}.get(state, 'not_fully_verified')
         return {**value, 'steps': steps, 'execution_state': value['state'], 'result_state': state, 'requires_attention': bool(attention),
-                'acceptance': acceptance}
+                'acceptance': acceptance, **decision}
 
     async def bounded_plan(self, operation, parameters):
         parameters = dict(parameters)

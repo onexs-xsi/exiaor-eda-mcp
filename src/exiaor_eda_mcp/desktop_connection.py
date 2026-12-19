@@ -1,6 +1,7 @@
 """Desktop backend controls using authenticated, guarded service requests."""
 import asyncio
 from dataclasses import replace
+from contextvars import ContextVar
 
 from . import __version__
 from .config import Settings
@@ -8,6 +9,7 @@ from .connection import connected_request, RESOLVED
 from .transport import RequestError, ServiceStoppedError, request
 from .updates import version
 
+request_progress = ContextVar('desktop_progress', default=None)
 _RESOLVED = RESOLVED
 _STOP_TIMEOUT_SECONDS = 10
 _RESTART_GRACE_SECONDS = .4
@@ -154,6 +156,8 @@ async def desktop_request(settings: Settings, operation: str, parameters: dict |
         read_only = bool((parameters or {}).get('read_only'))
         return await _dashboard(settings, client=client, autostart=not read_only, upgrade_legacy=not read_only)
     async def local(name, params):
+        if params and '_view_epoch' in params:
+            params = {k:v for k,v in params.items() if k != '_view_epoch'}
         return await connected_request(settings, name, params, client=client, request_fn=request, autostart=False)
 
     if operation == 'documents.list' and 'retry_sessions' in (parameters or {}):
@@ -173,15 +177,6 @@ async def desktop_request(settings: Settings, operation: str, parameters: dict |
     if operation == 'board_lab.job_status':
         return await local('job.status', parameters)
     if operation == 'board_lab.open':
-        header = await local('board_lab.header', parameters)
-        expected = header['feature_count']
-        features = []
-        while len(features) < expected:
-            page = await local('board_lab.features', {**parameters, 'offset': len(features)})
-            if page['total'] != expected or not page['items']:
-                raise RuntimeError('镜像分页缺少图元，请重新打开镜像。')
-            features.extend(page['items'])
-        if len(features) != expected:
-            raise RuntimeError('镜像图元数量不一致。')
-        return {'header': header, 'features': features}
+        from .board_lab.desktop_load import open_snapshot
+        return await open_snapshot(local, parameters, settings.directory, request_progress.get())
     return await local(operation, parameters)

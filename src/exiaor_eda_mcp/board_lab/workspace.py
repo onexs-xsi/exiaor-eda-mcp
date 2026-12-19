@@ -231,6 +231,11 @@ class BoardWorkspace:
                       target_scope='全板多焊盘网络', source=geometry_stats(base), current=geometry_stats(board),
                       metrics=metrics, length_by_layer_mm={k:round(v,4) for k,v in lengths.items()},
                       rules=width_compliance(board), coverage_limits=list(observed.report.limitations))
+        if health := raw['header'].get('capture_health'):
+            result.update(capture_health=health)
+            if health['requires_attention']:
+                result.update(can_continue=False, requires_attention=True, reason='capture_incomplete')
+                result['coverage_limits'].extend(health['warnings'])
         result['rule_summary'] = rule_summary(observed.spatial, observed.report, result['rules'])
         if quality:
             result['score'] = score_board(observed.spatial, observed.report, baseline=base, context=meta.get('context') or {})

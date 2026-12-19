@@ -10,8 +10,9 @@ from .resources import ResourceMonitor, statistics, percentile
 
 from ..jobs import JobCancelled
 from .history import ACTIVE_RUN_STATES as _ACTIVE, ROUTING_OPERATION as _OPERATION, routing_runs
+from .assessment import limitations
 from .mirror import read_mirror
-from .route_experiment import iterate, measure, parse_profile
+from .route_experiment import iterate, measure, network_failures, parse_profile
 from .service import _CANDIDATE
 
 
@@ -97,7 +98,7 @@ class RoutingExperiments:
             saved = self.store.get(run['input_artifact_id'],kind='job-input')['parameters']
             data = {k:saved[k] for k in ('mirror_id','profile','source_fingerprint')}
             from .review import run_environment
-            data.update(environment=run_environment(),branch_id=result['best_branch_id'], resume_after=result['rounds'], resume_from=run['id'],
+            data.update(evidence=saved.get('evidence'), environment=run_environment(),branch_id=result['best_branch_id'], resume_after=result['rounds'], resume_from=run['id'],
                         initial_branch=saved.get('initial_branch',saved.get('branch_id')),
                         original_baseline=result['baseline'], failures=result.get('failures') or {})
             return self.service.jobs.submit(_OPERATION,data,p.get('_client'),local_runner=self.run)
@@ -118,10 +119,12 @@ class RoutingExperiments:
             if any(row['state'] in _ACTIVE for row in self._runs(mirror)):
                 raise ValueError('当前镜像已有正在运行的布线迭代')
             branch = p.get('branch_id')
-            self.lab._target(mirror,branch)
+            selected,_ = self.lab._target(mirror,branch)
             profile = (parse_profile(base,p['profile']) if p.get('profile') is not None else self.settings(mirror,base))
-            from .review import run_environment
+            from .review import run_environment, run_evidence
+            evidence=run_evidence(self.store.read(selected,'header'),self.store.read(selected,'rules'))
             data = {'mirror_id':mirror,'branch_id':branch,'profile':asdict(profile),'environment':run_environment(),
+                    'evidence':evidence,
                     'source_fingerprint':base.source.source_fingerprint}
             return self.service.jobs.submit(_OPERATION,data,p.get('_client'),local_runner=self.run)
         if action != 'view':
@@ -131,7 +134,8 @@ class RoutingExperiments:
     def _view(self,mirror,p):
         runs = self._runs(mirror)
         running = next((row['id'] for row in runs if row['state'] in _ACTIVE),None)
-        result = {'mirror_id':mirror,'source_fingerprint':self.store.read(mirror,'header')['source_fingerprint'],
+        header = self.store.read(mirror,'header')
+        result = {'mirror_id':mirror, 'source_fingerprint':header['source_fingerprint'], **limitations(header),
                   'active_run_id':running,
                   'runs':runs}
         requested = p.get('run_id') or running or (runs[0]['id'] if runs else None)
@@ -143,6 +147,8 @@ class RoutingExperiments:
                              'parameters':input_artifact['parameters'],
                              'rounds':[{k:v for k,v in row.items() if k!='outcomes'} for row in rows]}
             elapsed = [r['elapsed_s'] for r in rows if isinstance(r.get('elapsed_s'),(float,int))]
+            if (record.get('result') or {}).get('state') == 'paused':
+                result.update(can_continue=False, reason='paused', requires_attention=True)
             result['run']['performance'] = {'rounds':len(rows),'accepted':sum(r['state']=='accepted' for r in rows),
                 'p50_s':percentile(elapsed,.5), 'p95_s':percentile(elapsed,.95), 'elapsed_s':sum(elapsed),
                 'attempted_nets_per_s':sum(r.get('attempted_nets',0) for r in rows)/sum(elapsed) if sum(elapsed) else None}
@@ -210,6 +216,10 @@ class RoutingExperiments:
         start = read_mirror(raw)
         if start.source.source_fingerprint!=p['source_fingerprint']:
             raise ValueError('布线起点的源指纹已变化')
+        if p.get('evidence'):
+            from .review import run_evidence
+            if run_evidence(raw['header'],raw['rules']) != p['evidence']:
+                raise ValueError('起点的采集或规则证据已变化，请重新发起实验。')
         profile = parse_profile(start,p['profile'])
         context = dict((raw.get('candidate') or {}).get('context', {}))
         if profile.manufacturing_profile:
@@ -248,15 +258,15 @@ class RoutingExperiments:
                 parent = self.store.save_serialized(_CANDIDATE,serial)
                 best = candidate
             row.setdefault('stages_s',{})['save']=round(monotonic()-save_start,4) if row['state']=='accepted' else 0.
-            row.update(best_branch_id=parent,problem_nets=[r['net'] for r in row['outcomes']
-                       if r.get('remaining_islands')!=1][:5])
+            row['network_failures']=await asyncio.to_thread(network_failures,best,row)
+            row.update(best_branch_id=parent,problem_nets=[r['net'] for r in row['network_failures'][:5]])
             self.store.job_step(key,number-1,row)
             jobs.checkpoint(key,finished_rounds=number,phase='checked',best=best.metrics,best_branch_id=parent)
             if key in self.pause_requests:
                 self.pause_requests.discard(key)
                 if number < profile.iterations:
-                    return {'state':'paused','mirror_id':mirror,'source_fingerprint':p['source_fingerprint'],
+                    return {**limitations(raw['header']), 'state':'paused','can_continue':False,'requires_attention':True,'reason':'paused','mirror_id':mirror,'source_fingerprint':p['source_fingerprint'],
                             'baseline':baseline,'best':best.metrics,'best_branch_id':parent,'rounds':number,
                             'failures':dict(failures),'eda_writes':0}
-        return {'state':'completed','mirror_id':mirror,'source_fingerprint':p['source_fingerprint'],
+        return {**limitations(raw['header']), 'state':'completed','mirror_id':mirror,'source_fingerprint':p['source_fingerprint'],
                 'baseline':baseline,'best':best.metrics,'best_branch_id':parent,'rounds':profile.iterations,'eda_writes':0}

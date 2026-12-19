@@ -11,14 +11,33 @@ ATTENTION = frozenset({'partial', 'blocked', 'unavailable', 'needs_review', 'nee
                        'needs_layout', 'violations_found', 'incomplete', 'delete_partial', 'needs_layout_review'})
 
 
-def exit_code(value):
+def exit_code(value, *, strict=False, tool=None, arguments=None):
     if not isinstance(value, dict):
         return 0
     if value.get('observation') == 'timeout':
         return 4
+    if not strict and tool == 'board_lab_writeback' and (arguments or {}).get('action') in ('status', 'history'):
+        return 0
     states = (value.get('state'), value.get('result_state'))
     if any(state in FAILED for state in states if isinstance(state, str)):
         return 1
+    if strict:
+        result = value.get('result')
+        checks = [value] + ([result] if isinstance(result, dict) else [])
+        for entry in checks:
+            if (any(isinstance(entry.get(k), str) and entry[k] in FAILED for k in ('state', 'result_state', 'execution_state'))
+                    or entry.get('accepted') is False or entry.get('state') in ('rejected', 'invalidated')
+                    or entry.get('result_state') in ('rejected', 'invalidated')):
+                return 1
+        waiting = PENDING | {'awaiting_approval', 'writing', 'written_needs_review', 'paused',
+                             'pausing', 'pending', 'blocked', 'needs_review'}
+        for entry in checks:
+            if (entry.get('can_continue') is False or entry.get('ready') is False
+                    or entry.get('ready_for_review') is False or entry.get('requires_attention')
+                    or isinstance(entry.get('state'), str) and entry['state'] in waiting
+                    or isinstance(entry.get('result_state'), str) and entry['result_state'] in waiting
+                    or isinstance(entry.get('execution_state'), str) and entry['execution_state'] in PENDING):
+                return 3
     if value.get('requires_attention') or value.get('warnings') or any(
             state in ATTENTION for state in states if isinstance(state, str)):
         return 3

@@ -54,7 +54,7 @@ async def stream(configuration, client, args, output, receipt):
                     key = item['id']
                 name, data, options = _parse(item, used, args)
                 result = await execute_registered(server, 'call', name, data, options, receipt)
-                code = exit_code(result)
+                code = exit_code(result, strict=getattr(args, 'strict', False), tool=name, arguments=data)
             except Exception as exc:
                 result = tool_error(exc, configuration, receipt)
                 code = 2

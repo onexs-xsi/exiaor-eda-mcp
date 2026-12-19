@@ -67,6 +67,7 @@ class WorkspaceCanvas(BoardCanvas):
         self._fit_position = None
         self.selected_ids.clear()
         self.graphics.clear()
+        self.net = header.get('preview_net', '')
         self.raw={f['id']:f for f in features}
         self.hover_id=None
         self.cycle=[]

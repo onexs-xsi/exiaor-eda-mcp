@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from uuid import uuid4
 
 from . import __version__, jlc_cli
 from .jlc_stdio import PrivateClient, _require
@@ -152,6 +153,14 @@ class EditorClient(PrivateClient):
         return reply
 
 
+def _observe_focus(peer, document):
+    # A return to the same tab after an observed departure requires fresh approval.
+    def identity(doc):
+        return tuple((doc or {}).get(k) for k in ('project_id', 'id', 'tab_id', 'type'))
+    if 'focus_id' not in peer or identity(peer.get('document')) != identity(document):
+        peer['focus_id'] = uuid4().hex
+
+
 class CliHost:
     """A service-owned stdio process. All pipe activity runs on serialized workers."""
 
@@ -258,6 +267,7 @@ class CliHost:
                 if (self._private_window is None and isinstance(busy_id, str)
                         and svc.host_receipts.stalled_discovery(busy_id, sid, instance)):
                     self._stalled_reads[sid] = busy_id
+                _observe_focus(peer, doc)
                 peer['document_read_only'] = proof or sid in self._stalled_reads
                 if peer['document_read_only']:
                     self.health['read_only_windows'] = self.health.get('read_only_windows', 0) + 1
@@ -321,8 +331,11 @@ class CliHost:
             guard(dispatch=False)
             return client.execute(sid, peer['render_id'], scope, request, project, tab, timeout, guard, stalled)
 
+        track = params.get('expected_tab_id') and (svc.host_receipts.get(request['id']) or {}).get('native_phase')
+        worker = asyncio.create_task(asyncio.to_thread(self._run, until, execute)) if track else None
         try:
-            reply = await asyncio.wait_for(asyncio.to_thread(self._run, until, execute), timeout)
+            call = asyncio.shield(worker) if worker else asyncio.to_thread(self._run, until, execute)
+            reply = await asyncio.wait_for(call, timeout)
         except BaseException:
             # A cancelled to_thread worker may still be in preflight. Atomically
             # close the gate before recording a definite non-dispatch.
@@ -331,9 +344,27 @@ class CliHost:
                 not_sent = not started
             if not_sent:
                 svc.host_receipts.not_sent(request['id'])
+            if worker:
+                # The original invocation may finish after its caller stops waiting.
+                # Never reuse its document as the current focus, or issue another invocation.
+                def collect(done):
+                    if done.cancelled() or done.exception() or not_sent or self._stop.is_set():
+                        return
+                    late = done.result()
+                    doc = late.get('document') or {}
+                    if (svc.extensions.get(sid) is not peer or doc.get('project_id') != project
+                            or doc.get('id') != params['document_id'] or doc.get('type') != params['expected_document_type']
+                            or doc.get('tab_id') != params['expected_tab_id']):
+                        return
+                    with suppress(Exception):
+                        svc.host_receipts.accept(sid, peer, dict(
+                            id=request['id'], instance_id=peer['instance_id'], receipt_id='cli-' + request['id'],
+                            ok=late['ok'], result=late.get('result'), error=late.get('error')))
+                worker.add_done_callback(collect)
             raise
         if svc.extensions.get(sid) is not peer:
             raise ConnectionError('CLI 会话已更换。')
+        _observe_focus(peer, reply['document'])
         peer.update(document=reply['document'], last_seen=time.time(),
                     native_document_heartbeat=time.time() if reply['document'] else 0)
         msg = dict(id=request['id'], instance_id=peer['instance_id'], receipt_id='cli-' + request['id'],
@@ -344,6 +375,14 @@ class CliHost:
             raise ConnectionError('CLI 操作回执无法保存。') from exc
         if not accepted:
             raise ConnectionError('CLI 操作回执身份无法确认。')
+        if params.get('expected_tab_id'):
+            doc = reply.get('document') or {}
+            if (doc.get('tab_id') != params['expected_tab_id'] or doc.get('type') != params['expected_document_type']
+                    or doc.get('project_id') != project or doc.get('id') != params.get('document_id')
+                    or not msg['ok'] and any(word in str(msg.get('error')) for word in
+                                             ('Pinned document changed', 'Active tab', 'Target project', 'Target document'))):
+                from .native_scope import TargetChanged
+                raise TargetChanged('原生调用期间用户选择的文档或标签已变化，请核对回执')
         if not msg['ok']:
             raise RuntimeError(msg['error'])
         return msg['result']

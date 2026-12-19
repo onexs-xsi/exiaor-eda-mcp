@@ -30,7 +30,7 @@ class ReviewTools:
         self.find=QLineEdit()
         self.find.setPlaceholderText('问题编号 / 网络 / 层 / 规则')
         for w,opts in [(self.kind,[('本地 DRC','drc'),('擦边','contact'),('制板','fab')]),
-                       (self.change,[('全部变化',None),('新增','new'),('已消除','resolved'),('已有','existing')]),
+                       (self.change,[('全部变化',None),('新增','new'),('加重','worsened'),('已消除','resolved'),('已有','existing')]),
                        (self.severity,[('全部级别',None),('致命','fatal'),('错误','error'),('警告','warning'),('提示','info')])]:
             for title,value in opts: w.addItem(title,value)
             w.currentIndexChanged.connect(self.load_changes)
@@ -61,11 +61,15 @@ class ReviewTools:
         studio.panel.currentChanged.connect(self.tab_changed)
         self.note_pending=False
         self.note_generation=0
+        self.notes_loaded=False
+        self.change_scope=None
 
     def reset(self):
         self.generation+=1
         self.next=None
         self.changes.clear()
+        self.notes_loaded=False
+        self.change_scope=None
         self.list.clear()
         self.note_list.clear()
         self.events.clear()
@@ -122,6 +126,7 @@ class ReviewTools:
         if params.get('generation')!=self.note_generation: return
         self.note_pending=False
         self.notes=data['items']
+        self.notes_loaded=True
         self.note_list.clear()
         for note in self.notes:
             x,y=note['at_mm']
@@ -138,6 +143,7 @@ class ReviewTools:
         if not self.s.page._header: return
         self.generation+=1
         self.next=0
+        self.change_scope=None
         self.changes=[]
         self.list.clear()
         self.s.show(self.issue_tab)
@@ -154,8 +160,10 @@ class ReviewTools:
     def present_changes(self,data,params):
         if params.get('generation')!=self.generation: return
         if params['offset']==0:
-            item_row(self.list,f"基线 {data['before_count']} → 当前 {data['after_count']}   新增 {data['new_count']} · 消除 {data['resolved_count']}")
-        names={'new':'新增','resolved':'已消除','existing':'已有'}
+            self.change_scope={k:params.get(k) for k in ('base_mirror_id','base_branch_id','state','kind','severity','query')}
+            self.change_scope['total']=data.get('total')
+            item_row(self.list,f"基线 {data['before_count']} → 当前 {data['after_count']}   新增 {data['new_count']} · 加重 {data.get('worsened_count',0)} · 消除 {data['resolved_count']}")
+        names={'new':'新增','worsened':'加重','resolved':'已消除','existing':'已有'}
         for row in data['items']:
             self.changes.append(row)
             item_row(self.list,f"#{row['finding_id']}   {names[row['change']]}   {row.get('severity','')}   {row['code']}   {', '.join(row.get('nets') or ())}   {row.get('layer') or ''}",row)
@@ -237,4 +245,17 @@ class ReviewTools:
         for key,caption in [('open_connections','待接'),('track_length_mm','线长 mm'),('via_count','过孔')]:
             item_row(s.quality,f"{caption}   {a['metrics'].get(key,'—')} → {b['metrics'].get(key,'—')}")
         for k,(left,right) in d['profile_changes'].items(): item_row(s.quality,f"参数 {k}   {left} → {right}")
-        item_row(s.quality,'同条件相对速度   '+(number(d['speed_ratio'],' ×',2) if d['comparable'] else '未评估（硬件、起点、参数或完成轮次不一致／历史资料不足）'))
+        if d['comparable'] and d['speed_ratio'] is not None:
+            item_row(s.quality,'同条件相对速度   '+number(d['speed_ratio'],' ×',2))
+        else:
+            item_row(s.quality,'不显示倍速 · '+('、'.join(d.get('differences',())) or '有效计时不足'))
+        for title,run in [('基线',a),('运行',b)]:
+            evidence=run.get('evidence') or {}
+            values=evidence.get('coverage',{}).get('measurements',{})
+            if evidence:
+                item_row(s.quality,f"{title} · 几何 {values.get('confirmed')}/{values.get('total')} · "
+                         f"规则 {evidence.get('rule_source') or '未知'} {(evidence.get('rule_digest') or '')[:10]} · "
+                         f"适配器 {(evidence.get('adapter_sha256') or '未知')[:10]}")
+            from .desktop_board_iterations import failure_text
+            for failure in run.get('network_failures',()):
+                item_row(s.quality,f"{title} · 第 {failure['round']} 轮 · "+failure_text(failure))

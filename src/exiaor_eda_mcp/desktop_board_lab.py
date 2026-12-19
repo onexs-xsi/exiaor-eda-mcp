@@ -1,5 +1,11 @@
 """Board Lab native page for selecting, reviewing and measuring PCB snapshots."""
+from collections import deque
 from dataclasses import dataclass
+from time import perf_counter
+from uuid import uuid4
+import json
+
+from .board_lab.availability import availability
 from math import isfinite
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -72,6 +78,13 @@ class BoardLabPage(QWidget):
         super().__init__(parent)
         self.setObjectName("boardLabPage")
         self._submit_scope = submit_scope
+        self.session_state = dict
+        self._documents = []
+        self.epoch = uuid4().hex
+        self.task_history = deque(maxlen=64)
+        self.load_timing = {}
+        self._open_start = None
+        self._preview_net = ''
         self._connected = False
         self._header = {}
         self._rules_request = None
@@ -205,6 +218,53 @@ class BoardLabPage(QWidget):
         _fill_combo(self.network_combo, "全部网络", [])
         self._actions()
 
+    def _next_view(self):
+        self.studio.exporter.cancel('画板或连接已切换，导出已停止。')
+        self.epoch = uuid4().hex
+        self._rules_request = None
+        self._rule_timer.stop()
+        self.studio.resource_pending = False
+        self.routing.pending.clear()
+        self.studio.ext.note_pending = False
+
+    def tag_request(self, op, params):
+        if op == 'board_lab.summaries' or params.get('studio_action') in ('library','mirror_mutation'):
+            return params
+        if op == 'board_lab.open' and not params.get('studio_action'):
+            params = dict(params, preview_net=self._preview_net)
+        return {**params, '_view_epoch':self.epoch}
+
+    def _stale(self, operation, params, result=None):
+        if not params or params.get('studio_action') in ('library','mirror_mutation'):
+            return False
+        stale = params.get('_view_epoch', self.epoch) != self.epoch
+        if params.get('studio_action') == 'write_status':
+            stale |= params.get('plan_id') != self.studio.watched_plan
+        if params.get('studio_action','').startswith('write_'):
+            stale |= (params.get('mirror_id'), params.get('branch_id')) != self._snapshot_key()
+            stale |= params.get('review_generation', self.studio.review_generation) != self.studio.review_generation
+        data = result if isinstance(result, dict) else {}
+        if stale and not data.get('preview'):
+            self.task_history.append(dict(operation=operation.removeprefix('board_lab.'),
+                mirror_id=params.get('mirror_id'),branch_id=params.get('branch_id'),
+                id=data.get('job_id') or data.get('plan_id') or params.get('plan_id') or params.get('job_id'),
+                state=data.get('result_state') or data.get('state') or '历史响应'))
+        return stale
+
+    def sync_availability(self):
+        s = self.studio
+        self.availability = availability(self.connected, self.session_state(), self._documents,
+            self.target_list.selected(), self._header, s.review, s.write_status,
+            busy=bool(self._pending or self._local_pending or not self.canvas.loaded), submitting=s.submitting)
+        self.workspace.show_status(self.availability)
+        s.commit_write.setEnabled(self.availability['can_submit'])
+        s.commit_write.setToolTip(self.availability['reason'])
+        s.restore_button.setEnabled(bool(self.availability['target_available'] and not s.submitting
+            and not self._pending and not self._local_pending and s.write_status.get('backup_id')
+            and not s.write_status.get('pending') and not s.write_status.get('recovery_of')
+            and s.write_status.get('target') == self._header.get('capture_target')
+            and s.write_status.get('state') in ('needs_review','written_needs_review','verified')))
+
     @property
     def connected(self):
         return self._connected
@@ -222,8 +282,9 @@ class BoardLabPage(QWidget):
     def update_context(self, connected, documents):
         was_connected = self._connected
         self._connected = connected
+        self._documents = documents if connected else []
         choices = []
-        for row in documents:
+        for row in self._documents:
             if str(row.get("type")) == "3" and (row.get("opened") or row.get("active")):
                 scope = document_parameters(row)
                 if all(scope.values()):
@@ -232,6 +293,11 @@ class BoardLabPage(QWidget):
                     choices.append((name, scope, details))
         self.target_list.replace(choices, "暂无已打开的 PCB")
         if was_connected and not connected:
+            self._next_view()
+            self.studio.submitting = False
+            self.studio.review = None
+            self.studio.watched_plan = None
+            self.canvas.preview()
             self.studio.readout.setText('后台已断开 · 资源读数已过期')
             self.studio.resource_pending=False
             self.studio.resource_history_due=True
@@ -261,11 +327,13 @@ class BoardLabPage(QWidget):
                            self._local_pending is not None, self._header.get("branch_id"))
         self.routing.availability(self._connected,available and self.canvas.loaded)
         self.workspace.sync(available)
+        self.sync_availability()
 
     def _start(self):
         target = self.target_list.selected()
         if not target or not self._connected or self._pending or self._local_pending:
             return
+        self._next_view()
         self._pending = _PendingMirror()
         self.feedback.setText("正在采集 PCB 几何与官方规则…")
         self._actions()
@@ -289,12 +357,23 @@ class BoardLabPage(QWidget):
                 self._refresh_branches()
             self._actions()
             return
+        self._next_view()
+        self._open_start = perf_counter()
+        self.load_timing = {}
+        self._preview_net = self.network_combo.currentData() if mirror_id == self._header.get('mirror_id') else ''
+        if not self._preview_net:
+            try:
+                saved = json.loads(self.studio.settings.value('view/'+mirror_id) or '{}')
+                self._preview_net = saved.get('net') or ''
+            except (TypeError,ValueError,AttributeError):
+                self._preview_net = ''
         self._pending = _PendingMirror(mirror_id=mirror_id, branch_id=branch_id, notice=notice)
         self.feedback.setText("正在打开本地候选…" if branch_id else "正在打开镜像…")
         self._actions()
         params = {"mirror_id": mirror_id}
         if branch_id is not None:
             params["branch_id"] = branch_id
+        self.load_timing['first_feedback_ms'] = round((perf_counter()-self._open_start)*1000, 2)
         self.request.emit("board_lab.open", params)
 
     def _snapshot_key(self):
@@ -309,6 +388,8 @@ class BoardLabPage(QWidget):
         self._actions()
 
     def _dismiss_snapshot(self):
+        self._next_view()
+        self.load_timing = {}
         self._header = {}
         self._resume_view = None
         self._rule_timer.stop()
@@ -453,6 +534,8 @@ class BoardLabPage(QWidget):
             self.request.emit("board_lab.job_status", {"job_id": self._pending.job_id})
 
     def accept(self, operation, result, params):
+        if self._stale(operation, params, result):
+            return
         if self.studio.response(operation,result,params):
             return
         if operation.startswith(EXPERIMENT_OPERATION):
@@ -494,7 +577,9 @@ class BoardLabPage(QWidget):
                 self._pending.job_id = key
                 self._status_timer.start()
             else:
-                self.fail("采集未开始，请核对协同模式或目标 PCB。")
+                reasons = dict(rejected_by_human_lock='人工锁定，未开始采集', expected_revision_required='请先同步工作台版本',
+                               revision_conflict='工作台版本已改变，请刷新后重新选择')
+                self.fail(reasons.get(result.get('reason'), "采集未开始，请核对协同模式或目标 PCB。"))
         elif operation == "board_lab.job_status" and params["job_id"] == self._pending.job_id:
             state = result.get("execution_state") or result.get("state")
             if state in {"queued", "running", "cancelling"}:
@@ -509,9 +594,22 @@ class BoardLabPage(QWidget):
         elif operation == "board_lab.open" and (
             params.get("mirror_id"), params.get("branch_id")
         ) == (self._pending.mirror_id, self._pending.branch_id):
+            if result.get('preview'):
+                self.load_timing.setdefault('preview_ms', round((perf_counter()-self._open_start)*1000,2))
+                self.canvas.preview(result)
+                self.canvas.setEnabled(False)
+                self.feedback.setText(f"读取图元 {result['read']:,} / {result['total']:,} · 只读预览")
+                return
+            if (result['header'].get('mirror_id'),result['header'].get('branch_id')) != (
+                    self._pending.mirror_id,self._pending.branch_id):
+                self.fail('返回的镜像与所选版本不一致。')
+                return
+            self.load_timing.update(result.get('load_timing', {}))
             self.set_snapshot(result["header"], result["features"])
 
     def fail(self, message, operation=None, params=None):
+        if self._stale(operation, params, {'state':'失败'}):
+            return
         if self.studio.failure(operation,message,params):
             return
         if operation and operation.startswith(EXPERIMENT_OPERATION):
@@ -543,6 +641,9 @@ class BoardLabPage(QWidget):
                 self.feedback.setToolTip(message)
             return
         self._status_timer.stop()
+        self._open_start = None
+        self.canvas.preview()
+        self.canvas.setEnabled(True)
         self._pending = None
         self._auto_check = False
         self.feedback.setText(message[:140])
@@ -550,6 +651,11 @@ class BoardLabPage(QWidget):
         self._actions()
 
     def set_snapshot(self, header, features):
+        self._next_view()
+        self.canvas.setEnabled(True)
+        if self._open_start is None:
+            self.load_timing = {}
+            self._preview_net = ''
         preserve = bool(self.canvas.loaded and self._header.get("mirror_id") == header["mirror_id"])
         self._resume_view = dict(self.canvas.ui_state(), fitted=self.canvas.fitted()) if preserve else None
         keep_net = self.network_combo.currentData() if preserve else ""
@@ -598,17 +704,24 @@ class BoardLabPage(QWidget):
         sample = header["rules"]
         self._show_rules(sample.get("sample_net"), sample.get("sample"), sample)
         self.measure_button.setChecked(False)
-        self.canvas.set_mirror(header, features, enabled)
+        self.canvas.set_mirror({**header, 'preview_net':keep_net or self._preview_net}, features, enabled)
         self.sandbox.load(features, header.get("branch_id"), preserve)
         self.feedback.setText("正在绘制候选…" if header.get("branch_id") else "正在绘制镜像…")
         self.feedback.setToolTip("")
         self._actions()
 
     def _canvas_ready(self):
+        if self._open_start is not None:
+            self.load_timing['total_ms'] = round((perf_counter()-self._open_start)*1000, 2)
+            self._open_start = None
         notice = self._pending.notice if self._pending else None
         self._pending = None
         warnings = self._header["coverage_warning_count"]
         detail = f" · {warnings} 项覆盖提示" if warnings else ""
+        missing = (self._header.get('capture_health') or {}).get('warnings') or []
+        self.feedback.setToolTip('\n'.join(missing))
+        if missing:
+            detail += f" · {len(missing)} 项采集缺失，请查看检查面板"
         self.saved_list.select_id(self._header.get("mirror_id"))
         branch = self._header.get("branch_id")
         self.feedback.setText(notice or (f"已打开本地候选 {branch[:7]}{detail}" if branch else f"已打开只读镜像{detail}"))
@@ -695,6 +808,15 @@ class BoardLabPage(QWidget):
                     self.coverage.addItem(f"{name} · {missing} 处缺少实填")
                 if counts.get('rebuilt'):
                     self.coverage.addItem(f"{name} · {counts['rebuilt']} 处本地重铺 · {empty} 处无铜岛")
+        health = self._header.get('capture_health') or {}
+        states = dict(verified='已核验', alternate='替代来源', missing='缺失', not_attempted='未尝试')
+        for section in health.get('sections', {}).values():
+            self.coverage.addItem(f"{section['label']} · {states[section['state']]} · {section['detail']}")
+        scope = self._header.get('measurement_scope') or {}
+        for key, label in [('missing','未确认'), ('not_attempted','未尝试')]:
+            if rows := scope.get(key):
+                item = QListWidgetItem(f"几何{label} {len(rows)} 项 · 悬停查看对象", self.coverage)
+                item.setToolTip('\n'.join(f"{r['id']} · {r['field']}" for r in rows[:100]))
         self.coverage.addItem("源镜像采集覆盖审计")
         for label_key, counts in self._header["coverage_audit"].items():
             name = _CATEGORIES.get(label_key, label_key)
@@ -765,5 +887,7 @@ class BoardLabPage(QWidget):
 
     def ui_state(self):
         key = self._header.get("mirror_id")
-        return {"active_mirror_id": key, "active_branch_id": self._header.get("branch_id") or key,
+        return {"availability": dict(self.availability),
+                "load_timing":{**self._header.get('timing',{}),**self.load_timing,**self.canvas.load_stats},
+                "active_mirror_id": key, "active_branch_id": self._header.get("branch_id") or key,
                 "routing_run_id":self.routing.active, **self.canvas.ui_state()}

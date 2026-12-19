@@ -724,7 +724,7 @@ class DesktopWindow(QMainWindow):
             return
         worker = self._workers.get(operation)
         plugin = self._plugin_for_operation(operation)
-        if plugin is not None and worker and worker.parameters.get('studio_action'):
+        if plugin is not None and worker:
             widget = self._plugin_widgets.get(plugin.page_key)
             if widget is not None and plugin.handle_error is not None:
                 plugin.handle_error(widget, operation, message, worker.parameters)
@@ -900,6 +900,10 @@ class DesktopWindow(QMainWindow):
         logging.getLogger(__name__).warning('%s: %s', operation, message)
         if operation in {'dashboard.state', 'backend.status'}:
             self._connection_error = True
+            for plugin in self._page_plugins:
+                widget = self._plugin_widgets.get(plugin.page_key)
+                if widget is not None and plugin.on_context_update:
+                    plugin.on_context_update(widget, False, [])
             self.connection_badge.setText('●  连接待重试')
             self._badge_style(False)
             self.footer_status.setText('连接失败 · 将自动重试，当前数据为上次读取结果')

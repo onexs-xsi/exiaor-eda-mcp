@@ -68,6 +68,9 @@ def _parser(command):
         group = parser.add_mutually_exclusive_group()
         group.add_argument('--steps', action='store_true', help='Show workflow steps')
         group.add_argument('--cancel', action='store_true', help='Request cancellation at the next safe boundary')
+    if command in ('pipe', 'call', 'job'):
+        parser.add_argument('--strict', action='store_true',
+                            help='Stop on business refusal (1), pending approval or incomplete review (3).')
     if command == 'pipe':
         parser.description = ('Run CLI tools in order, one JSON object per line with id, tool, arguments and '
                               'optional wait. A nonzero result stops the input. No requests are replayed.')
@@ -238,7 +241,7 @@ def tool_command(argv, configuration):
                     from .tool_stream import stream
                     return asyncio.run(stream(configuration, client, args, output, receipt))
                 value = asyncio.run(execute(configuration, client, command, name, data, args, receipt))
-                code = exit_code(value)
+                code = exit_code(value, strict=getattr(args, 'strict', False), tool=name, arguments=data)
             except Exception as exc:
                 if command == 'pipe' and isinstance(exc, OSError):
                     raise

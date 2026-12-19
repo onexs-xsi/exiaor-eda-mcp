@@ -104,7 +104,7 @@ class WorkbenchRegistry:
                     note = str(message.get('note') or '')
                     if pid and decision in {'approved', 'rejected'}:
                         try:
-                            self.decide_proposal(pid, decision, note=note, actor={'id': wid, 'name': '桌面用户'}, source_window=wid)
+                            await self.decide_proposal(pid, decision, note=note, actor={'id': wid, 'name': '桌面用户'}, source_window=wid)
                         except ValueError:
                             self.service.store.log('workbench.proposal_decision_denied', proposal_id=pid, workbench_id=wid)
         except (ConnectionClosed, ValueError, TypeError):
@@ -297,7 +297,7 @@ class WorkbenchRegistry:
         self._schedule_broadcast({'type': 'proposals_sync', 'items': pending_items}, workbench_id=workbench_id)
         return record
 
-    def decide_proposal(self, proposal_id: str, decision: str, *, note: str = '', actor: dict | None = None,
+    async def decide_proposal(self, proposal_id: str, decision: str, *, note: str = '', actor: dict | None = None,
                         source_window: str | None = None) -> dict:
         if decision not in {'approved', 'rejected'}:
             raise ValueError('Proposal decision must be approved or rejected')
@@ -314,7 +314,12 @@ class WorkbenchRegistry:
         if existing.get('state') != 'pending':
             return existing
         if handler and handler[1] is not None:
-            handler[1](self.service, existing, decision, source_window)
+            outcome = await handler[1](self.service, existing, decision, source_window)
+            current = self.service.store.workbench_proposal(proposal_id)
+            if current.get('state') != 'pending':
+                return current
+            if outcome == 'invalidated':
+                decision = 'invalidated'
         updated = {
             **existing,
             'state': decision,

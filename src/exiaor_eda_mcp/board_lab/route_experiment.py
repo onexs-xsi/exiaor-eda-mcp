@@ -152,7 +152,7 @@ def measure(board, targets, previous=None):
     return Measurement(spatial,groups,report,metrics,weak)
 
 
-def _rank(measurement, profile, attempt, failures):
+def _rank(measurement, profile, attempt, failures, skipped_nets):
     spatial = measurement.spatial
     groups = measurement.groups
     board_nets = {net.name:net for net in spatial.board.nets}
@@ -176,7 +176,9 @@ def _rank(measurement, profile, attempt, failures):
         common = set.intersection(*options)
         partial = attempt.mode in ('partial_links','final_pass') and any(sum(layer in o for o in options)>1 for layer in layers)
         if not (common or with_vias and all(options) or partial):
-            skipped['layer_transition_required' if layers else 'no_route_layer'] += 1
+            skipped_nets[net] = ('no_route_layer' if not layers else 'pad_layer_disabled'
+                                 if not all(options) else 'layer_transition_required')
+            skipped[skipped_nets[net]] += 1
             continue
         if attempt.mode in ('hard_nets','cross_layer'):
             priority = (bool(common), failures[net], len(islands), lengths[net])
@@ -203,6 +205,53 @@ _CAUSES = {
     '铺铜让线会移除过多的实填面积':'pour_area_guard', '铺铜让线会改变参考平面的焊盘连通分组':'pour_connectivity_guard',
     '走线端点未接入焊盘中心':'weak_pad_contact',
 }
+
+
+def network_failures(measurement, row):
+    """Locate an open segment or pad. Never infer a collision point from a failed search."""
+    wires = {}
+    for wire in airwires(measurement.spatial,measurement.groups):
+        wires.setdefault(wire['net'],wire)
+    contacts = {r['net']:r for r in measurement.weak_contacts}
+    outcomes = {r['net']:r for r in row['outcomes']}
+    skipped = row.pop('skipped_nets',{})
+    findings = []
+    for net in sorted(wires.keys() | contacts.keys() | skipped.keys() | set(row['reverted_nets']) |
+                      {n for n,r in outcomes.items() if r.get('remaining_islands') != 1}):
+        outcome = outcomes.get(net,{})
+        reason = skipped.get(net)
+        if not reason:
+            if net in row['reverted_nets'] or outcome.get('remaining_islands') == 1 and net in wires:
+                reason = 'rejected_trial'
+            elif net in contacts:
+                reason = 'weak_pad_contact'
+            elif not outcome:
+                reason = 'time_budget'
+            else:
+                reason = _CAUSES.get(outcome.get('detail'),'input_coverage_or_policy'
+                                     if outcome.get('remaining_islands') is None else 'no_legal_path')
+        hint = {
+            'no_route_layer':('roles','核对可布铜层及网络规则'),
+            'pad_layer_disabled':('roles','核对焊盘可接入的铜层及其布线角色'),
+            'layer_transition_required':('allow_vias','检查层角色、跨层和通孔许可'),
+            'time_budget':('seconds','检查每轮时限与目标网络数量'),
+            'via_clearance':('via_diameter_mm','在制板约束内核对孔径和外径'),
+            'weak_pad_contact':('iterations','检查焊盘中心与修复轮次'),
+            'rejected_trial':('quality','核对本轮回退原因、规则和优化目标'),
+            'input_coverage_or_policy':('manufacturing_profile','核对采集缺项和制板规则'),
+            'pour_area_guard':('rebuild_pours','核对铺铜边界及重铺限制'),
+            'pour_connectivity_guard':('rebuild_pours','核对参考平面连通和重铺限制'),
+        }.get(reason,('routing_mode','检查路径净空、拐角模式及可布层'))
+        wire = wires.get(net) or {}
+        contact = contacts.get(net) or {}
+        anchor = measurement.spatial.features.get(contact.get('pad_id'))
+        point = anchor.anchor_mm if anchor else wire.get('start_mm')
+        findings.append(dict(net=net,reason=reason,detail=outcome.get('detail'),parameter=hint[0],suggestion=hint[1],
+                             at_mm=point,end_mm=wire.get('end_mm') if not anchor else None,
+                             pad_ids=[anchor.id] if anchor else wire.get('pad_ids',()),
+                             layers=list(anchor.layers) if anchor else sorted({layer for uid in wire.get('pad_ids',())
+                                            for layer in measurement.spatial.features[uid].layers})))
+    return findings
 
 
 def _shorten_trial(parent, start, profile):
@@ -253,7 +302,8 @@ def _iterate(start, best, profile, targets, number, failures, *, progress, cance
     started = monotonic()
     parent = best.spatial.board
     candidate = parent
-    order, findings = _rank(best,profile,attempt,failures)
+    skipped_nets = {}
+    order, findings = _rank(best,profile,attempt,failures,skipped_nets)
     jobs = [(name,layers) for _,name,layers in order]
     repair_uid = None
     if best.weak_contacts and (not jobs or attempt.mode == 'shorten'):
@@ -300,7 +350,8 @@ def _iterate(start, best, profile, targets, number, failures, *, progress, cance
                                       progress=update,cancelled=cancelled)
         except ValueError as error:
             findings['input_coverage_or_policy'] += end-index
-            results.append({'net':jobs[index][0],'detail':str(error),'initial_islands':None,'remaining_islands':None})
+            results.extend(dict(net=name,detail=str(error),initial_islands=None,remaining_islands=None)
+                           for name,_ in jobs[index:end])
             index = end
             continue
         results.extend(report['nets'])
@@ -339,7 +390,7 @@ def _iterate(start, best, profile, targets, number, failures, *, progress, cance
            'strategy':{**asdict(attempt),'pour_preview':preview,'rebuild_pours':rebuild},
            'attempted_nets':len(results), 'planned_nets':len(jobs),
            'before':best.metrics, 'trial':trial.metrics, 'best':trial.metrics if accepted else best.metrics,
-           'findings':dict(findings), 'reverted_nets':reverted, 'new_drc_errors':len(regressions),
+           'findings':dict(findings), 'skipped_nets':skipped_nets, 'reverted_nets':reverted, 'new_drc_errors':len(regressions),
            'new_manufacturing_errors':len(manufacturing), 'outcomes':results, 'elapsed_s':round(monotonic()-started,3)}
     row['stages_s']=dict(plan=round(routing_started-started,4),route=round(checking_started-routing_started,4),
                          check=round(monotonic()-checking_started,4))

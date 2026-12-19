@@ -1,9 +1,12 @@
 """Persistent Board Lab captures and local read views."""
 import asyncio
 from collections import OrderedDict
+from time import perf_counter
+from ..store import fingerprint
 import json
 
 from ..store import now
+from .assessment import assess, limitations
 from .history import CANDIDATE_KIND as _CANDIDATE, CandidateHistory
 from .manufacturing import audit_manufacturing, profile_enabled
 from .mirror import capture_open_board, decode_mirror, read_mirror
@@ -71,7 +74,7 @@ class BoardLabService:
             elif expected is not None and (type(expected) is not int or expected != revision):
                 reason = "revision_conflict"
         if reason:
-            return {"accepted": False, "state": "rejected", "reason": reason, "workbench_id": wid,
+            return {"accepted": False, "state": "rejected", "can_continue": False, "requires_attention": True, "reason": reason, "workbench_id": wid,
                     "current_revision": revision}
 
     def submit(self, p):
@@ -84,10 +87,23 @@ class BoardLabService:
         gate = self.gate(p)
         if gate is not None:
             return gate
+        started = perf_counter()
         capture = await capture_open_board(self.service, p)
+        captured = perf_counter()
         self.service.jobs.checkpoint(p.get("_job_id"), stage="board-lab:decode")
         board = await asyncio.to_thread(decode_mirror, capture)
-        payload = await asyncio.to_thread(self.serialize, board, capture.get("unavailable_reads", ()))
+        timing = dict(capture_ms=round((captured-started)*1000, 2),
+                      decode_ms=round((perf_counter()-captured)*1000, 2),
+                      geometry_ms=capture['measurements']['elapsed_ms'],
+                      geometry_batches=capture['measurements']['batches'],
+                      geometry_bytes=capture['measurements']['response_bytes'])
+        health = assess(board, capture)
+        binding = {k: capture["target"][k] for k in ("session", "project_id", "document_id", "tab_id")}
+        binding.update(instance_id=capture["instance_id"], document_type=3)
+        payload = await asyncio.to_thread(self.serialize, board, capture["unavailable_reads"],
+                                         dict(capture_health=health, capture_target=binding, timing=timing,
+                                              capture_adapter_sha256=self.service.cli_host.adapter_sha256,
+                                              measurement_scope=capture["measurements"]))
         gate = self.gate(p)
         if gate is not None:
             return gate
@@ -96,21 +112,25 @@ class BoardLabService:
         header = self.header(mirror_id)
         warnings = header["coverage_warning_count"]
         return {
-            "state": "needs_review" if warnings else "completed", "mirror_id": mirror_id,
+            "state": "needs_review" if health["requires_attention"] else "completed", "mirror_id": mirror_id,
             "source_fingerprint": header["source_fingerprint"], "outline_bounds_mm": header["outline_bounds_mm"],
             "coverage_audit": header["coverage_audit"], "coverage_warnings": header["coverage_warnings"][:20],
             "coverage_warning_count": warnings, "rules_state": header["rules"]["state"],
-            "artifact_id": mirror_id, "requires_attention": bool(warnings),
+            "artifact_id": mirror_id, "capture_health": health, "timing": timing, "unavailable_reads": capture["unavailable_reads"],
+            "requires_attention": health["requires_attention"], "can_continue": not health["requires_attention"],
+            "reason": "capture_incomplete" if health["warnings"] else "coverage_warning" if warnings else None,
         }
 
     @staticmethod
-    def serialize(board, unavailable=()):
+    def serialize(board, unavailable=(), evidence=None):
         result = board.as_dict()
         source = result["source"]
         rule_values = result["rules"]
         names = list(rule_values.get("net_rules") or {})
         sample = next((name for name in names if rule_values["net_rules"][name].get("routing_enabled")), names[0] if names else None)
         result["header"] = {
+            **(evidence or {}),
+            **({'rule_digest': fingerprint(rule_values)} if evidence else {}),
             "schema_version": board.schema_version, "units": board.units, "captured_at": source["captured_at"],
             "board_name": source["name"], "project_id": source["project_id"], "document_id": source["document_id"],
             "source_fingerprint": source["source_fingerprint"], "outline_bounds_mm": board.outline_bounds_mm,
@@ -184,6 +204,9 @@ class BoardLabService:
         header = self.header(mirror_id)
         rules = self.store.read(mirror_id, "rules")
         rules["copper_pours"] = header["copper_pours"]
+        if health := header.get('capture_health'):
+            rules.update(capture_health=health, measurement_scope=header['measurement_scope'],
+                         requires_attention=health['requires_attention'], can_continue=not health['requires_attention'])
         items = rules.pop("net_rules")
         net = p.get("net")
         if net is not None:
@@ -210,6 +233,9 @@ class BoardLabService:
             if failures := verify_signals(BoardGeometry(board),constraints):
                 raise ValueError(' / '.join(failures))
         content = json.loads(self.serialize(board, raw['header']['unavailable_reads']))
+        for field in ('capture_health', 'capture_target', 'measurement_scope', 'timing', 'rule_digest', 'capture_adapter_sha256'):
+            if field in raw['header']:
+                content['header'][field] = raw['header'][field]
         content['candidate'] = {'mirror_id': mirror, 'parent_id': parent, 'operation': operation,
                                 'created_at': now(), 'context': context, 'result': result}
         if merge_parent is not None:
@@ -243,7 +269,7 @@ class BoardLabService:
         identifiers = self.store.save_serialized_batch(_CANDIDATE, serialized)
         rows = [{**trial, 'branch_id': key} for key, (_, trial) in zip(identifiers, candidates, strict=True)]
         return {'state': 'completed' if rows else 'no_candidate', 'mirror_id': mirror, 'parent_id': branch,
-                'source_fingerprint': board.source.source_fingerprint, 'candidates': rows, **result}
+                'source_fingerprint': board.source.source_fingerprint, 'candidates': rows, **result, **limitations(raw['header'])}
 
     def _ancestors(self, mirror, branch):
         parents = {}
@@ -305,7 +331,7 @@ class BoardLabService:
         self._target(mirror, right)
         key = self.store.save_serialized(_CANDIDATE, payload)
         return {'state': 'completed', 'mirror_id': mirror, 'branch_id': key, 'parent_id': left,
-                'merge_parent_id': right, **result}
+                'merge_parent_id': right, **result, **limitations(left_raw['header'])}
 
     async def apply_plan(self, p):
         from .candidates import board_digest, make_plan, replay_plan
@@ -317,6 +343,7 @@ class BoardLabService:
         base, candidate = (read_mirror(self.store.get(item)) for item in (mirror, key))
         if p.get('source_fingerprint') != base.source.source_fingerprint:
             raise ValueError('离线提议需要与镜像一致的源指纹')
+        limits = limitations(self.store.read(mirror, 'header'))
         plan_id = p.get('plan_id')
         if plan_id:
             plan = self.store.get(plan_id, kind=_PLAN)
@@ -332,7 +359,7 @@ class BoardLabService:
             return {'state': 'simulated', 'plan_id': plan_id, 'mirror_id': mirror, 'branch_id': branch,
                     'source_fingerprint': plan['source_fingerprint'], 'backup_sha256': plan['base_sha256'],
                     'readback_sha256': board_digest(replayed), 'checks': plan['candidate_checks'],
-                    'scope': 'local_simulation', 'eda_writes': 0}
+                    'scope': 'local_simulation', 'eda_writes': 0, **limits}
         plan = await asyncio.to_thread(make_plan, base, candidate)
         propose = p.get('propose') is True
         plan.update(mirror_id=mirror, branch_id=branch, review_required=propose)
@@ -342,7 +369,7 @@ class BoardLabService:
         plan_id = self.store.save(_PLAN, plan)
         result = {key: value for key, value in plan.items() if key not in ('edits', 'feature_order')}
         result.update(plan_id=plan_id, state='ready_for_review' if plan['ready_for_review'] else 'blocked',
-                      edit_count=len(plan['edits']))
+                      edit_count=len(plan['edits']), **limits)
         if target:
             proposal = await workbench.create_proposal(
                 kind='board_lab_apply', title='审阅 PCB 离线候选',
@@ -362,6 +389,7 @@ class BoardLabService:
         board = read_mirror(self.store.get(key))
         spatial = await asyncio.to_thread(BoardGeometry, board)
         source = {'mirror_id': mirror, 'branch_id': branch, 'source_fingerprint': board.source.source_fingerprint}
+        source.update(limitations(self.store.read(mirror, 'header')))
         if operation == 'pours':
             return {**source, 'pours': await asyncio.to_thread(inspect_pours, spatial)}
         if operation == 'exchange':
@@ -395,6 +423,10 @@ class BoardLabService:
         context = dict((metadata or {}).get("context", {}))
         manufacturing = p.get('manufacturing_profile') or context.get('manufacturing_profile')
         action = p.get("action", "move" if operation == "place" else "route")
+        health = raw['header'].get('capture_health') or {}
+        if (action == 'match_length' and (p.get('group') or not p.get('nets')) and
+                health.get('sections', {}).get('groups', {}).get('state') == 'missing'):
+            raise ValueError('工程等长组未确认，请补采或明确指定网络')
         if operation == 'route' and action in ('route','via','differential','match_length','clean_routes'):
             settings = self.service.routing_experiments.settings(mirror, baseline)
             dimensions = p.get('via_diameter_mm'), p.get('via_hole_mm')
@@ -411,7 +443,7 @@ class BoardLabService:
             candidate, result = await asyncio.to_thread(evaluate_edit, parent, p, profile_enabled(manufacturing))
             if p.get('preview') or not result['ready']:
                 return {'state':'preview' if result['ready'] else 'blocked', 'mirror_id':mirror,
-                        'branch_id':branch, 'result':result}
+                        'branch_id':branch, 'result':result, **limitations(raw['header'])}
         elif operation == 'repour':
             action = 'repour'
 
@@ -490,7 +522,8 @@ class BoardLabService:
         if active:
             context['signal_constraints'] = active
         if candidate == parent:
-            return {"state": "no_change", "mirror_id": mirror, "branch_id": branch, "result": result}
+            return {"state": "no_change", "mirror_id": mirror, "branch_id": branch, "result": result,
+                    **limitations(raw['header'])}
         payload = await asyncio.to_thread(self._candidate_payload, candidate, raw, mirror, branch, action, result, context)
         denied = self.gate(p)
         if denied:
@@ -498,7 +531,7 @@ class BoardLabService:
         self._target(mirror, branch)
         candidate_id = self.store.save_serialized(_CANDIDATE, payload)
         return {"state": "completed", "mirror_id": mirror, "branch_id": candidate_id,
-                "parent_id": branch, "result": result}
+                "parent_id": branch, "result": result, **limitations(raw['header'])}
 
     async def _local_report(self, key, base, options, prior_key):
         from .drc import check_board
@@ -535,6 +568,7 @@ class BoardLabService:
                    if p.get(name) is not None}
         spatial, report = await self._local_report(key, base, options, prior)
         identifiers = {"mirror_id": mirror, "branch_id": branch, "source_fingerprint": base.source.source_fingerprint}
+        identifiers.update(limitations(self.store.read(mirror, 'header')))
         if operation == "overlay":
             from .layer_view import layer_overlay
             values = await asyncio.to_thread(layer_overlay,spatial,report,p.get('layer'),p['mode'],

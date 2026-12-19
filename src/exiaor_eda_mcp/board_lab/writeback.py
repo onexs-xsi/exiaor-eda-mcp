@@ -7,6 +7,11 @@ from math import isclose
 from ..document_source import content_fingerprint
 from ..pcb_routing_workflows import host_mm
 from ..store import now
+from ..native_scope import TargetChanged, check_target, pin_target
+from .receipts import drc_result, progress, reconcile
+from .assessment import assess, blockers, decision, requires_groups
+from .geometry import geometry_bounds, merge_bounds
+from .review import network_review, review_findings
 from .candidates import changed_features, electrical_regressions, finding_regressions
 from .drc import check_board
 from .manufacturing import fabrication_findings, profile_enabled
@@ -67,7 +72,16 @@ def prepare(base,candidate,profile,signal_constraints=()):
     changes=changed_features(base,candidate,inspect_rebuild=True)
     from .routing_landings import inspect_pad_contacts
     tracks = {uid for uid,(_,feature) in changes.items() if feature and feature.kind=='track'}
-    contacts = [row for row in inspect_pad_contacts(new,track_ids=tracks) if row['weak']] if tracks else []
+    from dataclasses import asdict
+
+    def weak(spatial):
+        return [dict(row, code='pad_contact', severity='warning', nets=[row['net']])
+                for row in inspect_pad_contacts(spatial) if row['weak']]
+
+    weak_after = weak(new)
+    contacts = [row for row in weak_after if row['track_id'] in tracks]
+    checks = dict(local=review_findings(map(asdict,a.findings),map(asdict,b.findings)),
+                  contacts=review_findings(weak(old),weak_after))
     if contacts:
         blockers.append(f'{len(contacts)} 个改动走线接点尚未从焊盘中心引出')
     if signal_constraints:
@@ -75,30 +89,62 @@ def prepare(base,candidate,profile,signal_constraints=()):
         blockers.extend(verify_signals(new,signal_constraints))
     operations=[]
     summary=[]
-    for key,(before,after) in changes.items():
+    fills = {uid:p.boundary_id for board in (base,candidate) for p in board.copper_pours for uid in p.filled_ids}
+    definitions = {f.id:f for f in base.features if f.kind == 'pour'}
+
+    def describe(f, state, action):
+        bounds = merge_bounds(box for shape in f.geometry if (box:=geometry_bounds(shape)))
+        return dict(id=f.id, action=action, state=state, kind=f.kind, net=f.net, layers=list(f.layers),
+                    layer=', '.join(f.layers), operations=0, bounds_mm=bounds, at_mm=f.anchor_mm)
+
+    for offset,(key,(before,after)) in enumerate(changes.items()):
+
         feature=after or before
-        if feature.kind=='poured': continue
-        if (before and before.locked) or feature.locked:
-            blockers.append(f'{key} · 图元已锁定'); continue
+        state,action = ('modified','修改') if before and after else ('added','新增') if after else ('removed','删除')
+        row = describe(feature, state, action)
+        row.update(diff_offset=offset, old_net=before.net if before else None)
+        summary.append(row)
+        start = len(operations)
         try:
+            if feature.kind == 'poured':
+                boundary = fills.get(key)
+                if not boundary or boundary not in definitions or boundary not in base.source.object_ids:
+                    raise ValueError('实填图形缺少可重铺的原生边界')
+                row.update(via_rebuild=boundary)
+                continue
+            if (before and before.locked) or feature.locked:
+                raise ValueError('图元已锁定')
             first=pieces(before,base) if before else []
             last=pieces(after,base) if after else []
             native=base.source.object_ids.get(key) if before else None
             if before and (not native or len(first)!=1):
                 raise ValueError('原生对象身份或形状不完整')
-        except (ValueError,KeyError) as error:
-            blockers.append(f'{key} · {error}'); continue
-        action='修改' if first and last else '新增' if last else '移除'
-        summary.append(dict(id=key,action=action,kind=feature.kind,net=feature.net,layer=', '.join(feature.layers)))
+        except (ValueError,KeyError,TypeError) as error:
+            row['reason'] = str(error)
+            blockers.append(f'{key} · {error}')
+            continue
         if len(first)==len(last)==1 and first[0][0]==last[0][0]:
             operations.append(dict(action='modify',kind=last[0][0],id=native,props=last[0][1],local_id=key))
         else:
             if first: operations.append(dict(action='delete',kind=first[0][0],id=native,local_id=key))
             for kind,props in last: operations.append(dict(action='create',kind=kind,props=props,local_id=key))
+        row['operations'] = len(operations)-start
     if not operations: blockers.append('没有可写回的走线或通孔变更')
     pours=[base.source.object_ids[p.boundary_id] for p in base.copper_pours if p.boundary_id in base.source.object_ids]
     if len(pours)!=len(base.copper_pours): blockers.append('有铺铜定义缺少宿主身份')
-    return dict(centered_pad_policy=1,ready=not blockers,blockers=blockers,changes=summary,edit_count=len(operations),operations=operations,
+    rebuilds = []
+    for pour in base.copper_pours:
+        boundary = definitions.get(pour.boundary_id)
+        if boundary is None:
+            blockers.append(f'{pour.boundary_id} · 未找到铺铜边界')
+            continue
+        row = describe(boundary, 'rebuild', '重铺')
+        if pour.boundary_id not in base.source.object_ids:
+            row['reason'] = '缺少原生边界身份'
+        rebuilds.append(row)
+    return dict(centered_pad_policy=1,ready=not blockers,blockers=blockers,changes=summary,
+                change_count=len(summary), network_changes=network_review(summary,rebuilds),
+                rebuilds=rebuilds, review_checks=checks, edit_count=len(operations),operations=operations,
                 source_fingerprint=base.source.source_fingerprint,project_id=base.source.project_id,document_id=base.source.document_id,
                 board_name=base.source.name,layers={l.id:base.source.layer_ids.get(l.id) for l in base.layers if l.copper_index is not None},
                 native_pours=pours,regressions=regressions)
@@ -187,9 +233,14 @@ class NativeWriteback:
         base,board=(read_mirror(self.store.get(k)) for k in (mirror,key))
         plan=await asyncio.to_thread(prepare,base,board,meta.get('context',{}).get('manufacturing_profile'),
                                      meta.get('context',{}).get('signal_constraints',[]))
-        plan.update(mirror_id=mirror,branch_id=branch)
+        header = self.lab.header(mirror)
+        plan['blockers'].extend(blockers(header, meta.get('context')))
+        plan.update(mirror_id=mirror, branch_id=branch, capture_target=header.get('capture_target'),
+                    ready=not plan['blockers'], capture_health=header.get('capture_health'),
+                    requires_groups=requires_groups(meta.get('context')))
         key=self.store.save(PLAN,plan)
-        return {k:v for k,v in plan.items() if k!='operations'} | {'plan_id':key,'scope':'native_copper'}
+        return {k:v for k,v in plan.items() if k!='operations'} | {'plan_id':key,'scope':'native_copper',
+                'state':'planned' if plan['ready'] else 'blocked', **decision('planned' if plan['ready'] else 'blocked',ready=plan['ready'])}
 
     async def _check_legacy_plan(self,plan):
         if plan.get('centered_pad_policy')==1:
@@ -202,27 +253,65 @@ class NativeWriteback:
         if not checked['ready'] or checked['operations']!=plan['operations']:
             raise ValueError('请重新审阅历史提议 · '+' / '.join(checked['blockers'] or ['铜操作发生变化']))
 
+    async def _live(self, plan, target, p, *, expected=None, restoring=False):
+        if target != plan.get('capture_target') or not target or target.get('document_type') != 3:
+            raise TargetChanged('原目标凭据不可用，请重新采集并审阅')
+        check_target(self.service, target, writing=True)
+        self.service.assert_no_host_block(target['session'], target['project_id'], target['document_id'], OP)
+        with pin_target(self.service, target, writing=True):
+            capture = await capture_open_board(self.service, p, bound=target)
+            board = await asyncio.to_thread(decode_mirror, capture)
+            check_target(self.service, target, writing=True)
+        physical = {l.id: board.source.layer_ids.get(l.id) for l in board.layers if l.copper_index is not None}
+        if (physical != plan['layers'] or capture['native']['copper_layers'] != len(physical)
+                or expected is not None and board.source.source_fingerprint != expected):
+            raise TargetChanged('原板内容或铜层映射已变化，请重新采集和审阅')
+        if not restoring:
+            health = assess(board, capture)
+            reasons = blockers(dict(capture_health=health, capture_target=target),
+                               {'requires_groups': plan.get('requires_groups')})
+            if reasons:
+                raise ValueError('现场证据不完整 · ' + ' / '.join(reasons))
+        return board
+
+    def _approval_focus(self, target):
+        check_target(self.service, target, writing=True)
+        return self.service.extensions[target['session']].get('focus_id')
+
+    def _check_approval(self, record):
+        if self._approval_focus(record['target']) != record.get('focus_id'):
+            raise TargetChanged('审批期间原标签曾离开或重新打开，请重新审阅')
+
     async def propose(self,p):
         plan_id=p['plan_id']
         plan=self.store.get(plan_id,kind=PLAN)
         for k in ('mirror_id','branch_id','project_id','document_id'):
             if not p.get(k) or p[k]!=plan[k]: raise ValueError('写回目标和已审阅版本不一致')
         await self._check_legacy_plan(plan)
+        if not plan.get('capture_health'):
+            raise TargetChanged('该清单缺少采集证据，请重新采集并审阅')
         if not plan['ready'] or p.get('session') not in self.service.extensions:
             raise ValueError('写回尚未满足条件，或 EDA 已断开')
         existing=self.record(plan_id)
-        if existing: return existing
+        if existing: return self.status(p)
         registry=self.service.workbench_registry
         wid=registry.resolve_workbench(p.get('workbench_id'))
-        target={k:p[k] for k in ('session','project_id','document_id')}
+        target = plan.get('capture_target')
+        if not target or target.get('session') != p['session']:
+            raise TargetChanged('请重新采集原窗口中的 PCB，并重新审阅')
+        await self._live(plan, target, target, expected=plan['source_fingerprint'])
+        if self.record(plan_id):
+            return self.status(p)
+        focus = self._approval_focus(target)
         proposal=await registry.create_proposal(kind='board_lab_native_write',title='批准并写回嘉立创 PCB',
-            summary=f"{plan['board_name']} · 候选 {plan['branch_id'][:7]} · {plan['edit_count']} 项 · 源 {plan['source_fingerprint'][:12]}",
+            summary=f"{plan['board_name']} · 候选 {plan['branch_id'][:7]} · {plan['edit_count']} 项 · 窗口 {target['instance_id'][:8]} · 标签 {target['tab_id']} · 源 {plan['source_fingerprint'][:12]}",
             payload={**target,'scope':'native_copper','branch_id':plan['branch_id']},
             plan_id=plan_id,caller=p.get('_client') or {},workbench_id=wid)
         record=dict(plan_id=plan_id,state='awaiting_approval',proposal_id=proposal['proposal_id'],workbench_id=wid,
-                    target=target,mirror_id=plan['mirror_id'],branch_id=plan['branch_id'])
+                    target=target,focus_id=focus,mirror_id=plan['mirror_id'],branch_id=plan['branch_id'],
+                    edit_count=plan['edit_count'], source_fingerprint=plan['source_fingerprint'])
         self.save(plan_id,record)
-        return record
+        return self.status(p)
 
     async def recovery(self,p):
         source=self.status({'plan_id':p['plan_id']})
@@ -233,27 +322,54 @@ class NativeWriteback:
         if target.get('session') not in self.service.extensions: raise ValueError('请连接原写回目标')
         registry=self.service.workbench_registry
         wid=registry.resolve_workbench(p.get('workbench_id'))
-        current=await self.service.workflows.capture({**target,'kind':'pcb'})
-        identity=current.get('document') or {}
-        if identity.get('id')!=target['document_id'] or identity.get('project_id')!=target['project_id']:
-            raise ValueError('恢复目标与当前打开的 PCB 不匹配')
+        plan = self.store.get(p['plan_id'], kind=PLAN)
+        live = await self._live(plan, target, target, restoring=True)
+        with pin_target(self.service, target, writing=True):
+            current = await self.service.workflows.capture({**target,'kind':'pcb'})
+        if current['fingerprint'] != live.source.source_fingerprint:
+            raise TargetChanged('恢复预览期间源板变化')
+        old = self.store.get(source['backup_id'], kind='document-backup')
+        if old['fingerprint'] != plan['source_fingerprint']:
+            raise ValueError('写前备份与原提议指纹不同')
+        def inventory(snapshot):
+            return Counter((row['type'], row.get('id'), json.dumps(row.get('properties'),sort_keys=True))
+                           for row in snapshot['records'])
+        initial, present = inventory(old), inventory(current)
+        delta = dict(removed_or_modified=sum((present-initial).values()),
+                     restored_or_modified=sum((initial-present).values()))
         data=dict(recovery_of=p['plan_id'],backup_id=source['backup_id'],expected_fingerprint=current['fingerprint'],
+                  restore_delta=delta, focus_id=self._approval_focus(target), source_fingerprint=plan['source_fingerprint'],
                   mirror_id=p['mirror_id'],branch_id=p['branch_id'],target=target,workbench_id=wid)
         key=self.store.save('board-lab-restore-review',data)
         proposal=await registry.create_proposal(kind='board_lab_native_restore',title='恢复 PCB 写前备份',
-            summary=f"将整板恢复到备份 {source['backup_id'][:12]} · 目标 {target['document_id']} · 当前指纹 {current['fingerprint'][:12]}",
+            summary=(f"整板覆盖 · 将再次备份当前版本 · 移除或改写 {delta['removed_or_modified']} 条，"
+                     f"恢复或改写 {delta['restored_or_modified']} 条 · 备份 {source['backup_id'][:12]} · "
+                     f"窗口 {target['instance_id'][:8]} · 标签 {target['tab_id']} · 当前 {current['fingerprint'][:12]}"),
             payload={**target,'scope':'restore_board'},plan_id=key,caller=p.get('_client') or {},workbench_id=wid)
         record={**data,'plan_id':key,'proposal_id':proposal['proposal_id'],'state':'awaiting_approval','edit_count':1}
         self.save(key,record)
-        return record
+        return self.status({'plan_id':key})
 
-    def decide(self,proposal,decision,source_window):
+    async def decide(self,proposal,decision,source_window):
         key=proposal['plan_id']; r=self.record(key)
         if not source_window or source_window!=r.get('workbench_id') or proposal['proposal_id']!=r.get('proposal_id'):
             raise ValueError('写回批准必须来自审阅该清单的工作台')
-        if r['state']!='awaiting_approval': return
+        if r['state']!='awaiting_approval': return 'invalidated'
         if decision=='rejected':
             self.save(key,{**r,'state':'rejected'}); return
+        try:
+            self._check_approval(r)
+            plan = self.store.get(r.get('recovery_of') or key, kind=PLAN)
+            await self._live(plan, r['target'], r['target'], restoring=bool(r.get('recovery_of')),
+                             expected=r.get('expected_fingerprint') or r['source_fingerprint'])
+            self._check_approval(r)
+        except (ValueError, RuntimeError, OSError, TimeoutError) as error:
+            if self.record(key) == r:
+                self.save(key, {**r,'state':'invalidated','error':str(error)})
+            return 'invalidated'
+        # A concurrent rejection or another approval may have won during the read.
+        if self.record(key) != r or not self.service.feature_enabled('board_lab'):
+            return 'invalidated'
         p={**r['target'],'plan_id':key,'proposal_id':r['proposal_id']}
         try:
             job=self.service.jobs.submit(RESTORE if r.get('recovery_of') else OP,p,{'id':source_window,'name':'PCB 写回审阅'})
@@ -262,148 +378,195 @@ class NativeWriteback:
             raise
         self.save(key,{**r,'state':'queued','job_id':job['job_id']})
 
+    async def read_status(self, p):
+        await reconcile(self, self.record(p['plan_id']))
+        return self.status(p)
+
     def status(self,p):
         r=self.record(p['plan_id'])
         if not r:
             plan=self.store.get(p['plan_id'],kind=PLAN)
-            return dict(plan_id=p['plan_id'],state='planned',applied_count=0,edit_count=plan['edit_count'],
+            ready = bool(plan['ready'] and plan.get('capture_target') and plan.get('capture_health'))
+            state = 'planned' if ready else 'blocked'
+            return dict(plan_id=p['plan_id'],state=state,result_state=state,execution_state='not_started',ready=ready,applied_count=0,edit_count=plan['edit_count'],
+                        **decision(state, ready=ready),
                         mirror_id=plan['mirror_id'],branch_id=plan['branch_id'])
-        if r.get('job_id') and r['state'] in ('queued','writing'):
-            job=self.store.job(r['job_id'])
+        job = self.store.job(r['job_id']) if r.get('job_id') else {}
+        if job and r['state'] in ('queued','writing'):
             if job.get('state') in ('interrupted','failed','cancelled'):
-                r={**r,'state':'needs_review' if r.get('backup_id') else job['state'],'error':job.get('error')}
-        return {k:v for k,v in r.items() if k!='applied'} | {'applied_count':r.get('applied_count',len(r.get('applied',())))}
+                uncertain = r.get('pending') or r.get('backup_id') or r.get('before_restore_backup')
+                r.update(state='needs_review' if uncertain else job['state'],
+                         error=job.get('error') or '任务已中断，未自动重放，请核对原请求')
+                self.save(p['plan_id'], r)
+        if r.get('job_id'):
+            r['operation_counts'] = progress(self, r)
+        return ({k:v for k,v in r.items() if k!='applied'} |
+                {'applied_count':r.get('applied_count',len(r.get('applied',()))),
+                 'execution_state':job.get('state','not_started'), 'result_state':r['state']} |
+                decision(r['state'], reason=r.get('error')))
 
-    def history(self,p):
+    async def history(self,p):
         self.lab._target(p['mirror_id'],p.get('branch_id'))
         rows=self.store.db.execute("""SELECT plan_id FROM board_lab_writebacks
             WHERE json_extract(value,'$.mirror_id')=? AND json_extract(value,'$.branch_id') IS ?
             ORDER BY rowid DESC LIMIT 30""",(p['mirror_id'],p.get('branch_id')))
-        return {'items':[self.status({'plan_id':key}) for key, in rows]}
+        return {'items':[await self.read_status({'plan_id':key}) for key, in rows.fetchall()]}
 
-    async def restore(self,p):
-        key=p['plan_id']
-        r=self.record(key)
-        if (not r.get('recovery_of') or r.get('state')!='queued' or not p.get('_job_id') or r.get('job_id')!=p['_job_id']
-                or any(p.get(k)!=v for k,v in r['target'].items())):
-            raise ValueError('恢复操作缺少匹配的工作台批准')
-        journal={**r,'state':'writing','started':now(),'applied_count':0}
-        self.save(key,journal)
-        target={**p,'kind':'pcb'}
-        try:
-            backup=await self.service.workflows.backup(target)
-            if backup['fingerprint']!=r['expected_fingerprint']: raise ValueError('批准后 PCB 已变化，请重新核对')
-            journal.update(before_restore_backup=backup['backup_id'],pending={'action':'restore'})
-            self.save(key,journal)
-            receipt=await self.service.workflows.restore({**target,'expected_fingerprint':r['expected_fingerprint'],'backup_id':r['backup_id']})
-            snapshot=await self.service.workflows.capture(target)
-            original=self.store.get(r['recovery_of'],kind=PLAN)
-            if snapshot['fingerprint']!=original['source_fingerprint']: raise ValueError('恢复后指纹与写前板不同')
-            journal.update(state='restored',restore_receipt=receipt,after_fingerprint=snapshot['fingerprint'],applied_count=1,pending=None)
-        except Exception as error:
-            journal.update(state='needs_review' if journal.get('pending') else 'failed',error=str(error))
-        journal['finished']=now()
-        journal['artifact_id']=self.store.save('board-lab-native-recovery',journal)
-        self.save(key,journal)
-        return journal
+    async def _run(self, p, restoring):
+        key = p['plan_id']
+        record = self.record(key)
+        if (not record or record['state'] != 'queued' or not p.get('_job_id')
+                or p['_job_id'] != record.get('job_id') or p.get('proposal_id') != record.get('proposal_id')
+                or bool(record.get('recovery_of')) != restoring
+                or any(p.get(k) != v for k, v in record['target'].items())):
+            raise ValueError('写回或恢复缺少匹配的单次工作台批准')
+        journal = {**record, 'state':'writing', 'started':now(), 'applied_count':0,
+                   'requests':{}, 'save_confirmed':False, 'persistence_verified':False}
+        self.save(key, journal)
 
-    async def execute(self,p):
-        key=p['plan_id']
-        r=self.record(key)
-        if (r.get('state')!='queued' or not p.get('_job_id') or r.get('job_id')!=p['_job_id']
-                or any(p.get(k)!=v for k,v in r['target'].items())):
-            raise ValueError('本次写回缺少匹配的单次工作台批准')
-        plan=self.store.get(key,kind=PLAN)
-        wf=self.service.workflows
-        p={**p,'kind':'pcb'}
-        applied=[]
-        journal={**r,'state':'writing','applied_count':0,'edit_count':plan['edit_count'],'started':now()}
-        self.save(key,journal)
+        def dispatch(request_id, path):
+            self._check_approval(record)
+            pending = journal.get('pending')
+            if not pending:
+                raise ValueError('原生操作缺少已审阅的阶段')
+            pending.update(request_id=request_id, path=path)
+            if 'index' not in pending:
+                journal['requests'][pending['action']] = request_id
+            self.save(key, journal)
+            return dict(plan_id=key, native_phase=pending['action'], operation_index=pending.get('index'),
+                        tab_id=record['target']['tab_id'], native_job_id=record['job_id'])
+
+        applied = []
         try:
-            await self._check_legacy_plan(plan)
-            before=await wf.capture(p)
-            if before['fingerprint']!=plan['source_fingerprint']:
-                raise ValueError('源指纹已变化，请重新采集和审阅')
-            count=await wf.api(p,'pcb_Layer.getTheNumberOfCopperLayers')
-            if count!=len(plan['layers']): raise ValueError('铜层数变化')
-            capture=await capture_open_board(self.service,p)
-            live=await asyncio.to_thread(decode_mirror,capture)
-            layers={l.id:live.source.layer_ids.get(l.id) for l in live.layers if l.copper_index is not None}
-            if layers!=plan['layers'] or live.source.source_fingerprint!=plan['source_fingerprint']:
-                raise ValueError('源版本或物理层映射已变化')
-            native_before=await wf.pcb_drc(p)
-            if (not native_before.get('complete') or not native_before.get('current_state_verified')
-                    or native_before.get('after_fingerprint')!=plan['source_fingerprint']):
-                raise ValueError('原生 DRC 基线不完整')
-            backup=await wf.backup(p)
-            if backup['fingerprint']!=plan['source_fingerprint']: raise ValueError('备份指纹与批准清单不同')
-            journal.update(backup_id=backup['backup_id'],native_before=native_before)
-            self.save(key,journal)
-            occupied={row['id'] for row in before['records'] if isinstance(row.get('id'),str)}
-            for i,op in enumerate(plan['operations']):
-                self.service.jobs.checkpoint(p['_job_id'],stage='board-lab:native-write',completed=i,total=plan['edit_count'])
-                journal['pending']={'index':i,'action':op['action'],'id':op.get('id'),'local_id':op['local_id']}
-                self.save(key,journal)
-                method='pcb_Primitive'+op['kind']+'.'+op['action']
-                if op['action']=='delete':
-                    if await wf.api(p,method,[op['id']]) is not True: raise ValueError('原生移除结果未确认')
-                    uid=op['id']
+            self._check_approval(record)
+            with pin_target(self.service, record['target'], writing=True, journal=dispatch):
+                if restoring:
+                    await self._restore(p, journal)
                 else:
-                    args=[op['props'][k] for k in CREATE_FIELDS[op['kind']]] if op['action']=='create' else [op['id'],op['props']]
-                    result=await wf.api(p,method,args)
-                    uid=result.get('PrimitiveId') if isinstance(result,dict) else None
-                    if not uid or op['action']=='modify' and uid!=op['id']: raise ValueError('宿主未返回预期的图元身份')
-                if op['action']=='create':
-                    if uid in occupied: raise ValueError('宿主复用了已有图元身份，请核对备份与当前 PCB')
-                    occupied.add(uid)
-                result={'id':uid,'action':op['action'],'kind':op['kind'],'index':i}
-                applied.append(result)
-                journal.pop('pending')
-                journal['applied_count']=len(applied)
-                with self.store.db:
-                    self.store.db.execute('INSERT INTO board_lab_writeback_ops VALUES (?,?,?)',(key,i,json.dumps(result)))
-                    self.store.db.execute('UPDATE board_lab_writebacks SET value=? WHERE plan_id=?',
-                                          (json.dumps(journal,ensure_ascii=False),key))
-            if plan['native_pours']:
-                journal['pending']={'action':'repour'}
-                self.save(key,journal)
-                rebuilt=await wf.api(p,'pcb_PrimitivePour.rebuildCopperRegions',[plan['native_pours']])
-                if not isinstance(rebuilt,list): raise ValueError('宿主重铺结果未知')
-            journal['pending']={'action':'save'}
-            self.save(key,journal)
-            if await wf.api(p,'pcb_Document.save') is not True: raise ValueError('宿主未确认文件保存')
-            after=await wf.capture(p)
-            await asyncio.to_thread(verify_native,before,after,plan['operations'],applied,plan['native_pours'])
-            readback=await asyncio.to_thread(decode_mirror,await capture_open_board(self.service,p))
-            if readback.source.source_fingerprint!=after['fingerprint']: raise ValueError('保存与读回期间 PCB 已变化')
-            candidate=read_mirror(self.store.get(plan['branch_id']))
-            def signature(board):
-                spatial=BoardGeometry(board)
-                nets=[n.name for n in board.nets if len(n.pad_ids)>1]
-                groups=connectivity(spatial,nets)
-                # Compare pad membership, not host-generated IDs of new copper.
-                return {n:sorted(island.pads for island in parts) for n,parts in groups.items()}
-            journal['pour_readback']=pour_readback(candidate,readback)
-            left,right=await asyncio.to_thread(lambda:(signature(candidate),signature(readback)))
-            if left!=right: raise ValueError('原生读回后的焊盘连通分组与候选不同')
-            native=await wf.pcb_drc(p)
-            journal.update(native_drc=native,after_fingerprint=after['fingerprint'])
-            if not native.get('current_state_verified') or not native.get('complete'):
-                raise ValueError('保存后的原生 DRC 结果不完整')
-            if native.get('after_fingerprint')!=after['fingerprint']: raise ValueError('原生 DRC 返回了另一版 PCB')
-            fields=('fatal_errors','errors','warnings','infos','total_count')
-            journal['native_delta']={k:native[k]-native_before[k] for k in fields
-                                      if type(native.get(k)) is int and type(native_before.get(k)) is int}
-            state='written_needs_review' if native.get('requires_attention') or journal['pour_readback']['requires_review'] else 'verified'
-            journal.update(state=state,pending=None)
+                    await self._execute(p, journal, applied)
         except asyncio.CancelledError:
-            journal.update(state='needs_review' if journal.get('pending') or applied else 'cancelled',error='写回任务已中断')
-            self.save(key,journal)
+            journal.update(state='needs_review' if journal.get('pending') or applied else 'cancelled',
+                           error='原生任务已中断，请核对原始回执')
+            self._finish(key, journal, applied)
             raise
         except Exception as error:
-            journal.update(state='needs_review' if journal.get('pending') or applied else 'failed',error=str(error))
-        journal['finished']=now()
-        result_id=self.store.save('board-lab-native-receipt',{**journal,'applied':applied})
-        journal['artifact_id']=result_id
-        self.save(key,journal)
+            state = ('needs_review' if journal.get('pending') or applied else
+                     'invalidated' if isinstance(error, TargetChanged) else 'failed')
+            journal.update(state=state, error=str(error))
+        return self._finish(key, journal, applied)
+
+    def _finish(self, key, journal, applied):
+        journal.update(finished=now(), **decision(journal['state'], reason=journal.get('error')))
+        kind = 'board-lab-native-recovery' if journal.get('recovery_of') else 'board-lab-native-receipt'
+        journal['artifact_id'] = self.store.save(kind, {**journal, 'applied':applied})
+        self.save(key, journal)
         return journal
+
+    async def restore(self, p):
+        return await self._run(p, True)
+
+    async def execute(self, p):
+        return await self._run(p, False)
+
+    async def _restore(self, p, journal):
+        key, r = p['plan_id'], journal
+        target = {**p, 'kind':'pcb'}
+        original = self.store.get(r['recovery_of'], kind=PLAN)
+        await self._live(original, r['target'], target, expected=r['expected_fingerprint'], restoring=True)
+        backup=await self.service.workflows.backup(target)
+        if backup['fingerprint']!=r['expected_fingerprint']: raise ValueError('批准后 PCB 已变化，请重新核对')
+        journal.update(before_restore_backup=backup['backup_id'],pending={'action':'restore'})
+        self.save(key,journal)
+        receipt=await self.service.workflows.restore({**target,'expected_fingerprint':r['expected_fingerprint'],'backup_id':r['backup_id']})
+        snapshot=await self.service.workflows.capture(target)
+        if receipt.get('state') != 'completed':
+            raise ValueError('整板恢复返回结果未确认')
+        if snapshot['fingerprint']!=original['source_fingerprint']: raise ValueError('恢复后指纹与写前板不同')
+        journal.update(state='restored',restore_receipt=receipt,after_fingerprint=snapshot['fingerprint'],
+                       editor_readback_verified=True, applied_count=1,pending=None)
+
+    async def _execute(self, p, journal, applied):
+        key = p['plan_id']
+        plan = self.store.get(key,kind=PLAN)
+        wf = self.service.workflows
+        p = {**p, 'kind':'pcb'}
+        if not plan['ready']:
+            raise ValueError('清单尚未就绪')
+        await self._live(plan, journal['target'], p, expected=plan['source_fingerprint'])
+        await self._check_legacy_plan(plan)
+        before=await wf.capture(p)
+        if before['fingerprint']!=plan['source_fingerprint']:
+            raise ValueError('源指纹已变化，请重新采集和审阅')
+        journal['pending'] = dict(action='drc_before')
+        self.save(key, journal)
+        native_before=await wf.pcb_drc(p)
+        journal['native_before'] = native_before
+        self.save(key, journal)
+        if (not native_before.get('complete') or not native_before.get('current_state_verified')
+                or native_before.get('after_fingerprint')!=plan['source_fingerprint']):
+            raise ValueError('原生 DRC 基线不完整')
+        journal['pending'] = None
+        backup=await wf.backup(p)
+        if backup['fingerprint']!=plan['source_fingerprint']: raise ValueError('备份指纹与批准清单不同')
+        journal.update(backup_id=backup['backup_id'],native_before=native_before)
+        self.save(key,journal)
+        occupied={row['id'] for row in before['records'] if isinstance(row.get('id'),str)}
+        for i,op in enumerate(plan['operations']):
+            self.service.jobs.checkpoint(p['_job_id'],stage='board-lab:native-write',completed=i,total=plan['edit_count'])
+            journal['pending']={'index':i,'action':op['action'],'id':op.get('id'),'local_id':op['local_id']}
+            self.save(key,journal)
+            method='pcb_Primitive'+op['kind']+'.'+op['action']
+            if op['action']=='delete':
+                if await wf.api(p,method,[op['id']]) is not True: raise ValueError('原生移除结果未确认')
+                uid=op['id']
+            else:
+                args=[op['props'][k] for k in CREATE_FIELDS[op['kind']]] if op['action']=='create' else [op['id'],op['props']]
+                result=await wf.api(p,method,args)
+                uid=result.get('PrimitiveId') if isinstance(result,dict) else None
+                if not uid or op['action']=='modify' and uid!=op['id']: raise ValueError('宿主未返回预期的图元身份')
+            if op['action']=='create':
+                if uid in occupied: raise ValueError('宿主复用了已有图元身份，请核对备份与当前 PCB')
+                occupied.add(uid)
+            result={'id':uid,'action':op['action'],'kind':op['kind'],'index':i,
+                    'local_id':op['local_id'],'request_id':journal['pending'].get('request_id')}
+            applied.append(result)
+            journal.pop('pending')
+            journal['applied_count']=len(applied)
+            with self.store.db:
+                self.store.db.execute('INSERT INTO board_lab_writeback_ops VALUES (?,?,?)',(key,i,json.dumps(result)))
+                self.store.db.execute('UPDATE board_lab_writebacks SET value=? WHERE plan_id=?',
+                                      (json.dumps(journal,ensure_ascii=False),key))
+        if plan['native_pours']:
+            journal['pending']={'action':'repour'}
+            self.save(key,journal)
+            rebuilt=await wf.api(p,'pcb_PrimitivePour.rebuildCopperRegions',[plan['native_pours']])
+            if not isinstance(rebuilt,list): raise ValueError('宿主重铺结果未知')
+        journal['pending']={'action':'save'}
+        self.save(key,journal)
+        if await wf.api(p,'pcb_Document.save') is not True: raise ValueError('宿主未确认文件保存')
+        journal.update(save_confirmed=True, pending=None)
+        self.save(key, journal)
+        after=await wf.capture(p)
+        journal['after_fingerprint'] = after['fingerprint']
+        self.save(key, journal)
+        await asyncio.to_thread(verify_native,before,after,plan['operations'],applied,plan['native_pours'])
+        readback=await self._live(plan, journal['target'], p, expected=after['fingerprint'])
+        if readback.source.source_fingerprint!=after['fingerprint']: raise ValueError('保存与读回期间 PCB 已变化')
+        candidate=read_mirror(self.store.get(plan['branch_id']))
+        def signature(board):
+            spatial=BoardGeometry(board)
+            nets=[n.name for n in board.nets if len(n.pad_ids)>1]
+            groups=connectivity(spatial,nets)
+            # Compare pad membership, not host-generated IDs of new copper.
+            return {n:sorted(island.pads for island in parts) for n,parts in groups.items()}
+        journal['pour_readback']=pour_readback(candidate,readback)
+        left,right=await asyncio.to_thread(lambda:(signature(candidate),signature(readback)))
+        if left!=right: raise ValueError('原生读回后的焊盘连通分组与候选不同')
+        journal.update(editor_readback_verified=True,pending=dict(action='drc_after'))
+        self.save(key, journal)
+        native=await wf.pcb_drc(p)
+        journal.update(native_drc=native,after_fingerprint=after['fingerprint'])
+        if not native.get('current_state_verified') or not native.get('complete'):
+            raise ValueError('保存后的原生 DRC 结果不完整')
+        if native.get('after_fingerprint')!=after['fingerprint']: raise ValueError('原生 DRC 返回了另一版 PCB')
+        drc_result(journal, native)

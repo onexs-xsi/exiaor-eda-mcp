@@ -22,12 +22,23 @@ _MODES = {'short_simple':'优先短网','untried':'试未覆盖网络','pad_esca
           'large_window':'扩大绕行区域','partial_links':'接通部分焊盘组','fine_grid':'细网格',
           'cross_layer':'核对跨层通孔','hard_nets':'复查难走网络','shorten':'尝试缩短走线','final_pass':'最终细化',
           'center_contacts':'重接焊盘中心'}
-_REASONS = {'layer_transition_required':'需要跨层','no_route_layer':'缺少可布层',
+_REASONS = {'pad_layer_disabled':'焊盘所在层不可布线','layer_transition_required':'需要跨层','no_route_layer':'缺少可布层',
             'pair_required':'需成对布线','clearance_or_copper':'净空或铜皮阻塞','pad_escape':'焊盘逃逸受阻',
             'time_budget':'用完时限','via_clearance':'通孔净空不足','grid_capacity':'网格容量不足',
             'input_coverage_or_policy':'覆盖或规则不可用','connectivity':'连接未闭合','no_legal_path':'无合规路径',
             'pour_area_guard':'实填面积受保护','pour_connectivity_guard':'参考平面连通受保护',
             'weak_pad_contact':'走线擦边'}
+
+
+def failure_text(failure):
+    def location(xy):
+        return f"({xy[0]:.3f}, {xy[1]:.3f})" if xy else '位置未知'
+    point=location(failure['at_mm'])
+    if failure.get('end_mm'):
+        point+=' → '+location(failure['end_mm'])
+    reason=_REASONS.get(failure['reason'],'试验未留存')
+    layer=', '.join(failure.get('layers') or ()) or '层未知'
+    return f"{failure['net']} · {reason} · {layer} · {point} mm · {failure['suggestion']} ({failure['parameter']})"
 
 
 def _select(name, options, selected=None):
@@ -208,6 +219,8 @@ class RoutingPanel(QWidget):
 
     def set_board(self, header):
         if self.mirror == header.get('mirror_id'):
+            # A new view invalidates outstanding reads, even for a sibling branch.
+            self.refresh()
             return
         self.mirror = header.get('mirror_id')
         self.layers = header.get('layers', ())
@@ -470,6 +483,8 @@ class RoutingPanel(QWidget):
             item.setToolTip(' · '.join(v for v in (mode,'焊盘未居中 '+contact,f"尝试 {row.get('attempted_nets','—')} 个网络",
                                                   f"新增 DRC 错误 {row.get('new_drc_errors',0)}",findings,'、'.join(row['problem_nets']),
                                                   f'新增制板问题 {manufacture} 项' if manufacture else '') if v))
+            if row.get('network_failures'):
+                item.setToolTip(item.toolTip()+'\n'+'\n'.join(failure_text(r) for r in row['network_failures']))
             item.setData(Qt.ItemDataRole.UserRole,{'round':row['round'],'branch_id':row['best_branch_id'],'state':row['state']})
             if selection==row['round']:
                 self.history.setCurrentItem(item)

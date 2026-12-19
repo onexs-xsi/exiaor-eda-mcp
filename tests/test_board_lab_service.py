@@ -94,7 +94,8 @@ class Host:
         if action == "documents.ready":
             return {"current": self.service.extensions[session]["document"]}
         if action == "api.read_batch":
-            return {"results": [{"ok": True, "result": None} for _ in p["calls"]]}
+            return {"results": [{"ok": True, "result": dict(minX=-100, minY=-50, maxX=100, maxY=50)}
+                                for _ in p["calls"]]}
         assert action == "api.call"
         path = p["path"]
         assert path.split(".")[-1].startswith(("get", "is"))

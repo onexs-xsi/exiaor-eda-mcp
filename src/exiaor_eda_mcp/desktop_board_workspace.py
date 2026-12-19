@@ -2,7 +2,7 @@
 from PySide6.QtCore import QEvent, QObject, QSize, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget, QToolButton, QMenu,
 )
 
 from .desktop_widgets import button, label, native_icon
@@ -79,6 +79,13 @@ class BoardWorkspace(QObject):
         for widget in (page.feedback, page.measurement):
             widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             status.addWidget(widget, 1)
+        self.status = QToolButton()
+        self.status.setObjectName("boardAction")
+        self.status.setAccessibleName("后台、EDA 窗口、原板与写回状态")
+        self.status.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.status.setMenu(QMenu(self.status))
+        self.status.menu().aboutToShow.connect(self.status_details)
+        status.addWidget(self.status)
         self.timeline = action("时间线", "route", lambda: self._toggle_bottom(s.history_tab, s.open_history))
         self.monitor = action("运行监测", "pulse", lambda: self._toggle_bottom(s.resource_tab, s.resources))
         status.addWidget(self.timeline)
@@ -225,6 +232,47 @@ class BoardWorkspace(QObject):
             if s.panel.currentWidget() is not s.resource_tab:
                 self.close_panel()
         self._position()
+
+    def show_status(self, state):
+        items = ('后台在线' if state['backend'] else '后台断开',
+                 'EDA 可见' if state['window_visible'] else 'EDA 未确认',
+                 state['target'] if state['target_available'] else '目标' + state['target'],
+                 '可提交' if state['can_submit'] else '暂缓提交')
+        self.status.setText('  '.join(items))
+        lines = ['本地后台  ' + ('可用' if state['backend'] else '断开，保留已载入画板'),
+                 'EDA 窗口  ' + ('可见' if state['window_visible'] else '未确认'),
+                 '原板目标  ' + state['target'], '写回审批  ' + state['reason']]
+        self.status.setToolTip('\n'.join(lines))
+        self.status.setAccessibleDescription(self.status.toolTip())
+
+    def status_details(self):
+        menu = self.status.menu()
+        menu.clear()
+        for line in self.status.toolTip().splitlines():
+            menu.addAction(line).setEnabled(False)
+        p = self.page
+        timings = {**p._header.get('timing',{}), **p.load_timing, **p.canvas.load_stats}
+        if p._header:
+            menu.addSeparator()
+            for key,title in (('capture_ms','宿主采集'), ('geometry_ms','其中几何批读'), ('decode_ms','镜像解码'),
+                              ('header_ms','读取镜像头'),('pages_ms','本地分页或缓存'),('draw_ms','Qt 图元创建'),
+                              ('paint_ms','Qt 至首次完整绘制'), ('first_feedback_ms','首次加载提示'),
+                              ('total_ms','选板至可操作')):
+                if key in timings:
+                    menu.addAction(f"{title}   {timings[key]:,.1f} ms").setEnabled(False)
+            if 'pages' in timings:
+                source = '稳定镜像缓存' if timings['cache_hit'] else f"{timings['pages']} 页"
+                menu.addAction(f"{source} · {timings['payload_bytes']:,} 字节").setEnabled(False)
+            if 'geometry_batches' in timings:
+                menu.addAction(f"几何 {timings['geometry_batches']} 批 · {timings['geometry_bytes']:,} 字节").setEnabled(False)
+        if p.task_history:
+            menu.addSeparator()
+            menu.addAction('先前任务回执 · 未应用到当前画板').setEnabled(False)
+            for r in reversed(list(p.task_history)[-8:]):
+                target = (r.get('mirror_id') or '—')[:8] + ' / ' + (r.get('branch_id') or '源板')[:8]
+                entry = menu.addAction(f"{target}   {r['operation']}   {r['state']}")
+                entry.setToolTip(r.get('id') or '')
+                entry.setEnabled(False)
 
     def _remember_width(self, *_):
         if self.drawer:

@@ -159,3 +159,32 @@ def test_focus_restores_drawers_and_handles_dismissal(board, qapp):
     board.mirror_changed(dict(state="trashed", mirror_id=board._header["mirror_id"]), "removed")
     assert not s.focused and ws.drawer is None and ws.start.isVisible()
     assert not ws.focus.isVisible()
+
+
+def test_capture_limits_and_write_receipt_are_visible(board):
+    board._header.update(capture_health=dict(sections=dict(geometry=dict(
+        state='missing',label='几何测量',detail='边界未知'))),
+        measurement_scope=dict(not_attempted=[dict(id='part-1',field='bbox')]))
+    board._show_coverage()
+    rows = [board.coverage.item(i) for i in range(board.coverage.count())]
+    assert any('几何测量 · 缺失' in it.text() for it in rows)
+    assert any('part-1' in it.toolTip() for it in rows)
+    studio = board.studio
+    bound = dict(session='s', project_id='project', document_id='board', instance_id='window',
+                 tab_id='tab',document_type=3)
+    doc = dict(session='s',project_id='project',id='board',type=3,tab_id='tab',active=True)
+    board._header.update(capture_target=bound)
+    board.session_state = lambda:dict(sessions=[dict(id='s',instance_id='window',document=doc)])
+    board.update_context(True,[doc])
+    receipt = dict(plan_id='test', target=bound, state='needs_review', backup_id='copy', pending=dict(action='save'),
+                   operation_counts=dict(confirmed=1,unconfirmed=1,not_dispatched=2,
+                                         request_id='original-id',receipt_state='unconfirmed'))
+    studio.present_receipt(receipt)
+    labels = [studio.review_list.item(i).text() for i in range(studio.review_list.count())]
+    assert any('已确认 1 · 待核对 1 · 未派发 2' in row for row in labels)
+    assert any('original-id' in row for row in labels)
+    assert not studio.restore_button.isEnabled()
+    studio.present_receipt(dict(receipt, state='verified', pending=None))
+    assert studio.restore_button.isEnabled()
+    studio.present_receipt(dict(receipt, state='awaiting_approval'))
+    assert not studio.restore_button.isEnabled()

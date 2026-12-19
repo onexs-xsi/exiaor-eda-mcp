@@ -420,7 +420,9 @@ export async function readBatch(ctx: RuntimeContext, p: Data): Promise<Data> {
     try { return { ok: true, result: await ctx.encode(await ctx.invoke(call.path, call.args ?? [])) }; }
     catch (error) { return { ok: false, error: String(error) }; }
   });
-  await ctx.assertDocument(document.id);
+  const after = await ctx.assertDocument(document.id);
+  if (!after || after.tab_id !== document.tab_id || after.type !== document.type)
+    throw new Error('Active tab or document type changed during batch');
   return { results };
 }
 
