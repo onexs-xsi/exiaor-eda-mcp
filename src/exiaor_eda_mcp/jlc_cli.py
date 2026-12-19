@@ -4,7 +4,9 @@ The CLI can run arbitrary code. Keep the executable and subprocess policy here.
 All queries are fixed. Target identities travel as JSON data, never as source text.
 """
 
+from contextlib import ExitStack
 import ctypes
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -15,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import BinaryIO
 
 from . import __version__, eprj3
 from .library_export import _json
@@ -34,15 +37,17 @@ _RECORD_TYPES = frozenset({"COMPONENT", "WIRE", "LINE", "ATTR", "PIN", "BUS", "B
                            "NO_CONNECT", "JUNCTION", "TEXT", "POLYGON", "ARC", "CIRCLE", "RECT"})
 _BAD_REPLY = "嘉立创 EDA CLI 返回格式异常，无法确认结果。"
 _NO_CLI = "未找到签名有效的嘉立创 EDA 专业版，请检查 Windows 正式版安装。"
+_CHANGED = "嘉立创 EDA 安装已变化或无法确认，已停止读取。请重新查询。"
 
 # Only machine-wide install locations. Do not trust PATH, working directory,
 # file associations, caller-supplied executables or arbitrary running processes.
+_UNINSTALL_KEY = r"Microsoft\Windows\CurrentVersion\Uninstall\{AE7E9847-9DF3-48EC-8A82-766094DE876F}_is1"
 _DISCOVER = r"""
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$PSHOME\Modules"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $paths = foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node', 'HKLM:\SOFTWARE') {
-  $app = Get-ItemProperty -LiteralPath "$key\Microsoft\Windows\CurrentVersion\Uninstall\{AE7E9847-9DF3-48EC-8A82-766094DE876F}_is1" -ErrorAction SilentlyContinue
+  $app = Get-ItemProperty -LiteralPath "$key\__UNINSTALL_KEY__" -ErrorAction SilentlyContinue
   if ($app.InstallLocation) { $app.InstallLocation }
 }
 $default = [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'lceda-pro')
@@ -52,17 +57,29 @@ foreach ($root in (@($paths) + $default)) {
   $file = [IO.Path]::Combine($root, 'lceda-pro.exe')
   if (![IO.File]::Exists($file)) { continue }
   $reason = 'signature_invalid'
-  $sig = Get-AuthenticodeSignature -LiteralPath $file
-  if ($sig.Status -ne 'Valid') { continue }
-  $name = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-  $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-  if ($name -eq '深圳嘉立创科技集团股份有限公司' -and $info.ProductName -eq '嘉立创EDA(专业版)') {
-    @{ path=$file; version=$info.ProductVersion } | ConvertTo-Json -Compress
-    exit 0
+  $stream = $null
+  try {
+    if ($pin) { $stream = [IO.File]::OpenRead($file) }
+    $sig = Get-AuthenticodeSignature -LiteralPath $file
+    if ($sig.Status -ne 'Valid') { continue }
+    $name = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+    if ($name -eq '深圳嘉立创科技集团股份有限公司' -and $info.ProductName -eq '嘉立创EDA(专业版)') {
+      $result = @{ path=$file; version=$info.ProductVersion }
+      if ($pin) {
+        $hash = [Security.Cryptography.SHA256CryptoServiceProvider]::new()
+        try { $result.sha256 = [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','') }
+        finally { $hash.Dispose() }
+      }
+      $result | ConvertTo-Json -Compress
+      exit 0
+    }
+  } finally {
+    if ($stream) { $stream.Dispose() }
   }
 }
 @{ reason=$reason } | ConvertTo-Json -Compress
-"""
+""".replace("__UNINSTALL_KEY__", _UNINSTALL_KEY)
 
 # No openDocument, activation or netlist export. V4 export can annotate and
 # save other documents. A source read requires the same active tab on both sides.
@@ -172,16 +189,81 @@ def _run(program: Path, args: list[str], timeout: float, limit: int = _MAX_OUTPU
     return reply
 
 
-def _discover(*, cancel=None) -> tuple[Path, str]:
+def _install_locations():
+    """Watch both machine registrations, including a change of preferred root."""
+    import winreg
+
+    roots = []
+    for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\" + _UNINSTALL_KEY,
+                                access=winreg.KEY_QUERY_VALUE | view) as key:
+                roots.append(winreg.QueryValueEx(key, "InstallLocation"))
+        except FileNotFoundError:
+            roots.append(None)
+        except OSError:
+            raise JlcCliError(_CHANGED, "installation_changed") from None
+    return tuple(roots)
+
+
+def _file_id(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@dataclass(frozen=True)
+class _Installation:
+    path: Path
+    version: str
+    pin: BinaryIO | None = None
+    snapshot: tuple = ()
+
+    def check(self):
+        if self.pin is None:
+            return
+        try:
+            if not self.pin.closed and self.snapshot == (_install_locations(), _file_id(self.path.stat())):
+                return
+        except OSError:
+            pass
+        raise JlcCliError(_CHANGED, "installation_changed")
+
+
+def _pin_executable(path, digest, scope):
+    """Bind the signed bytes to a read-only handle until this inspection exits."""
+    import _winapi
+    import msvcrt
+
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-fA-F]{64}", digest):
+        raise JlcCliError(_NO_CLI, "discovery_failed")
+    try:
+        # FILE_SHARE_READ only. Deny writes and replacement, including via hard links.
+        handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 1, 0, _winapi.OPEN_EXISTING, 0, 0)
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_RDONLY)
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+        stream = scope.enter_context(os.fdopen(fd, "rb"))
+        info = os.fstat(fd)
+        if info.st_ino and hashlib.file_digest(stream, "sha256").hexdigest() == digest.lower():
+            return stream, _file_id(info)
+    except OSError:
+        pass
+    raise JlcCliError(_CHANGED, "installation_changed")
+
+
+def _discover(*, cancel=None, scope: ExitStack | None = None) -> _Installation:
     if os.name != "nt":
         raise JlcCliError("嘉立创 EDA CLI 接入目前支持 Windows 正式版。", "unsupported_platform")
     directory = ctypes.create_unicode_buffer(32768)
     if not 0 < ctypes.windll.kernel32.GetSystemDirectoryW(directory, len(directory)) < len(directory):
         raise JlcCliError(_NO_CLI)
     powershell = Path(directory.value) / "WindowsPowerShell/v1.0/powershell.exe"
+    locations = _install_locations() if scope is not None else ()
     try:
         options = {"cancel": cancel} if cancel is not None else {}
-        result = _run(powershell, ["-NoProfile", "-NonInteractive", "-Command", _DISCOVER], 12, 8192, **options)
+        script = "$pin = $true\n" + _DISCOVER if scope is not None else _DISCOVER
+        result = _run(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], 12, 8192, **options)
     except JlcCliError as exc:
         if exc.code in ("timeout", "cancelled"):
             raise
@@ -194,15 +276,20 @@ def _discover(*, cancel=None) -> tuple[Path, str]:
     if (not isinstance(path, str) or not Path(path).is_absolute() or Path(path).name != "lceda-pro.exe"
             or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", version)):
         raise JlcCliError(_NO_CLI)
-    return Path(path), version
+    if scope is None:
+        return _Installation(Path(path), version)
+    pin, identity = _pin_executable(Path(path), result.get("sha256"), scope)
+    return _Installation(Path(path), version, pin, (locations, identity))
 
 
 def _command(args: list[str], *, installation=None, cancel=None) -> tuple[str, object]:
-    executable, version = installation or _discover(cancel=cancel)
-    reply = _run(executable, args, 20, cancel=cancel)
+    client = installation or _discover(cancel=cancel)
+    client.check()
+    reply = _run(client.path, args, 20, cancel=cancel)
+    client.check()
     if reply.get("ok") is not True or "value" not in reply:
         raise JlcCliError(_BAD_REPLY)
-    return version, reply["value"]
+    return client.version, reply["value"]
 
 
 def _id(value) -> str:
@@ -222,7 +309,10 @@ def _text(value, length=256) -> str:
 
 def list_sessions() -> dict:
     """Return official session IDs, without paths or raw host details."""
-    installation = _discover()
+    return _list_sessions(_discover())
+
+
+def _list_sessions(installation: _Installation) -> dict:
     version, probe = _command(["doctor"], installation=installation)
     if not isinstance(probe, dict) or type(probe.get("connected")) is not bool:
         raise JlcCliError(_BAD_REPLY)
@@ -335,16 +425,19 @@ def inspect_session(session_id: str, project_id: str | None = None, document_id:
     session_id = _id(session_id)
     if project_id is not None or document_id is not None:
         project_id, document_id = _id(project_id), _id(document_id)
-    def require_visible():
-        rows = list_sessions()["sessions"]
+
+    def require_visible(installation):
+        rows = _list_sessions(installation)["sessions"]
         if not any(row["session_id"] == session_id and user_window(row) for row in rows):
             raise JlcCliError("只能读取用户已打开的可见窗口，请刷新会话。", "window_not_visible")
 
-    require_visible()
     args = json.dumps({"project_id": project_id, "document_id": document_id})
-    version, data = _command(["invoke", "--session", session_id, "--code", _INSPECT,
-                              "--args", args, "--timeout", "12000"])
-    require_visible()
+    with ExitStack() as scope:
+        installation = _discover(scope=scope)
+        require_visible(installation)
+        version, data = _command(["invoke", "--session", session_id, "--code", _INSPECT,
+                                  "--args", args, "--timeout", "12000"], installation=installation)
+        require_visible(installation)
     if not isinstance(data, dict) or "project" not in data or not isinstance(data.get("schematics"), list):
         raise JlcCliError(_BAD_REPLY)
     project = _item(data["project"]) if data["project"] is not None else None

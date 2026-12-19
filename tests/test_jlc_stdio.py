@@ -10,6 +10,7 @@ import time
 import pytest
 
 from exiaor_eda_mcp import jlc_stdio, project_check, project_tools
+from exiaor_eda_mcp.jlc_cli import _Installation
 from exiaor_eda_mcp.config import Settings
 from exiaor_eda_mcp.mcp_server import create_server
 
@@ -69,7 +70,7 @@ def client(monkeypatch, tmp_path):
     def install(mode):
         def discover(**kw):
             discovered.append(mode)
-            return Path(sys.executable), "4.1.128"
+            return _Installation(Path(sys.executable), "4.1.128")
 
         def launch(args, **kw):
             assert args == [sys.executable, "--mcp", "stdio"]

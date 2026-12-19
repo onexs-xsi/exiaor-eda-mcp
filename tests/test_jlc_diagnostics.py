@@ -32,7 +32,7 @@ def test_separate_health_and_explicit_window(monkeypatch, connected, match, aliv
         pytest.fail('Standalone CLI inspection must not contact the desktop service')
 
     monkeypatch.setattr(connection, "connected_request", status)
-    monkeypatch.setattr(cli, "_discover", lambda: (Path("signed"), "4.1.128"))
+    monkeypatch.setattr(cli, "_discover", lambda: cli._Installation(Path("signed"), "4.1.128"))
     monkeypatch.setattr(cli, "_command", command)
     data = cli.session_report(None)
     assert data["state"] == expected and data["alive"] == (2 if alive else 0)
@@ -51,7 +51,7 @@ def test_ambiguous_ids_are_not_selectable(monkeypatch):
     def fake(args, **kw):
         return ("4.1.128", {"connected": True, "versionMatch": True} if args[0] == "doctor" else
                 [{"sessionId": i, "headless": False} for i in ("3", 3)])
-    monkeypatch.setattr(cli, "_discover", lambda: (None, None))
+    monkeypatch.setattr(cli, "_discover", lambda: cli._Installation(Path("signed"), "4.1.128"))
     monkeypatch.setattr(cli, "_command", fake)
     with pytest.raises(cli.JlcCliError, match="重复"):
         cli.list_sessions()
@@ -89,9 +89,10 @@ def test_untrusted_client_never_launched(monkeypatch, code, tmp_path, capsys):
 async def test_mcp_explicit_error_not_generic(monkeypatch, tmp_path, change, expected):
     data = {"project": {"id": "proj"}, "active_document_id": "page",
             "schematics": [{"id": "group", "pages": [{"id": "page"}]}], **change}
-    monkeypatch.setattr(cli, "list_sessions", lambda: dict(sessions=[dict(
+    monkeypatch.setattr(cli, "_discover", lambda **kw: cli._Installation(Path("signed"), "4.1.128"))
+    monkeypatch.setattr(cli, "_list_sessions", lambda installation: dict(sessions=[dict(
         session_id="1", status="alive", headless=False, origin="user")]))
-    monkeypatch.setattr(cli, "_command", lambda args: ("4.1.128", data))
+    monkeypatch.setattr(cli, "_command", lambda args, **kw: ("4.1.128", data))
     server = create_server(Settings(tmp_path, 18767, "offline"))
     if expected.startswith("no_"):
         info = cli.inspect_session("1")
@@ -154,7 +155,8 @@ async def test_initial_guidance_routes_schematic_reads_without_connecting(tmp_pa
 def test_non_user_session_never_inspected(monkeypatch, bad):
     row = dict(session_id='42', status='alive', headless=False, origin='user', title='sensitive')
     row.update(bad)
-    monkeypatch.setattr(cli, 'list_sessions', lambda: dict(sessions=[row], state='ready', alive=1))
+    monkeypatch.setattr(cli, '_discover', lambda **kw: cli._Installation(Path("signed"), "4.1.128"))
+    monkeypatch.setattr(cli, '_list_sessions', lambda installation: dict(sessions=[row], state='ready', alive=1))
     monkeypatch.setattr(cli, '_command', lambda *_: pytest.fail('unexpected invoke'))
     report = cli.session_report()
     assert report['sessions'] == [] and report['alive'] == 0 and 'sensitive' not in str(report)

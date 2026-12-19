@@ -1,5 +1,7 @@
 """Offline tests for the fixed official CLI boundary. Never launch an EDA session."""
 
+from contextlib import ExitStack
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -12,10 +14,11 @@ from exiaor_eda_mcp import jlc_cli as cli
 
 
 def test_session_list_projects_only_public_fields(monkeypatch):
-    monkeypatch.setattr(cli, "_discover", lambda: (Path("client"), "4.1.128"))
+    client = cli._Installation(Path("client"), "4.1.128")
+    monkeypatch.setattr(cli, "_discover", lambda: client)
 
     def command(args, *, installation):
-        assert installation == (Path("client"), "4.1.128")
+        assert installation is client
         if args == ["doctor"]:
             return "4.1.128", {"connected": True, "versionMatch": True, "endpoint": "private"}
         assert args == ["session", "list"]
@@ -39,6 +42,7 @@ def test_session_list_projects_only_public_fields(monkeypatch):
     ("s", "p", 'a";return eda'), ("s", "../project", "d"),
 ])
 def test_bad_or_partial_identity_never_dispatches(monkeypatch, args):
+    monkeypatch.setattr(cli, "_discover", lambda **kw: pytest.fail("premature discovery"))
     monkeypatch.setattr(cli, "_command", lambda *_: pytest.fail("unsafe dispatch"))
     with pytest.raises(cli.JlcCliError):
         cli.inspect_session(*args)
@@ -58,13 +62,160 @@ def _inspection():
             "source": _source()}
 
 
+def _reply(command, **window):
+    if command == "doctor":
+        value = dict(connected=True, versionMatch=True)
+    elif command == "session":
+        row = dict(sessionId="s1", status="alive", origin="user", headless=False)
+        value = [{**row, **window}]
+    else:
+        assert command == "invoke"
+        value = _inspection()
+    return dict(ok=True, value=value)
+
+
+@pytest.mark.parametrize("change", [
+    dict(headless=True), dict(status="closed"), dict(origin="cli"), dict(sessionId="s2"),
+    "mismatch", "disconnected", "duplicate",
+])
+def test_fresh_window_checks_discard_evidence_after_invoke(monkeypatch, change):
+    calls = []
+
+    def run(program, args, *rest, **kw):
+        calls.append(args[0])
+        if "invoke" in calls:
+            if args[0] == "doctor" and change in ("mismatch", "disconnected"):
+                return dict(ok=True, value=dict(connected=change != "disconnected", versionMatch=False))
+            if args[0] == "session":
+                if change == "duplicate":
+                    return dict(ok=True, value=_reply("session")["value"] * 2)
+                return _reply("session", **change)
+        return _reply(args[0])
+
+    monkeypatch.setattr(cli, "_discover", lambda **kw: cli._Installation(Path("signed"), "4.1.128"))
+    monkeypatch.setattr(cli, "_run", run)
+    with pytest.raises(cli.JlcCliError) as exc:
+        cli.inspect_session("s1", "project", "page")
+    assert exc.value.code == ("ambiguous_session" if change == "duplicate" else "window_not_visible")
+    assert calls == ["doctor", "session", "invoke", "doctor"] + (
+        [] if change in ("mismatch", "disconnected") else ["session"])
+
+
+@pytest.fixture
+def signed_client(monkeypatch, tmp_path):
+    if os.name != "nt":
+        pytest.skip("Windows installation pinning")
+    exe = tmp_path / "lceda-pro.exe"
+    exe.write_bytes(b"synthetic")
+    locations = ["first"]
+    probe = dict(path=str(exe), version="4.1.128", sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
+    calls = []
+
+    def run(program, args, *rest, **kw):
+        if program.name == "powershell.exe":
+            assert "Get-AuthenticodeSignature" in args[-1]
+            calls.append("pin" if args[-1].startswith("$pin = $true") else "discover")
+            return probe.copy()
+        assert program == exe
+        calls.append(args[0])
+        return _reply(args[0])
+
+    monkeypatch.setattr(cli, "_install_locations", lambda: tuple(locations))
+    monkeypatch.setattr(cli, "_run", run)
+    return exe, locations, probe, calls
+
+
+def test_verification_is_per_inspection_and_never_cached(signed_client):
+    exe, _, probe, calls = signed_client
+    assert cli.inspect_session("s1")["state"] == "ready"
+    assert cli.inspect_session("s1", "project", "page")["evidence"]["records"] == 4
+    assert cli.list_sessions()["alive"] == 1
+    probe.update(reason="signature_invalid")
+    with pytest.raises(cli.JlcCliError) as exc:
+        cli.inspect_session("s1")
+    assert exc.value.code == "signature_invalid"
+    assert calls == ["pin", "doctor", "session", "invoke", "doctor", "session"] * 2 + [
+        "discover", "doctor", "session", "pin"]
+    exe.unlink()
+
+
+@pytest.mark.parametrize("digest,reason", [
+    (None, "discovery_failed"), ("bad", "discovery_failed"), ("0" * 64, "installation_changed"),
+])
+def test_probe_to_handle_change_refuses_first_launch(signed_client, digest, reason):
+    exe, _, probe, calls = signed_client
+    probe.update(sha256=digest)
+    with pytest.raises(cli.JlcCliError) as exc:
+        cli.inspect_session("s1")
+    assert exc.value.code == reason and str(exe) not in str(exc.value)
+    assert calls == ["pin"]
+    exe.unlink()
+
+
+@pytest.mark.parametrize("step", [1, 2, 3, 4, 5])
+def test_changed_registration_stops_without_retry_and_releases_pin(monkeypatch, signed_client, step):
+    exe, locations, _, calls = signed_client
+    run = cli._run
+
+    def change(program, *args, **kw):
+        reply = run(program, *args, **kw)
+        if len(calls) == step + 1:
+            with pytest.raises(PermissionError):
+                exe.write_bytes(b"replaced")
+            locations[0] = "updated"
+        return reply
+
+    monkeypatch.setattr(cli, "_run", change)
+    with pytest.raises(cli.JlcCliError) as exc:
+        cli.inspect_session("s1", "project", "page")
+    assert exc.value.code == "installation_changed"
+    assert calls == ["pin", "doctor", "session", "invoke", "doctor", "session"][:step + 1]
+    exe.unlink()
+
+
+def test_same_size_and_time_replacement_and_expired_scope_refuse_launch(signed_client):
+    exe, _, _, calls = signed_client
+    with ExitStack() as scope:
+        client = cli._discover(scope=scope)
+        before = exe.stat()
+        # Model a redirected parent directory without modifying the locked file.
+        other = exe.with_name("other.exe")
+        other.write_bytes(exe.read_bytes())
+        os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with pytest.raises(cli.JlcCliError) as exc:
+            cli._command(["doctor"], installation=replace(client, path=other))
+        assert exc.value.code == "installation_changed"
+    with pytest.raises(cli.JlcCliError) as exc:
+        cli._command(["doctor"], installation=client)
+    assert exc.value.code == "installation_changed" and calls == ["pin"]
+
+
+@pytest.mark.parametrize("code", ["timeout", "cancelled", "command_failed"])
+def test_failed_invoke_releases_pin_without_replay(monkeypatch, signed_client, code):
+    exe, _, _, calls = signed_client
+    run = cli._run
+
+    def fail(program, args, *rest, **kw):
+        reply = run(program, args, *rest, **kw)
+        if args[0] == "invoke":
+            raise cli.JlcCliError("failed", code)
+        return reply
+
+    monkeypatch.setattr(cli, "_run", fail)
+    with pytest.raises(cli.JlcCliError) as exc:
+        cli.inspect_session("s1")
+    assert exc.value.code == code and calls == ["pin", "doctor", "session", "invoke"]
+    exe.unlink()
+
+
 def test_query_is_fixed_and_only_scoped_read_returns_evidence(monkeypatch):
-    monkeypatch.setattr(cli, "list_sessions", lambda: dict(sessions=[dict(
+    monkeypatch.setattr(cli, "_discover", lambda **kw: cli._Installation(Path("signed"), "4.1.126"))
+    monkeypatch.setattr(cli, "_list_sessions", lambda installation: dict(sessions=[dict(
         session_id="s1", status="alive", headless=False, origin="user")]))
     data = _inspection()
     calls = []
 
-    def command(args):
+    def command(args, *, installation):
         assert args == ["invoke", "--session", "s1", "--code", cli._INSPECT, "--args", args[6],
                         "--timeout", "12000"]
         calls.append(json.loads(args[6]))
@@ -94,9 +245,10 @@ def test_query_is_fixed_and_only_scoped_read_returns_evidence(monkeypatch):
     {"source": _source() + "|\n" + _source()}, {"source": "private malformed source"},
 ])
 def test_focus_or_source_mismatch_is_an_error(monkeypatch, patch):
-    monkeypatch.setattr(cli, "list_sessions", lambda: dict(sessions=[dict(
+    monkeypatch.setattr(cli, "_discover", lambda **kw: cli._Installation(Path("signed"), "4.1.126"))
+    monkeypatch.setattr(cli, "_list_sessions", lambda installation: dict(sessions=[dict(
         session_id="s1", status="alive", headless=False, origin="user")]))
-    monkeypatch.setattr(cli, "_command", lambda args: ("4.1.126", {**_inspection(), **patch}))
+    monkeypatch.setattr(cli, "_command", lambda args, **kw: ("4.1.126", {**_inspection(), **patch}))
     with pytest.raises(cli.JlcCliError) as exc:
         cli.inspect_session("s1", "project", "page")
     assert "private" not in str(exc.value)

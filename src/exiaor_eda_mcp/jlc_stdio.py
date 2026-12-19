@@ -49,7 +49,8 @@ class PrivateClient:
 
     def __enter__(self):
         self._check()
-        exe, self.version = _discover(cancel=self.cancel)
+        installation = _discover(cancel=self.cancel)
+        exe, self.version = installation.path, installation.version
         self._check()
         try:
             self.process = subprocess.Popen(
