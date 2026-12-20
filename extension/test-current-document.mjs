@@ -25,7 +25,7 @@ function fixture({stalled=false, native, deadline=false}={}) {
   };
   const main={busy:true,scope:'b'.repeat(64),recent:new Set([key])};
   const client=commandHost(eda,{...(stalled?{__exiaor_cli_session_v1:main}:{}),
-    setTimeout:(fn,ms)=>setTimeout(fn,ms===2600&&!deadline?80:1)});
+    setTimeout:(fn,ms)=>setTimeout(fn,ms===3200&&!deadline?100:1)});
   return {...client,eda,state,group,tabs,main,source};
 }
 const getter={path:'dmt_SelectControl.getCurrentDocumentInfo',args:[]};
@@ -100,4 +100,57 @@ for(const change of [
   assert.equal(f.main.busy,true);
   assert.deepEqual([...f.main.recent],[key]);
 }
-console.log('PASS: stalled focus, live page identity, late conflicts, ambiguous tabs, independent reads and write exclusion.');
+function partialFixture() {
+  const f=fixture();
+  const pending=()=>{f.state.stalls++;return new Promise(()=>{});};
+  f.state.stalls=0;
+  f.eda.dmt_Project.getCurrentProjectInfo=pending;
+  f.eda.dmt_Project.getProjectInfo=async uuid=>({uuid,friendlyName:'Example'});
+  f.eda.dmt_Schematic.getCurrentSchematicPageInfo=pending;
+  f.eda.dmt_Schematic.getCurrentSchematicAllSchematicPagesInfo=async()=>f.group.page;
+  f.eda.dmt_EditorControl.getSplitScreenTree=pending;
+  f.eda.dmt_EditorControl.getSplitScreenIdByTabId=async()=> 'one';
+  f.eda.dmt_EditorControl.getTabsBySplitScreenId=async()=>f.tabs;
+  return f;
+}
+{
+  const f=partialFixture();
+  for (const id of ['A','B']) {
+    f.state.active=id;
+    const r=await f.request('documents.list');
+    assert.equal(r.ok,true,r.error);
+    assert.equal(r.result.inventory_scope,'active_page');
+    assert.equal(r.result.read_only,true);
+    assert.equal(r.result.projects[0].documents_complete,false);
+    assert.equal(r.result.projects[0].name,'Example');
+    assert.deepEqual(r.result.projects[0].documents.map(d=>d.id),[id]);
+    assert.deepEqual(r.result.tabs.map(t=>t.tab_id),[id+'@project']);
+    assert.equal(r.document.id,id);
+  }
+  assert.equal(f.state.stalls,3);
+  const blocked=await f.request('api.call',{path:'dmt_Project.getCurrentProjectInfo',args:[]});
+  assert.equal(blocked.ok,false);
+  assert.match(blocked.error,/CURRENT_PAGE_ONLY/);
+  assert.equal(f.state.stalls,3);
+  assert.equal((await f.request('documents.activate',{document_id:'A'})).ok,false);
+  assert.equal(f.state.writes,0);
+}
+for (const change of [
+  f=>f.tabs.push({...f.tabs[1]}),
+  f=>f.tabs[1].data.pid='other',
+  f=>f.eda.dmt_Project.getProjectInfo=async()=>({uuid:'other'}),
+  f=>f.eda.dmt_Schematic.getCurrentSchematicPageInfo=async()=>f.group.page[1],
+  f=>f.eda.dmt_Schematic.getCurrentSchematicAllSchematicPagesInfo=async()=>[],
+  f=>f.eda.dmt_EditorControl.getSplitScreenTree=async()=>({tabs:[]}),
+  f=>f.eda.dmt_EditorControl.getDocumentReadyState=async()=> 'loading',
+  f=>f.eda.sys_FileManager.getDocumentSource=async()=>f.source(++f.state.sources===1?'A':'B'),
+  f=>f.eda.sys_FileManager.getDocumentSource=async()=>f.source('A').replace('SCH_PAGE','PCB'),
+]) {
+  const f=partialFixture();
+  change(f);
+  const r=await f.request('documents.list');
+  assert.equal(r.ok,false);
+  assert.equal(r.document,null);
+  assert.equal(f.state.writes,0);
+}
+console.log('PASS: stalled focus and directory, scoped page identity, late conflicts, ambiguous tabs and write exclusion.');

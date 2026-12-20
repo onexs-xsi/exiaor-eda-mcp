@@ -47,6 +47,8 @@ def _status(service: Any, _p: dict[str, Any]):
         'sessions': [{
             'id': k, 'instance_id': v.get('instance_id'), 'document': v.get('document'),
             'transport': v.get('transport'), 'eda_version': v.get('eda_version'),
+            'document_read_only': bool(v.get('document_read_only')),
+            'active_page_only': bool(v.get('active_page_only')),
             'version': v.get('version'), 'last_seen': v['last_seen'],
             'unsettled_write': service.unsettled_writes.get(k),
         } for k, v in service.extensions.items()],

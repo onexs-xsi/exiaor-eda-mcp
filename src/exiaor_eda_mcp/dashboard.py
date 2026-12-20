@@ -57,6 +57,7 @@ def state(service):
         sessions.append({'id': key, 'name': peer.get('name') or f'EDA · {key[:6]}', 'connected': True,
                          'transport': peer.get('transport'), 'instance_id': peer.get('instance_id'),
                          'document_read_only': bool(peer.get('document_read_only')),
+                         'active_page_only': bool(peer.get('active_page_only')),
                          'document': current, 'project_name': document.get('project_name', ''),
                          'document_name': document.get('name', ''), 'version': peer.get('version'),
                          'eda_version': peer.get('eda_version'), 'last_seen': peer.get('last_seen'),

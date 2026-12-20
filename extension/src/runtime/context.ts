@@ -25,6 +25,7 @@ export interface RuntimeContext {
   sendProgress(id: string, payload: Data): void;
   runtimeTimeout(id: string, ms: number, callback: () => void, cancel: () => void): void;
   currentDocument(): Promise<Data | null>;
+  currentInventory?(): {partial: boolean; project: unknown; tree: unknown} | undefined;
   assertDocument(id: unknown): Promise<Data | null>;
   encode(value: unknown, seen?: WeakSet<object>, depth?: number): unknown;
   decode(value: unknown): unknown;

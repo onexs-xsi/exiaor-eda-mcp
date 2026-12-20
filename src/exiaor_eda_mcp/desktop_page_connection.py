@@ -9,6 +9,36 @@ from . import __version__ as DESKTOP_VERSION
 from .desktop_widgets import button, card, duration, first, label, page_container, polish_widget, rows
 
 
+class EditorStatus:
+    """Distinguish window discovery from the sessions available for commands."""
+
+    def __init__(self, state):
+        editor = state.get('editor') or {}
+        online = [s for s in rows(state.get('sessions')) if s.get('connected', True)]
+        self.connected = len(online)
+        self.pending = int(editor.get('unconfirmed_windows') or 0)
+        self.readonly = max(int(editor.get('read_only_windows') or 0),
+                            sum(bool(s.get('document_read_only')) for s in online))
+        self.partial = bool(editor.get('active_page_only_windows') or any(s.get('active_page_only') for s in online))
+        self.visible = int(editor.get('visible_windows', self.connected + self.pending))
+        self.limited = bool(self.pending or self.readonly)
+        self.summary = f'{self.visible} 个 EDA 窗口'
+        if self.readonly:
+            self.summary += f' · {self.readonly} 个只读'
+        if self.pending:
+            self.summary += f' · {self.pending} 个待确认'
+        if self.pending and not self.connected:
+            self.badge = '○  EDA 待确认'
+        elif self.readonly and self.readonly == self.connected and not self.pending:
+            self.badge = f'●  EDA 已连接 · 只读 ({self.connected})'
+        elif self.limited:
+            self.badge = f'●  EDA 部分受限 ({self.visible})'
+        elif self.connected:
+            self.badge = f'●  EDA 已连接 ({self.connected})'
+        else:
+            self.badge = '○  EDA 未连接'
+
+
 def build_connection_page(window):
     page, layout = page_container()
     top = QHBoxLayout()
@@ -18,6 +48,8 @@ def build_connection_page(window):
     cli.addWidget(label('嘉立创 EDA 专业版', 'cardTitle'))
     window.cli_state = label('正在检查官方 CLI…', 'connectedTitle', True)
     window.cli_detail = label('', 'muted', True)
+    window.cli_detail.setMinimumHeight(window.cli_detail.fontMetrics().lineSpacing() * 3 + 4)
+    window.cli_detail.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
     window.cli_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     cli.addWidget(window.cli_state)
     cli.addWidget(window.cli_detail)
@@ -171,11 +203,11 @@ def build_connection_page(window):
 def toggle_steps(window) -> None:
     visible = not window.steps_container.isVisible()
     window._steps_manual_toggle = visible
-    apply_steps_visibility(window, bool([s for s in rows(window.state.get('sessions')) if s.get('connected', True)]))
+    apply_steps_visibility(window, bool(EditorStatus(window.state).visible))
 
 
 def apply_steps_visibility(window, has_online: bool) -> None:
-    show_tip = has_online and not window._steps_manual_toggle and not window.connected_eda_box.property('empty')
+    show_tip = has_online and EditorStatus(window.state).visible > 1 and not window._steps_manual_toggle and not window.connected_eda_box.property('empty')
     window.connected_tip.setVisible(show_tip)
     if has_online:
         expanded = bool(window._steps_manual_toggle)
@@ -190,7 +222,8 @@ def apply_steps_visibility(window, has_online: bool) -> None:
 
 def render_connection(window, *, service: dict, stopped: bool, online: list[dict], version: str) -> None:
     connected_online = [] if stopped else online
-    window.connected_eda_box.setProperty('empty', not bool(connected_online))
+    status_info = EditorStatus(window.state)
+    window.connected_eda_box.setProperty('empty', stopped or not status_info.visible)
     polish_widget(window.connected_eda_box)
     if stopped:
         window.connected_eda_title.setText('本机服务已停止')
@@ -199,26 +232,34 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
         polish_widget(window.connected_eda_tag)
         window.connected_eda_detail.setText('点击下方「启动后台」恢复窗口检测。')
     elif connected_online:
-        window.connected_eda_title.setText(f'已连接 {len(connected_online)} 个 EDA 实例')
-        window.connected_eda_tag.setText('已就绪')
-        window.connected_eda_tag.setObjectName('statusTagOk')
+        window.connected_eda_title.setText(status_info.summary if status_info.limited else f'已连接 {len(connected_online)} 个 EDA 实例')
+        tag = '只读' if status_info.readonly == len(connected_online) and not status_info.pending else '部分受限'
+        window.connected_eda_tag.setText(tag if status_info.limited else '已就绪')
+        window.connected_eda_tag.setObjectName('statusTagWarn' if status_info.limited else 'statusTagOk')
         polish_widget(window.connected_eda_tag)
         summary_lines = []
         for item in connected_online[:2]:
             inst_name = str(first(item, 'name', 'label', 'id', 'session'))
             target = ' / '.join(str(v) for v in (item.get('project_name'), first(item, 'document_name', default=None)) if v) or '尚未读取图纸'
             eda_version = item.get('eda_version') or '版本未知'
-            summary_lines.append(f'{inst_name}    EDA {eda_version}\n{target}')
+            suffix = ' · 只读' if item.get('document_read_only') else ''
+            summary_lines.append(f'{inst_name}    EDA {eda_version}{suffix}\n{target}')
         if len(connected_online) > 2:
             summary_lines.append(f'另有 {len(connected_online) - 2} 个已连接实例，可在「工作概览」查看全部。')
         window.connected_eda_detail.setText('\n\n'.join(summary_lines))
+    elif status_info.pending:
+        window.connected_eda_title.setText(f'已发现 {status_info.visible} 个 EDA 窗口')
+        window.connected_eda_tag.setText('图页待确认')
+        window.connected_eda_tag.setObjectName('statusTagWarn')
+        polish_widget(window.connected_eda_tag)
+        window.connected_eda_detail.setText('官方 CLI 已连接。暂时无法核对当前图页，后台将自动重试。')
     else:
         window.connected_eda_title.setText('尚未检测到已连接的 EDA')
         window.connected_eda_tag.setText('待检测')
         window.connected_eda_tag.setObjectName('statusTagMuted')
         polish_widget(window.connected_eda_tag)
         window.connected_eda_detail.setText('请打开工程，后台会自动检测可见窗口。')
-    apply_steps_visibility(window, bool(connected_online) or stopped)
+    apply_steps_visibility(window, bool(status_info.visible) or stopped)
 
     editor = window.state.get('editor') or {}
     status = 'stopped' if stopped else editor.get('state')
@@ -229,12 +270,17 @@ def render_connection(window, *, service: dict, stopped: bool, online: list[dict
         'offline': ('已停用编辑器访问', '当前后台以离线模式启动。请检查 EXIAOR_CLI_OFFLINE 设置。'),
         'stopped': ('检测已暂停', '启动后台后可重新检测窗口。'),
     }.get(status, ('等待官方 CLI 状态', '请刷新检测结果，并确认工作台和后台来自同一构建。'))
-    if status == 'ready' and editor.get('read_only_windows'):
-        title = '官方 CLI · 存在只读窗口'
-        detail = (f"有 {editor['read_only_windows']} 个窗口仅可复核。"
-                  '当前文档已交叉核对或旧清单仍在等待。原生焦点和请求恢复前禁止编辑。')
+    if status == 'ready' and status_info.limited:
+        title = '官方 CLI 已连接 · 只读' if status_info.readonly == len(connected_online) and not status_info.pending else '官方 CLI 已连接 · 部分受限'
+        parts = []
+        if status_info.readonly:
+            parts.append('部分接口超时。仅显示已核验的当前原理图页，暂不可编辑。'
+                         if status_info.partial else '焦点查询或上次请求尚未恢复。只读窗口暂不可编辑。')
+        if status_info.pending:
+            parts.append(f'{status_info.pending} 个窗口的当前图页尚未确认。')
+        detail = ''.join(parts) + '后台将自动复查。'
     elif status == 'unavailable' and editor.get('reason') == 'document_unconfirmed':
-        title, detail = '无法确认当前文档', '已发现窗口，但无法确认活动页。未打开其他工程或切换焦点。'
+        title, detail = '已发现窗口 · 图页待确认', 'EDA 未返回完整的图页信息。请保持目标图页打开，确认前不会执行编辑。'
     window.cli_state.setText(title)
     window.cli_detail.setText(detail)
     window.cli_version.setText('未连接' if stopped else editor.get('version') or '尚未核实')

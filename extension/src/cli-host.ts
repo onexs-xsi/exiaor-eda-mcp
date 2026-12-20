@@ -70,8 +70,12 @@ export async function run(input: Input) {
         throw Error('Pinned document changed. Review the original target.');
     };
     verifyPinned(active);
+    const pageOnly = context.currentInventory?.()?.partial;
     const result = await dispatchAction(context, request);
     const document = await responseDocument();
+    if (pageOnly && (!active || !document || document.id !== active.id || document.tab_id !== active.tab_id ||
+        document.project_id !== active.project_id || document.type !== 1))
+      throw Error('Active schematic changed during the read. Refresh sessions.');
     verifyPinned(document);
     return { ...envelope, ok: true, stage: command.stage, result: result ?? null, document };
   } catch (error) {

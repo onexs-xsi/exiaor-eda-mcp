@@ -18,7 +18,7 @@ from .jlc_stdio import PrivateClient, _require
 
 _CURRENT = jlc_cli._DOCUMENT_PROBE + """
 let doc, proof = false;
-try { doc = await readDocumentIdentity(eda, true, () => { proof = true; }); }
+try { doc = await readDocumentIdentity(eda, true, inv => { proof = inv.partial ? 'active_page' : true; }); }
 catch { return {document:null, unconfirmed:true}; }
 const prior = globalThis.__exiaor_cli_session_v1;
 const busyId = prior?.busy && prior.recent instanceof Set ? [...prior.recent].at(-1) : null;
@@ -97,7 +97,9 @@ class EditorClient(PrivateClient):
         _require(isinstance(value, dict) and 'document' in value)
         if value.get('unconfirmed') is True:
             raise jlc_cli.JlcCliError('当前窗口存在，无法可靠确认焦点文档。', 'document_unconfirmed')
-        return _document(value['document']), value.get('busyId'), value.get('proof') is True
+        proof = value.get('proof')
+        _require(proof is None or type(proof) is bool or proof == 'active_page')
+        return _document(value['document']), value.get('busyId'), proof
 
     def current(self, session):
         return self.observe(session)[0]
@@ -234,7 +236,7 @@ class CliHost:
                 windows = {}
             else:
                 self.health = dict(transport='official-cli', state='ready' if windows else 'no_windows',
-                                   version=version)
+                                   version=version, visible_windows=len(windows) + unconfirmed)
                 if unconfirmed:
                     self.health.update(unconfirmed_windows=unconfirmed, reason='document_unconfirmed')
                     if not windows:
@@ -264,11 +266,17 @@ class CliHost:
                 instance = hashlib.sha256(f'{sid}/{render}'.encode()).hexdigest()
                 if proof:
                     self.health['verified_schematic_windows'] = self.health.get('verified_schematic_windows', 0) + 1
+                partial = proof == 'active_page'
+                if partial:
+                    self.health['active_page_only_windows'] = self.health.get('active_page_only_windows', 0) + 1
+                if partial != bool(peer.get('active_page_only')) or (partial and peer.get('document') != doc):
+                    svc.workspaces.pop(sid, None)
+                peer['active_page_only'] = partial
                 if (self._private_window is None and isinstance(busy_id, str)
                         and svc.host_receipts.stalled_discovery(busy_id, sid, instance)):
                     self._stalled_reads[sid] = busy_id
                 _observe_focus(peer, doc)
-                peer['document_read_only'] = proof or sid in self._stalled_reads
+                peer['document_read_only'] = bool(proof) or sid in self._stalled_reads
                 if peer['document_read_only']:
                     self.health['read_only_windows'] = self.health.get('read_only_windows', 0) + 1
                 peer.update(transport='official-cli', instance_id=instance, render_id=render,

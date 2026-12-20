@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 
 from .desktop_theme import glyph as theme_glyph, ink, local_style
 from .desktop_artwork import DiagramRing
+from .desktop_page_connection import EditorStatus
 from .desktop_widgets import (
     ACTION_NAMES, ACTIVE_STATES, CircuitMark, STATUS, button, card, document_kind,
     document_parameters, first, label, native_icon, page_container, populate_table, table,
@@ -109,7 +110,7 @@ def _metrics(window, layout):
     row.setSpacing(12)
     window.metrics, window.metric_details = {}, {}
     for key, title, glyph, hue, surface in (
-        ('sessions', '在线 EDA 实例', 'monitor', 'iconGreen', 'metricGreen'),
+        ('sessions', '可见 EDA 窗口', 'monitor', 'iconGreen', 'metricGreen'),
         ('documents', '工程图纸', 'schematic', 'iconBlue', 'metricBlue'),
         ('clients', '调用程序', 'people', 'iconPurple', 'metricPurple'),
         ('active', '进行中的操作', 'pulse', 'iconOrange', 'metricOrange'),
@@ -305,7 +306,8 @@ def render_overview(window, *, stopped: bool, sessions: list[dict], online: list
     docs = window._documents
     active = sum(str(first(item, 'status', 'state', default='')) in ACTIVE_STATES for item in operations)
     queued = sum(first(op, 'status', 'state') in ('waiting', 'queued') for op in operations)
-    counts = {'sessions': len(online), 'documents': len(docs), 'clients': len(clients), 'active': active}
+    info = EditorStatus(window.state)
+    counts = {'sessions': info.visible, 'documents': len(docs), 'clients': len(clients), 'active': active}
     schematics = sum(document_kind(d) == 'sch' for d in docs)
     pcbs = sum(document_kind(d) == 'pcb' for d in docs)
     alerts = sum(bool(s.get('update_error')) for s in online)
@@ -321,6 +323,8 @@ def render_overview(window, *, stopped: bool, sessions: list[dict], online: list
               'documents': f'来自 {len(projects)} 个工程' if projects else '暂无工程图纸',
               'clients': f'{len(running)} 个有进行中操作' if running else '暂无进行中的调用',
               'active': f'{queued} 项等待执行' if active else '当前无排队任务'}
+    if info.limited:
+        detail['sessions'] = f'{info.readonly} 个只读 · {info.pending} 个待确认'
     for key, count in counts.items():
         window.metrics[key].setText(str(count))
         window.metric_details[key].assign(detail[key])
@@ -331,6 +335,10 @@ def render_overview(window, *, stopped: bool, sessions: list[dict], online: list
         title = current.get('project_name') or 'EDA 已连接'
         kicker = '当前工程' if len(online) == 1 else f'多实例工作区   /   {len(online)} 个在线'
         text = current.get('document_name') or '选择工程与图纸，查看文档详情。'
+        if current.get('document_read_only'):
+            text += ' · 仅当前页只读' if current.get('active_page_only') else ' · 只读'
+    elif info.pending:
+        kicker, title, text = '官方 CLI 已连接', '已发现 EDA 窗口', '当前图页待确认，后台将自动复查。'
     else:
         kicker, title, text = '本机服务已就绪', '连接嘉立创 EDA', '打开工程和图页，在连接设置中检查官方 CLI 状态。'
     window.hero_kicker.setText(kicker)
@@ -344,13 +352,15 @@ def render_overview(window, *, stopped: bool, sessions: list[dict], online: list
         window.overview_setup.setIcon(native_icon('link', '#f2fcff' if online else '#123e48'))
         window.overview_setup.style().unpolish(window.overview_setup)
         window.overview_setup.style().polish(window.overview_setup)
+    window.sessions_empty.setText(f'已发现 {info.pending} 个窗口，暂时无法确认当前图页。' if info.pending
+                                  else '暂无可见窗口，请打开嘉立创 EDA 专业版和工程。')
     window.sessions_empty.setVisible(not sessions)
     window.sessions_table.setVisible(bool(sessions))
     populate_table(window.sessions_table, [[
         first(item, 'name', 'label', 'id', 'session'),
         ' / '.join(str(value) for value in [item.get('project_name'), item.get('document_name')] if value) or '尚未读取图纸',
         first(item, 'eda_version', default='—'),
-        '已连接' if item.get('connected', True) else '已断开',
+        '已断开' if not item.get('connected', True) else '只读' if item.get('document_read_only') else '已连接',
     ] for item in sessions])
     for i in range(len(sessions)):
         state = window.sessions_table.item(i, 3)
@@ -358,6 +368,7 @@ def render_overview(window, *, stopped: bool, sessions: list[dict], online: list
 
     preview = sorted(docs, key=lambda d: not d.get('active'))[:8]
     window.files_empty.setText('尚未读取到图纸，请在工程与图纸中重新发现工程。' if online
+                               else '当前图页尚未确认，暂时无法预览。' if info.pending
                                else '连接 EDA 后，可在这里查看工程中的图纸。')
     window.files_empty.setVisible(not preview)
     window.overview_files.setVisible(bool(preview))

@@ -350,6 +350,11 @@ class UpdateCenter(QDialog):
         else:
             status, tone = {'ready': ('已就绪', 'Ok'), 'no_windows': ('等待窗口', 'Warn'),
                             'unavailable': ('不可用', 'Error')}.get(editor.get('state'), ('待检测', 'Muted'))
+            if editor.get('unconfirmed_windows'):
+                status, tone = ('部分受限' if editor.get('state') == 'ready' else '图页待确认'), 'Warn'
+            elif editor.get('read_only_windows'):
+                status, tone = ('只读' if editor.get('read_only_windows') == editor.get('visible_windows')
+                                else '部分受限'), 'Warn'
             self._row('官方 CLI', editor.get('version') or editor.get('reason') or '等待客户端连接', status, tone)
         busy = busy or conflicts('desktop.update_all', w._busy)
         self.inspect_cli.setEnabled(w.loaded and not busy and 'update.status' not in self._failures)

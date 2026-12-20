@@ -96,7 +96,9 @@ def _document_probe(directory):
 _DOCUMENT_PROBE = _document_probe(Path(__file__).parent / 'data')
 _INSPECT = _DOCUMENT_PROBE + r"""
 const {project_id, document_id} = __CLI__.args;
-const project = await eda.dmt_Project.getCurrentProjectInfo();
+let inventory;
+const active = await readDocumentIdentity(eda, true, value => { inventory = value; });
+const project = inventory ? inventory.project : await eda.dmt_Project.getCurrentProjectInfo();
 if (!project) return {project:null,schematics:[],active_document_id:null};
 if (!project.uuid || !Array.isArray(project.data)) throw Error('PROJECT_NOT_READY');
 const schematics = [];
@@ -113,10 +115,10 @@ for (const item of project.data) {
   });
   schematics.push({id:sch.uuid, name:sch.name, pages});
 }
-const active = await readDocumentIdentity(eda, true);
 const isPage = doc => doc?.documentType === 1 && doc.parentProjectUuid === project.uuid && !!doc.tabId;
 const result = {project:{id:project.uuid,name:project.friendlyName || project.name},
-                schematics,active_document_id:isPage(active) ? active.uuid : null};
+                schematics,active_document_id:isPage(active) ? active.uuid : null,
+                read_only:!!inventory, active_page_only:!!inventory?.partial};
 if (document_id) {
   if (project.uuid !== project_id || result.active_document_id !== document_id || !active.tabId ||
       !schematics.some(s => s.pages.some(p => p.id === document_id))) return result;
@@ -469,6 +471,12 @@ def inspect_session(session_id: str, project_id: str | None = None, document_id:
     result = {"version": version, "session_id": session_id, "project": project,
               "data_source": "editor", "state": state, "message": message,
               "schematics": schematics, "active_document_id": active}
+    if data.get("read_only") is True:
+        result["read_only"] = True
+        result["message"] = "已交叉核对当前原理图，仅可只读复核。"
+        if data.get("active_page_only") is True:
+            result["inventory_scope"] = "active_page"
+            result["message"] = "EDA 部分接口超时，仅列出已核验的当前原理图页，暂不可编辑。"
     if document_id is not None:
         if not project:
             raise JlcCliError(message, state)

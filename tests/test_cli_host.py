@@ -201,6 +201,33 @@ async def test_unconfirmed_document_not_misreported_as_missing_window(editor):
     assert svc.cli_host.health['state'] == 'unavailable'
     assert svc.cli_host.health['reason'] == 'document_unconfirmed'
     assert svc.cli_host.health['unconfirmed_windows'] == 1
+    assert svc.cli_host.health['visible_windows'] == 1
+
+
+async def test_active_page_scope_invalidates_old_directory_and_recovers(editor):
+    svc, fake = editor
+    svc.workspaces['live'] = {'projects': []}
+    fake.observation = dict(proof='active_page')
+    await svc.cli_host.refresh(force=True)
+    assert 'live' not in svc.workspaces
+    for route in ('status', 'dashboard.state'):
+        state = await svc.dispatch(route, {})
+        assert state['editor']['active_page_only_windows'] == 1
+        assert state['sessions'][0]['active_page_only'] is True
+        assert state['sessions'][0]['document_read_only'] is True
+    with pytest.raises(ValueError, match='仅可复核'):
+        await svc.call('live', 'documents.activate', {'project_id': 'project', 'document_id': 'page'})
+    assert not fake.calls
+    svc.workspaces['live'] = {'projects': []}
+    fake.document = dict(fake.document, id='next', tab_id='next@project')
+    await svc.cli_host.refresh(force=True)
+    assert 'live' not in svc.workspaces
+    svc.workspaces['live'] = {'projects': []}
+    fake.observation = {}
+    await svc.cli_host.refresh(force=True)
+    assert 'live' not in svc.workspaces
+    assert not svc.extensions['live']['document_read_only']
+    assert not svc.cli_host.health.get('active_page_only_windows')
 
 
 async def test_verified_read_does_not_grant_edit_permission(editor):

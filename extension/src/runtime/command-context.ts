@@ -1,4 +1,4 @@
-import { readDocumentIdentity } from '../../../src/exiaor_eda_mcp/data/current-document.js';
+import { readDocumentIdentity, type DocumentInventory } from '../../../src/exiaor_eda_mcp/data/current-document.js';
 import { createNativeInvoker } from './action-router';
 import { Data, Host, LibraryCopySource, RuntimeContext, encodeValue, decodeValue } from './context';
 
@@ -18,8 +18,10 @@ export function newState() {
 export type State = ReturnType<typeof newState>;
 
 export function createCommandContext(state: State, p: Data, project: string | null, version: string, readOnly: boolean) {
+  let inventory: DocumentInventory | undefined;
   async function currentDocument(): Promise<Data | null> {
-    const info = await readDocumentIdentity(eda, readOnly);
+    inventory = undefined;
+    const info = await readDocumentIdentity(eda, readOnly, value => { inventory = value; });
     return info ? { id: info.uuid, tab_id: info.tabId, type: info.documentType, project_id: info.parentProjectUuid ?? null } : null;
   }
   let stage = 'checking_document';
@@ -41,6 +43,7 @@ export function createCommandContext(state: State, p: Data, project: string | nu
       timers.add(timer);
     },
     currentDocument,
+    currentInventory: () => inventory,
     assertDocument: async id => {
       const doc = await currentDocument();
       if (id && doc?.id !== id) throw Error('Target document is no longer active');
@@ -53,8 +56,14 @@ export function createCommandContext(state: State, p: Data, project: string | nu
     invoke: async () => { throw Error('Unavailable native invoker'); },
   };
   const invoke = createNativeInvoker(context);
-  context.invoke = (path, args) => path === 'dmt_SelectControl.getCurrentDocumentInfo' && !args?.length
-    ? readDocumentIdentity(eda, readOnly) : invoke(path, args);
+  context.invoke = async (path, args) => {
+    if (path === 'dmt_SelectControl.getCurrentDocumentInfo' && !args?.length)
+      return readDocumentIdentity(eda, readOnly);
+    if (inventory?.partial && ['dmt_Project.getCurrentProjectInfo', 'dmt_Schematic.getCurrentSchematicPageInfo',
+        'dmt_EditorControl.getSplitScreenTree'].includes(path))
+      throw Error('CURRENT_PAGE_ONLY: full directory unavailable. Use documents.list for the verified page.');
+    return invoke(path, args);
+  };
   return {
     context,
     get stage() { return stage; },

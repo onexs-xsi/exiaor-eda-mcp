@@ -133,7 +133,8 @@ export async function listDocuments(ctx: RuntimeContext, _p: Data): Promise<Data
     try { return await ctx.invoke(path, args); }
     catch (error) { warnings.push(`${path}: ${String(error)}`); return undefined; }
   };
-  const [projectValue, treeValue] = await Promise.all([
+  const proof = ctx.currentInventory?.();
+  const [projectValue, treeValue] = proof ? [proof.project, proof.tree] : await Promise.all([
     optionalRead('dmt_Project.getCurrentProjectInfo'), optionalRead('dmt_EditorControl.getSplitScreenTree'),
   ]);
   const projectInfo = objectData(projectValue);
@@ -168,7 +169,8 @@ export async function listDocuments(ctx: RuntimeContext, _p: Data): Promise<Data
     const project = projects.get(projectId) ?? addProject({ id: projectId });
     (project!.documents as Data[]).push(entry);
   };
-  addProject(projectInfo, Array.isArray(projectInfo.data));
+  addProject(projectInfo, !proof?.partial && Array.isArray(projectInfo.data));
+  if (proof?.partial) warnings.push('EDA 部分接口超时，仅列出已核验的当前原理图页。完整目录和编辑暂不可用。');
   const visitItem = (raw: unknown, inherited: Data = {}): void => {
     const item = objectData(raw);
     const projectId = textField(item.parentProjectUuid) ?? textField(inherited.project_id) ?? currentProjectId;
@@ -248,10 +250,11 @@ export async function listDocuments(ctx: RuntimeContext, _p: Data): Promise<Data
   }
   // Only the current project and open tabs belong to this window.
   const after = await ctx.currentDocument();
-  if (after?.id !== current?.id || after?.project_id !== current?.project_id) {
+  if (after?.id !== current?.id || after?.project_id !== current?.project_id || after?.tab_id !== current?.tab_id) {
     throw new Error('EDA 焦点在读取文档列表期间发生变化，请刷新列表。');
   }
-  return { current, projects: [...projects.values()], tabs, warnings };
+  return { current, projects: [...projects.values()], tabs, warnings,
+    ...(proof?.partial ? {inventory_scope: 'active_page', read_only: true} : {}) };
 }
 
 export async function activateDocument(ctx: RuntimeContext, p: Data): Promise<Data> {

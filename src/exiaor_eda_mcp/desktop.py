@@ -35,7 +35,7 @@ from .desktop_interaction import (
     action_state, conflicts, is_read,
 )
 from .desktop_page_connection import (
-    apply_steps_visibility, build_connection_page, copy_endpoint,
+    EditorStatus, apply_steps_visibility, build_connection_page, copy_endpoint,
     render_connection, toggle_steps,
 )
 from .desktop_page_documents import (
@@ -836,6 +836,9 @@ class DesktopWindow(QMainWindow):
                     return
                 warnings = result.get('warnings') or []
                 self._discovery_warnings = [safe_text(item) for item in (warnings if isinstance(warnings, list) else [warnings])]
+                if result.get('inventory_scope') == 'active_page':
+                    # This warning already follows the live workspace and expires with it.
+                    self._discovery_warnings = []
                 if partial_discovery:
                     details = '\n'.join(self._discovery_warnings[:5]) or '部分 EDA 实例未能读取，请稍后重新发现工程。'
                     self._connection_error = False
@@ -843,7 +846,12 @@ class DesktopWindow(QMainWindow):
                     self._banner_error_operation = operation
                     self._retry.offer(operation, sessions=result.get('failed_sessions'), load_more=parameters.get('load_more'))
                     self._append_log('WARN', '工程目录部分更新 · ' + ' · '.join(self._discovery_warnings))
-            if not partial_discovery and not (operation == 'documents.list' and self._auto_discovering_session):
+            if operation == 'status' and parameters.get('refresh_cli') and isinstance(result, dict):
+                info = EditorStatus(result if 'editor' in result else self.state)
+                message = info.summary if info.visible else '未发现可用的 EDA 窗口，请查看下方检测结果。'
+                self._show_banner('检测结果 · ' + message, warning=info.limited or not info.connected)
+                self._banner_timer.start(6000)
+            elif not partial_discovery and not (operation == 'documents.list' and self._auto_discovering_session):
                 self._show_banner(f'{name}：请求已完成。')
             elif not partial_discovery and self._banner_error_operation == operation:
                 self._hide_banner()
@@ -1096,12 +1104,14 @@ class DesktopWindow(QMainWindow):
             ))
 
         online = [session for session in sessions if session.get('connected', True)]
+        editor_status = EditorStatus(self.state)
         self.connection_badge.setText('●  本机服务已停止' if stopped else f'●  {len(blocks)} 项写入待核对' if blocks else '●  本机服务已连接')
         self._badge_style(not stopped, bool(blocks) and not stopped)
         self.eda_badge.setVisible(not stopped)
         if not stopped:
-            self.eda_badge.setText(f'●  EDA 已连接 ({len(online)})' if online else '○  EDA 未连接')
-            self.eda_badge.setObjectName('pill' if online else 'pillOffline')
+            self.eda_badge.setText(editor_status.badge)
+            self.eda_badge.setToolTip(editor_status.summary)
+            self.eda_badge.setObjectName('pill' if online and not editor_status.limited else 'pillOffline')
             polish_widget(self.eda_badge)
 
         self._nav_labels[2] = f'协作与任务 · 阻塞 {len(blocks)}' if blocks else '协作与任务'
@@ -1129,7 +1139,7 @@ class DesktopWindow(QMainWindow):
 
         self.footer_status.setText(
             '后台已停止 · 自动启动已暂停' if stopped
-            else f'每 2.5 秒同步 · 最近读取 {datetime.now():%H:%M:%S} · {len(online)} 个 EDA 实例'
+            else f'每 2.5 秒同步 · 最近读取 {datetime.now():%H:%M:%S} · {editor_status.summary}'
         )
         self._render_logs()
         if isinstance(self.state.get('proposals'), list) and not self._bridge_connected:

@@ -36,21 +36,39 @@ export async function readDocumentIdentity(host, readOnly, onProof) {
 
   const failed = () => { throw Error('CURRENT_DOCUMENT_UNCONFIRMED'); };
   const valid = value => typeof value === 'string' && value.length > 0 && value.length <= 128 && !value.includes('@');
-  async function schematic() {
-    const [page, project, tree] = await Promise.all([
-      host.dmt_Schematic.getCurrentSchematicPageInfo(),
-      host.dmt_Project.getCurrentProjectInfo(),
-      host.dmt_EditorControl.getSplitScreenTree(),
-    ]);
-    if (!valid(page?.uuid) || !valid(page.parentSchematicUuid) || !valid(project?.uuid)
-        || page.itemType !== 'Schematic Page' || !Array.isArray(project.data)) failed();
+  // Some renderers leave several focus-dependent getters pending together.
+  // Share only an in-flight marker, never results, between invocations.
+  async function focusRead(name, read) {
+    const slot = '__exiaor_pending_focus_' + name;
+    const pending = globalThis[slot];
+    if (pending && Date.now() - pending.start < 60000) return expired;
+    const marker = {start: Date.now()};
+    globalThis[slot] = marker;
+    const request = Promise.resolve().then(read).finally(() => {
+      if (globalThis[slot] === marker) delete globalThis[slot];
+    });
+    const result = await bounded(request, 600);
+    if (result === expired) request.then(() => { changed = true; }, () => { changed = true; });
+    return result;
+  }
+  let changed = false;
+  function matchPage(pages, id, groupId, projectId) {
+    if (!Array.isArray(pages)) failed();
+    const matches = pages.filter(p => p?.uuid === id);
+    const page = matches[0];
+    if (matches.length !== 1 || page.itemType !== 'Schematic Page' ||
+        page.parentSchematicUuid !== groupId || (page.parentProjectUuid && page.parentProjectUuid !== projectId)) failed();
+    return page;
+  }
+  function checkProject(project, page) {
+    if (!Array.isArray(project.data)) failed();
     const groups = project.data.map(item => item?.itemType === 'Board' ? item.schematic : item)
       .filter(group => group?.uuid === page.parentSchematicUuid);
     if (groups.length !== 1 || groups[0].itemType !== 'Schematic' || !Array.isArray(groups[0].page)) failed();
-    const matches = groups[0].page.filter(p => p?.uuid === page.uuid);
-    if (matches.length !== 1 || matches[0].parentSchematicUuid !== page.parentSchematicUuid) failed();
-
-    const tabId = page.uuid + '@' + project.uuid;
+    if (groups[0].parentProjectUuid && groups[0].parentProjectUuid !== project.uuid) failed();
+    matchPage(groups[0].page, page.uuid, page.parentSchematicUuid, project.uuid);
+  }
+  function matchTab(tree, tabId, page, project) {
     const tabs = [];
     function visit(node, depth) {
       if (!node || depth > 16) failed();
@@ -62,27 +80,82 @@ export async function readDocumentIdentity(host, readOnly, onProof) {
     if (tabs.length !== 1 || tab.documentType !== 1 || tab.data?.pid !== project.uuid ||
         tab.data['data-model-sheet-uuid'] !== page.uuid ||
         tab.data['data-schematic-uuid'] !== page.parentSchematicUuid) failed();
-    if (await host.dmt_EditorControl.getDocumentReadyState(tabId) !== 'ready') failed();
-
-    // Check the actual focused source, even when several pages are ready. Keep
-    // the text in this renderer and only return the verified identity.
+    return tab;
+  }
+  async function sourceId() {
     const source = await host.sys_FileManager.getDocumentSource();
     if (typeof source !== 'string') failed();
     const line = source.slice(0, 16384).trimStart().split('\n', 1)[0].trimEnd();
     const cut = line.indexOf('||');
     if (cut < 1 || !line.endsWith('|') || JSON.parse(line.slice(0, cut)).type !== 'DOCHEAD') failed();
     const header = JSON.parse(line.slice(cut + 2, -1));
-    if (header.docType !== 'SCH_PAGE' || header.uuid !== page.uuid) failed();
-    const [after, group] = await Promise.all([
-      host.dmt_Schematic.getCurrentSchematicPageInfo(), host.dmt_Schematic.getCurrentSchematicInfo(),
-    ]);
-    if (after?.uuid !== page.uuid || after.parentSchematicUuid !== page.parentSchematicUuid ||
-        group?.uuid !== page.parentSchematicUuid || group.parentProjectUuid !== project.uuid) failed();
-    return {uuid: page.uuid, parentProjectUuid: project.uuid, tabId, documentType: 1};
+    if (header.docType !== 'SCH_PAGE' || !valid(header.uuid)) failed();
+    return header.uuid;
   }
-  const verified = await bounded(schematic(), 2600);
-  if (verified === expired) failed();
+  async function schematic() {
+    const sch = host.dmt_Schematic, editor = host.dmt_EditorControl;
+    const [page, project, tree] = await Promise.all([
+      focusRead('page', () => sch.getCurrentSchematicPageInfo()),
+      focusRead('project', () => host.dmt_Project.getCurrentProjectInfo()),
+      focusRead('tree', () => editor.getSplitScreenTree()),
+    ]);
+    if (page !== expired && (!valid(page?.uuid) || !valid(page.parentSchematicUuid) ||
+        page.itemType !== 'Schematic Page')) failed();
+    if (project !== expired && !valid(project?.uuid)) failed();
+    if (tree !== expired && !tree) failed();
+    const partial = [page, project, tree].includes(expired);
+    if (!partial) {
+      checkProject(project, page);
+      const tabId = page.uuid + '@' + project.uuid;
+      matchTab(tree, tabId, page, project);
+      if (await editor.getDocumentReadyState(tabId) !== 'ready' || await sourceId() !== page.uuid) failed();
+      const [after, group] = await Promise.all([sch.getCurrentSchematicPageInfo(), sch.getCurrentSchematicInfo()]);
+      if (after?.uuid !== page.uuid || after.parentSchematicUuid !== page.parentSchematicUuid ||
+          group?.uuid !== page.parentSchematicUuid || group.parentProjectUuid !== project.uuid) failed();
+      return {doc: {uuid: page.uuid, parentProjectUuid: project.uuid, tabId, documentType: 1},
+              inventory: {partial, project, tree}};
+    }
+
+    // A timed-out directory is not evidence of a closed window. Anchor lookup
+    // to the focused source, then independently verify its group and split.
+    const [id, group, pages] = await Promise.all([sourceId(), sch.getCurrentSchematicInfo(),
+      sch.getCurrentSchematicAllSchematicPagesInfo()]);
+    const pid = group?.parentProjectUuid, gid = group?.uuid;
+    if (!valid(pid) || !valid(gid) || group.itemType !== 'Schematic') failed();
+    const current = matchPage(group.page, id, gid, pid);
+    matchPage(pages, id, gid, pid);
+    if (page !== expired && (page.uuid !== id || page.parentSchematicUuid !== gid ||
+        (page.parentProjectUuid && page.parentProjectUuid !== pid))) failed();
+    if (project !== expired) {
+      if (project.uuid !== pid) failed();
+      checkProject(project, current);
+    }
+    const tabId = id + '@' + pid;
+    const [brief, split] = await Promise.all([host.dmt_Project.getProjectInfo(pid),
+      editor.getSplitScreenIdByTabId(tabId)]);
+    if (brief?.uuid !== pid || !valid(split)) failed();
+    if (tree !== expired) matchTab(tree, tabId, current, brief);
+    const tabs = await editor.getTabsBySplitScreenId(split);
+    if (!Array.isArray(tabs)) failed();
+    const tab = matchTab({tabs}, tabId, current, brief);
+    if (await editor.getDocumentReadyState(tabId) !== 'ready') failed();
+    const [after, screen] = await Promise.all([sch.getCurrentSchematicInfo(), editor.getSplitScreenIdByTabId(tabId)]);
+    if (after?.uuid !== gid || after.parentProjectUuid !== pid || screen !== split) failed();
+    matchPage(after.page, id, gid, pid);
+    if (await sourceId() !== id || changed) failed();
+    // This is a projection of one verified page, never a complete project or
+    // tab inventory. Do not forward native tab caches or unrelated documents.
+    return {doc: {uuid: id, parentProjectUuid: pid, tabId, documentType: 1},
+      inventory: {partial, project: {uuid: pid, name: brief.friendlyName || brief.name,
+        data: [{uuid: gid, itemType: 'Schematic', name: group.name, parentProjectUuid: pid,
+          page: [{uuid: id, itemType: 'Schematic Page', name: current.name, parentSchematicUuid: gid}]}]},
+        tree: {id: split, tabs: [{tabId, documentType: 1, parentProjectUuid: pid, documentUuid: id,
+          title: tab.title, isUnSaved: tab.isUnSaved}]}}};
+  }
+  const evidence = await bounded(schematic(), 3200);
+  if (evidence === expired) failed();
+  const verified = evidence.doc;
   if (settled && (!native || Object.keys(verified).some(k => native[k] !== verified[k]))) failed();
-  onProof?.();
+  onProof?.(evidence.inventory);
   return verified;
 }

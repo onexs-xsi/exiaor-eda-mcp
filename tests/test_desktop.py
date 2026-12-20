@@ -248,6 +248,45 @@ def test_cli_diagnostics_distinguish_failures_from_empty_windows(ui, state, expe
     assert window.cli_refresh.isEnabled()
 
 
+def test_detected_editor_readonly_and_recovery_are_consistent(ui):
+    window, service = ui
+    state = service.state
+    session = state['sessions'][0]
+    state.update(sessions=[], documents=[], editor=dict(state='unavailable', reason='document_unconfirmed',
+                                                        visible_windows=1, unconfirmed_windows=1))
+    load(window)
+    assert '待确认' in window.eda_badge.text()
+    assert '已发现 1' in window.connected_eda_title.text() and '待确认' in window.connected_eda_tag.text()
+    assert '1 个 EDA 窗口' in window.footer_status.text()
+    assert '已发现' in window.sessions_empty.text() and window.metrics['sessions'].text() == '1'
+    assert '已发现' in window.documents_empty.text()
+    window._request_result('status', state, {'refresh_cli': True})
+    assert '1 个待确认' in window.banner.text() and window._banner_timer.isActive()
+    assert window.banner_frame.objectName() == 'bannerWarning'
+    session.update(document_read_only=True, active_page_only=True)
+    state.update(sessions=[session], documents=deepcopy(BASE_STATE['documents'][:1]),
+                 editor=dict(state='ready', visible_windows=1, read_only_windows=1, active_page_only_windows=1))
+    load(window)
+    assert all('只读' in w.text() for w in (window.eda_badge, window.footer_status, window.connected_eda_tag,
+                                         window.cli_state, window.sessions_table.item(0, 3)))
+    assert '当前原理图页' in window.cli_detail.text()
+    window.navigate(1)
+    window.documents_tree.setCurrentItem(window.documents_tree.topLevelItem(0).child(0))
+    assert not window.activate_button.isEnabled() and not window.close_button.isEnabled()
+    assert not window.claim_button.isEnabled()
+    assert not window.native_check_button.isEnabled()
+    assert window.documents_tree.currentItem().text(4) == '只读'
+    state['editor'].update(visible_windows=2, unconfirmed_windows=1)
+    load(window)
+    assert '部分受限' in window.eda_badge.text() and '1 个待确认' in window.footer_status.text()
+    session.update(document_read_only=False, active_page_only=False)
+    state.update(editor=dict(state='ready', visible_windows=1))
+    load(window)
+    assert '已连接' in window.eda_badge.text() and '只读' not in window.footer_status.text()
+    assert window.connected_eda_tag.text() == '已就绪'
+    assert window.activate_button.isEnabled()
+
+
 def test_action_error_remains_visible_after_successful_background_refresh(ui):
     window, service = ui
     load(window)

@@ -186,6 +186,14 @@ def sync_session_filter(window, sessions: list[dict]) -> None:
 
 
 def enqueue_session_discovery(window, sessions: list[dict]) -> None:
+    scopes = {s['id']: (s.get('instance_id'), bool(s.get('active_page_only')),
+                         (s.get('document') or {}).get('tab_id') if s.get('active_page_only') else None)
+              for s in sessions if s.get('id')}
+    previous = getattr(window, '_inventory_scopes', {})
+    for sid, scope in previous.items():
+        if scopes.get(sid) != scope:
+            window._discovered_sessions.discard(sid)
+    window._inventory_scopes = scopes
     for session in sessions:
         sid = str(first(session, 'id', 'session', 'session_id', default=''))
         try:
@@ -248,7 +256,9 @@ def render_documents(window) -> None:
         return ((not selected_session or first(session, 'id', 'session', 'session_id') == selected_session)
                 and page.get('anchor') and page.get('end', 0) < page.get('total', 0))
     window.workspace_more.setVisible(any(has_more(s) for s in rows(window.state.get('sessions'))))
-    signature = (window._documents, window.state.get('projects'), query, selected_session)
+    readonly_sessions = {s.get('id') for s in rows(window.state.get('sessions')) if s.get('document_read_only')}
+    pending = (window.state.get('editor') or {}).get('unconfirmed_windows')
+    signature = (window._documents, window.state.get('projects'), query, selected_session, readonly_sessions, pending)
     if getattr(window, '_document_render_signature', None) == signature:
         document_selected(window)
         return
@@ -329,6 +339,8 @@ def render_documents(window) -> None:
                 parent = branches[branch_key]
             lease = item.get('lease') or item.get('claim') or {}
             owner = first(lease, 'owner_name', 'owner', 'client_name', 'client_id', default='可用') if isinstance(lease, dict) else str(lease)
+            if session in readonly_sessions and not lease:
+                owner = '只读'
             kind = document_kind(item)
             doc_type = {'sch': '原理图', 'pcb': 'PCB'}.get(kind, str(first(item, 'type', 'document_type', default='图纸')))
             child = QTreeWidgetItem([
@@ -360,7 +372,9 @@ def render_documents(window) -> None:
     filtered = bool(query or selected_session)
     window.documents_empty_title.setText('没有匹配的工程或图纸' if filtered else '尚未读取到工程图纸')
     window.documents_empty.setText(
-        '请清除搜索或更换 EDA 实例。' if filtered else '在嘉立创 EDA 专业版打开工程，然后点击「重新发现工程」。'
+        '请清除搜索或更换 EDA 实例。' if filtered else
+        '已发现 EDA 窗口，正在等待确认当前图页。' if pending
+        else '在嘉立创 EDA 专业版打开工程，然后点击「重新发现工程」。'
     )
     document_selected(window)
 
@@ -390,6 +404,10 @@ def document_selected(window) -> None:
         window.selected_lease.setToolTip('')
         window.selected_detail.setText('选择图纸后可切换图页、运行检查或管理占用。')
     valid = bool(selected and all(document_parameters(selected).values()) and window.loaded and not window._busy & BACKEND_ACTIONS)
+    readonly = any(s.get('id') == target.get('session') and s.get('document_read_only')
+                   for s in rows(window.state.get('sessions')))
+    if readonly:
+        window.selected_detail.setText('当前窗口只读，暂不可切换、关闭或编辑图纸。')
     lease = (selected or {}).get('lease') or {}
     mine = lease.get('client_id') == window.client['id'] and bool(lease.get('lease_id'))
     for widget, operation, available, reason in (
@@ -399,6 +417,8 @@ def document_selected(window) -> None:
         (window.renew_button, 'document.renew', valid and mine, '仅可延长本工作台持有的图纸占用。'),
         (window.release_button, 'document.release', valid and mine and not lease.get('busy'), '仅可释放本工作台持有且空闲的图纸占用。'),
     ):
+        if readonly and operation in ('documents.activate', 'documents.close', 'document.claim'):
+            available, reason = False, '当前窗口只读，等待原生焦点恢复。'
         action_state(widget, available=available, busy=conflicts(operation, window._busy), reason=reason)
     window.review_button.setEnabled(valid and bool(document_kind(selected)) and 'job.submit' not in window._busy)
     window.review_button.setToolTip(
@@ -407,9 +427,9 @@ def document_selected(window) -> None:
     active_schematic = valid and document_kind(selected) == 'sch' and bool(selected.get('active', selected.get('is_active')))
     action_state(
         window.native_check_button,
-        available=active_schematic,
+        available=active_schematic and not readonly,
         busy=conflicts('schematic.native_check', window._busy),
-        reason='请选择 EDA 中已激活的原理图。',
+        reason='只读窗口暂不支持原生检查。' if readonly else '请选择 EDA 中已激活的原理图。',
     )
     report = window._native_schematic_result
     if active_schematic and report and all(report[0].get(key) == value for key, value in target.items()):
