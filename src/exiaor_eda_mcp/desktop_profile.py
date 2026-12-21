@@ -7,6 +7,16 @@ from .desktop_dialog_widgets import label, message_text, page, panel, role
 from .profile_migration import migrate_profile, migration_error_message
 
 
+def confirm_migration(required: ProfileMigrationRequired, upgrade_receipt=None) -> bool:
+    """Continue only after the operator completes migration in the dialog."""
+    if MigrationDialog(required).exec() == QDialog.DialogCode.Accepted:
+        return True
+    if upgrade_receipt:
+        from .desktop_update import write_handoff
+        write_handoff(upgrade_receipt, error='旧版数据尚未迁移，新版已退出。')
+    return False
+
+
 class _Migration(QThread):
     def __init__(self, required, parent):
         super().__init__(parent)

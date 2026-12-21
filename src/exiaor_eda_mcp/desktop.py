@@ -1284,11 +1284,8 @@ def run_desktop(settings: Settings | None = None, *, upgrade_receipt=None) -> in
     try:
         settings = settings or load_settings()
     except ProfileMigrationRequired as required:
-        from .desktop_profile import MigrationDialog
-        if MigrationDialog(required).exec() != QDialog.DialogCode.Accepted:
-            if upgrade_receipt:
-                from .desktop_update import write_handoff
-                write_handoff(upgrade_receipt, error='旧版数据尚未迁移，新版已退出。')
+        from .desktop_profile import confirm_migration
+        if not confirm_migration(required, upgrade_receipt):
             return 1
         settings = load_settings()
     with process_hooks(settings.directory, 'desktop'):
