@@ -153,4 +153,55 @@ for (const change of [
   assert.equal(r.document,null);
   assert.equal(f.state.writes,0);
 }
-console.log('PASS: stalled focus and directory, scoped page identity, late conflicts, ambiguous tabs and write exclusion.');
+// Some online renderers never resolve the generic selection getter even though
+// the board, page, schematic, project and split all provide native focus.
+function boardFixture() {
+  const f=fixture();
+  f.eda.dmt_Board={getCurrentBoardInfo:async()=>({
+    uuid:'board',itemType:'Board',name:'Board 1',schematic:f.group})};
+  f.eda.dmt_Project.getCurrentProjectInfo=async()=>({uuid:'project',data:[
+    {name:'Board 1',itemType:'Board',schematic:f.group}]});
+  f.eda.dmt_EditorControl.getSplitScreenIdByTabId=async()=> 'one';
+  f.eda.dmt_EditorControl.getTabsBySplitScreenId=async()=> f.tabs;
+  f.eda.sch_PrimitiveText={async modify(id){
+    f.state.writes++;
+    return {id};
+  }};
+  return f;
+}
+const changeText=f=>f.request('api.call',{document_id:'A',project_id:'project',
+  path:'sch_PrimitiveText.modify',args:['text',{content:'checked'}]}, {tab:'A@project'});
+{
+  const f=boardFixture();
+  const r=await changeText(f);
+  assert.equal(r.ok,true,r.error);
+  assert.equal(r.document.tab_id,'A@project');
+  assert.equal(f.state.writes,1);
+  assert.ok(f.state.sources>=4,'check the native source twice on both sides of the action');
+  f.state.active='B';
+  assert.equal((await changeText(f)).ok,false,'never reuse a previous focus');
+  assert.equal(f.state.writes,1);
+}
+for (const change of [
+  f=>f.eda.dmt_Board.getCurrentBoardInfo=async()=>undefined,
+  f=>f.eda.dmt_Board.getCurrentBoardInfo=async()=>({uuid:'board',itemType:'Board',schematic:{...f.group,uuid:'other'}}),
+  f=>f.eda.dmt_EditorControl.getTabsBySplitScreenId=async()=>[f.tabs[0]],
+  f=>f.eda.dmt_EditorControl.getSplitScreenIdByTabId=async()=> 'other',
+  f=>f.eda.dmt_EditorControl.getDocumentReadyState=async()=> 'loading',
+  f=>f.tabs.push({...f.tabs[1]}),
+  f=>f.tabs[1].isReadOnly=true,
+  f=>f.tabs[1].data.pid='other',
+  f=>f.eda.dmt_Project.getCurrentProjectInfo=async()=>({uuid:'other',data:[]}),
+  f=>f.eda.dmt_Schematic.getCurrentSchematicPageInfo=async()=>undefined,
+  f=>f.eda.sys_FileManager.getDocumentSource=async()=>f.source(++f.state.sources===1?'A':'B'),
+  f=>f.eda.dmt_EditorControl.getTabsBySplitScreenId=async()=>{f.state.active='B';return f.tabs;},
+  f=>{let reply; f.eda.dmt_SelectControl.getCurrentDocumentInfo=()=>new Promise(r=>{reply=r;});
+      f.eda.dmt_Board.getCurrentBoardInfo=async()=>{reply({uuid:'B'});return {uuid:'board',name:'Board 1',itemType:'Board',schematic:f.group};};},
+]){
+  const f=boardFixture();
+  change(f);
+  const r=await changeText(f);
+  assert.equal(r.ok,false,String(change));
+  assert.equal(f.state.writes,0);
+}
+console.log('PASS: native board focus, scoped page identity, late conflicts, ambiguous tabs and write exclusion.');

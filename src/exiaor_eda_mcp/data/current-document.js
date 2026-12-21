@@ -14,9 +14,10 @@ export async function readDocumentIdentity(host, readOnly, onProof) {
   // An abandoned CLI invocation does not cancel the native getter. Avoid piling
   // up more of them during window polling. A late answer can only clear the gate.
   const prior = globalThis[key];
-  let native, settled = false;
-  if (!readOnly || !prior || Date.now() - prior.start >= 60000) {
+  let native, settled = false, pendingNative = prior, rejected = false;
+  if (!prior || Date.now() - prior.start >= 60000) {
     const marker = {start: Date.now()};
+    pendingNative = marker;
     globalThis[key] = marker;
     const clear = () => { if (globalThis[key] === marker) delete globalThis[key]; };
     let reply;
@@ -25,14 +26,14 @@ export async function readDocumentIdentity(host, readOnly, onProof) {
     if (!reply?.then) { clear(); return reply; }
     const request = reply.then(value => {
       clear(); settled = true; native = value; return value;
-    }, error => { clear(); throw error; });
+    }, error => { clear(); rejected = true; throw error; });
     // Do not arm a Chromium timer for a value already available this turn.
     await Promise.resolve();
     if (settled) return native;
     const answer = await bounded(request, readOnly ? 450 : 1800);
     if (answer !== expired) return answer;
   }
-  if (!readOnly) throw Error('CURRENT_DOCUMENT_TIMEOUT: native focus required; action stopped');
+  const requireFocus = () => { throw Error('CURRENT_DOCUMENT_TIMEOUT: native focus required; action stopped'); };
 
   const failed = () => { throw Error('CURRENT_DOCUMENT_UNCONFIRMED'); };
   const valid = value => typeof value === 'string' && value.length > 0 && value.length <= 128 && !value.includes('@');
@@ -68,11 +69,14 @@ export async function readDocumentIdentity(host, readOnly, onProof) {
     if (groups[0].parentProjectUuid && groups[0].parentProjectUuid !== project.uuid) failed();
     matchPage(groups[0].page, page.uuid, page.parentSchematicUuid, project.uuid);
   }
-  function matchTab(tree, tabId, page, project) {
+  function matchTab(tree, tabId, page, project, split) {
     const tabs = [];
     function visit(node, depth) {
       if (!node || depth > 16) failed();
-      for (const t of node.tabs ?? []) if (t.tabId === tabId) tabs.push(t);
+      for (const t of node.tabs ?? []) if (t.tabId === tabId) {
+        if (split !== undefined && node.id !== split) failed();
+        tabs.push(t);
+      }
       for (const child of node.children ?? []) visit(child, depth + 1);
     }
     visit(tree, 0);
@@ -91,6 +95,42 @@ export async function readDocumentIdentity(host, readOnly, onProof) {
     const header = JSON.parse(line.slice(cut + 2, -1));
     if (header.docType !== 'SCH_PAGE' || !valid(header.uuid)) failed();
     return header.uuid;
+  }
+  // The public getCurrent*Info methods report the last input focus, not just
+  // the opened documents. Require all four owners, the actual split and the
+  // focused source to agree. Directory reconstruction alone is read-only.
+  async function boardFocus(page, project, tree, tabId, group) {
+    const editor = host.dmt_EditorControl, sch = host.dmt_Schematic;
+    if (!host.dmt_Board?.getCurrentBoardInfo || !editor.getSplitScreenIdByTabId ||
+        !editor.getTabsBySplitScreenId) return false;
+    const [board, split] = await Promise.all([
+      focusRead('board', () => host.dmt_Board.getCurrentBoardInfo()),
+      focusRead('split', () => editor.getSplitScreenIdByTabId(tabId)),
+    ]);
+    if (!board || board === expired || split === expired) return false;
+    const owners = project.data.filter(item => item?.itemType === 'Board' && item.schematic?.uuid === group.uuid);
+    const owner = owners[0];
+    if (owners.length !== 1 || !valid(board.uuid) || board.itemType !== 'Board' ||
+        !board.name || owner.name !== board.name || (owner.uuid && owner.uuid !== board.uuid) ||
+        (board.parentProjectUuid && board.parentProjectUuid !== project.uuid) ||
+        board.schematic?.uuid !== group.uuid || board.schematic.parentProjectUuid !== project.uuid ||
+        group.itemType !== 'Schematic' || !valid(split)) failed();
+    matchPage(board.schematic.page, page.uuid, group.uuid, project.uuid);
+    matchPage(group.page, page.uuid, group.uuid, project.uuid);
+    const tab = matchTab(tree, tabId, page, project, split);
+    const tabs = await focusRead('splitTabs', () => editor.getTabsBySplitScreenId(split));
+    if (tabs === expired) return false;
+    if (!Array.isArray(tabs)) failed();
+    const peer = matchTab({tabs}, tabId, page, project);
+    if ([board, owner, group, page, project, tab, tab.data, peer, peer.data].some(
+      item => item.isReadOnly || item.readOnly || item.isEditable === false)) return false;
+    if (await editor.getDocumentReadyState(tabId) !== 'ready' || await sourceId() !== page.uuid) failed();
+    const [last, endSplit] = await Promise.all([
+      sch.getCurrentSchematicPageInfo(), editor.getSplitScreenIdByTabId(tabId),
+    ]);
+    matchPage([last], page.uuid, group.uuid, project.uuid);
+    if (endSplit !== split) failed();
+    return true;
   }
   async function schematic() {
     const sch = host.dmt_Schematic, editor = host.dmt_EditorControl;
@@ -112,9 +152,11 @@ export async function readDocumentIdentity(host, readOnly, onProof) {
       const [after, group] = await Promise.all([sch.getCurrentSchematicPageInfo(), sch.getCurrentSchematicInfo()]);
       if (after?.uuid !== page.uuid || after.parentSchematicUuid !== page.parentSchematicUuid ||
           group?.uuid !== page.parentSchematicUuid || group.parentProjectUuid !== project.uuid) failed();
+      const focused = await boardFocus(page, project, tree, tabId, group);
       return {doc: {uuid: page.uuid, parentProjectUuid: project.uuid, tabId, documentType: 1},
-              inventory: {partial, project, tree}};
+              focused, inventory: {partial, project, tree}};
     }
+    if (!readOnly) requireFocus();
 
     // A timed-out directory is not evidence of a closed window. Anchor lookup
     // to the focused source, then independently verify its group and split.
@@ -155,7 +197,11 @@ export async function readDocumentIdentity(host, readOnly, onProof) {
   const evidence = await bounded(schematic(), 3200);
   if (evidence === expired) failed();
   const verified = evidence.doc;
-  if (settled && (!native || Object.keys(verified).some(k => native[k] !== verified[k]))) failed();
-  onProof?.(evidence.inventory);
+  if (rejected || (!settled && globalThis[key] !== pendingNative) ||
+      (settled && (!native || Object.keys(verified).some(k => native[k] !== verified[k])))) failed();
+  if (!evidence.focused) {
+    if (!readOnly) requireFocus();
+    onProof?.(evidence.inventory);
+  }
   return verified;
 }
