@@ -6,6 +6,16 @@ import secrets
 from . import APP_ID
 
 
+class ProfileMigrationRequired(RuntimeError):
+    """The legacy profile requires explicit migration before startup."""
+
+    def __init__(self, source: Path, target: Path):
+        self.source = source
+        self.target = target
+        super().__init__('检测到旧版工作台数据。请退出旧工作台并停止旧后台，再打开新版工作台确认迁移，'
+                         '或运行 exiaor-eda-mcp-cli.exe migrate-profile。旧目录和凭据将保留。')
+
+
 @dataclass(frozen=True)
 class Settings:
     directory: Path
@@ -42,11 +52,17 @@ def read_token(directory: Path) -> str:
     return token
 
 
+def service_port() -> int:
+    return int(os.environ.get('EXIAOR_EDA_MCP_PORT', '18767'))
+
+
 def settings() -> Settings:
     root = Path(os.environ.get('EXIAOR_EDA_MCP_DATA_DIR', str(default_directory())))
-    if root == default_directory() and not (root / 'token').exists() and (legacy_directory() / 'token').exists():
+    if root == default_directory() and not (root / 'token').exists():
         # Do not silently create a second identity, or copy a running SQLite DB.
-        raise RuntimeError('检测到旧版工作台数据。请先运行 migrate-profile 显式迁移；旧目录和凭据将保留。')
+        source = legacy_directory()
+        if (source / 'token').is_file():
+            raise ProfileMigrationRequired(source, root)
     root.mkdir(parents=True, exist_ok=True)
     token_path = root / 'token'
     try:
@@ -56,4 +72,4 @@ def settings() -> Settings:
     except FileExistsError:
         pass
     token = read_token(root)
-    return Settings(root, int(os.environ.get('EXIAOR_EDA_MCP_PORT', '18767')), token)
+    return Settings(root, service_port(), token)

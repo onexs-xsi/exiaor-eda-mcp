@@ -80,7 +80,9 @@
 
 当前发布包适用于 **Windows x64**。连接编辑器需要嘉立创 EDA 专业版桌面客户端，接入 AI 需要支持本机 stdio MCP 的客户端。
 
-**从 0.3.21 及以前的 Windows 包升级**　旧版更新器按原文件名检查压缩包。请将新版完整解压到独立目录。等任务结束，退出旧工作台并用旧版 CLI 的 `stop` 命令停止空闲后台。已有默认用户数据时，先在新版目录执行 `.\exiaor-eda-mcp-cli.exe migrate-profile`，再启动工作台。迁移会备份旧数据、校验数据库并保留原有授权选择。目标目录 `%USERPROFILE%\.exiaor-eda-mcp\jlceda` 已存在时不会覆盖。使用自定义数据目录的用户可直接用 `EXIAOR_EDA_MCP_DATA_DIR` 指向原目录。
+**从 0.3.21 及以前的 Windows 包升级**　旧版更新器按原文件名检查压缩包。请将新版完整解压到独立目录。等任务结束，退出旧工作台并用旧版 CLI 的 `stop` 命令停止空闲后台。
+
+启动新版工作台时，如提示检测到旧版数据，请核对原目录和新目录，选择「备份并迁移」。程序会备份数据、校验数据库，保留原目录、连接凭据和授权选择，然后继续启动。选择「取消并退出」不会迁移数据。也可在新版目录先执行 `.\exiaor-eda-mcp-cli.exe migrate-profile`。目标目录 `%USERPROFILE%\.exiaor-eda-mcp\jlceda` 已存在时不会覆盖或合并，请保留两个目录并核对数据。使用自定义数据目录的用户可直接用 `EXIAOR_EDA_MCP_DATA_DIR` 指向原目录。
 
 MCP 服务名统一为 `exiaor-eda-mcp`。升级时备份配置，将同一程序的旧条目替换为工作台生成的新片段，保留其他服务和自定义策略。端口变量为 `EXIAOR_EDA_MCP_PORT`。Codex 用户可先运行 `.\exiaor-eda-mcp-cli.exe configure-mcp` 预览差异，确认后加 `--apply`。保存后重载 MCP。自编脚本请同步使用 `exiaor_eda_mcp_guidance`、`exiaor_eda_mcp_tool_catalog` 和内置 Python 的 `exiaor_eda_mcp.call(...)`。
 

@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from .usage_reporting import observe
 from . import BRAND, WORKBENCH_CAPTION, WORKBENCH_TITLE, __version__ as DESKTOP_VERSION
-from .config import Settings, settings as load_settings
+from .config import ProfileMigrationRequired, Settings, settings as load_settings
 from .desktop_collab_host import (
     decide_current_proposal, handle_bridge_command, on_proposal_received,
     render_proposals, snapshot_ui_state,
@@ -1279,12 +1279,23 @@ def run_desktop(settings: Settings | None = None, *, upgrade_receipt=None) -> in
     app.setOrganizationName(BRAND)
     app.setStyle('Fusion')
     app.setFont(QFont('Microsoft YaHei UI', 10))
+    from .incident_hooks import process_hooks
     from .usage_choice import authorized_window
-    settings = settings or load_settings()
-    initialize_theme(settings.directory)
-    window = authorized_window(DesktopWindow, settings, upgrade_receipt)
-    if window is None:
-        return 1
-    if not upgrade_receipt:
-        window.show()
-    return app.exec()
+    try:
+        settings = settings or load_settings()
+    except ProfileMigrationRequired as required:
+        from .desktop_profile import MigrationDialog
+        if MigrationDialog(required).exec() != QDialog.DialogCode.Accepted:
+            if upgrade_receipt:
+                from .desktop_update import write_handoff
+                write_handoff(upgrade_receipt, error='旧版数据尚未迁移，新版已退出。')
+            return 1
+        settings = load_settings()
+    with process_hooks(settings.directory, 'desktop'):
+        initialize_theme(settings.directory)
+        window = authorized_window(DesktopWindow, settings, upgrade_receipt)
+        if window is None:
+            return 1
+        if not upgrade_receipt:
+            window.show()
+        return app.exec()

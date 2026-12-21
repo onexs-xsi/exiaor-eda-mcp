@@ -9,7 +9,27 @@ import socket
 import sqlite3
 from uuid import uuid4
 
-from .config import default_directory, legacy_directory, read_token
+from .config import default_directory, legacy_directory, read_token, service_port
+
+
+class ProfileInUse(ValueError):
+    pass
+
+
+class ProfileConflict(ValueError):
+    pass
+
+
+def migration_error_message(error):
+    if isinstance(error, ProfileInUse):
+        return '本机服务端口仍在使用。请等待任务结束，退出旧工作台并用旧版 CLI 的 stop 命令停止后台后重试。'
+    if isinstance(error, ProfileConflict):
+        return '新数据目录已存在，未覆盖或合并。请核对该目录和凭据，已完成迁移时请重新启动工作台。'
+    if isinstance(error, sqlite3.Error):
+        return '无法读取或校验旧数据库。请确认旧后台已退出，并检查数据库和可用磁盘空间。'
+    if isinstance(error, OSError):
+        return '无法备份或写入数据。请确认旧后台已停止，并检查文件占用、目录权限和可用磁盘空间。'
+    return '无法完成迁移。请检查旧目录、凭据和数据文件是否完整，确保源目录与目标目录相互独立。'
 
 
 def physical_file(path):
@@ -70,16 +90,18 @@ def copy_profile(source, destination):
             if dst.execute('PRAGMA integrity_check').fetchone()!=('ok',):raise ValueError('Migrated database failed integrity check')
 
 
-def migrate_profile(source=None, target=None, *, port=18767, additional_sources=()):
+def migrate_profile(source=None, target=None, *, port=None, additional_sources=()):
     source=Path(source or legacy_directory()).resolve();target=Path(target or default_directory()).resolve()
     if not source.is_dir() or not (source/'token').is_file():raise ValueError('No legacy profile with a token exists')
     if source==target or source.is_relative_to(target) or target.is_relative_to(source):raise ValueError('Source and target profiles must be separate directories')
     if Path(physical_file(source/'token')) != (source/'token').resolve():
         raise ValueError('Legacy AppData is virtualized in this process; run migration from the standalone workbench/native process')
-    if target.exists():raise ValueError('Shared profile already exists; automatic overwrite or merge is refused')
+    if target.exists():raise ProfileConflict('Shared profile already exists; automatic overwrite or merge is refused')
+    if port is None:
+        port = service_port()
     try:
         with socket.create_connection(('127.0.0.1',port),timeout=.2):
-            raise ValueError('Stop the EXIAOR workbench/background service before migration')
+            raise ProfileInUse('Stop the EXIAOR workbench/background service before migration')
     except OSError:
         pass
     token=read_token(source)
@@ -103,7 +125,7 @@ def migrate_profile(source=None, target=None, *, port=18767, additional_sources=
         profile = stage/'profile.json'
         if profile.is_file():
             identity = json.loads(profile.read_text(encoding='utf-8'))
-            if not isinstance(identity.get('profile_id'), str) or not identity['profile_id']:
+            if not isinstance(identity, dict) or not isinstance(identity.get('profile_id'), str) or not identity['profile_id']:
                 raise ValueError('Invalid profile identity')
         else:
             profile.write_text(json.dumps(identity,indent=2),encoding='utf-8')

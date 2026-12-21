@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 from . import __version__
-from .config import settings
+from .config import ProfileMigrationRequired, settings
 from .incident_hooks import process_hooks
 
 
@@ -17,6 +17,14 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')
+    try:
+        return _main()
+    except ProfileMigrationRequired as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(2) from None
+
+
+def _main():
     if sys.argv[1:2] and sys.argv[1] in ('doctor', 'start', 'stop', 'restart'):
         from .cli_diagnostics import maintenance_command
         raise SystemExit(maintenance_command(sys.argv[1:], settings()))
@@ -57,13 +65,16 @@ def main():
             backup=manager.apply(preview)
             print(json.dumps({'state':'configured','config':str(manager.path),'backup':str(backup) if backup else None},ensure_ascii=False))
     elif args.command == 'migrate-profile':
-        from .profile_migration import migrate_profile
-        print(json.dumps(migrate_profile(args.source,args.target,additional_sources=args.backup_profile),ensure_ascii=False,indent=2))
+        import sqlite3
+        from .profile_migration import migrate_profile, migration_error_message
+        try:
+            report = migrate_profile(args.source, args.target, additional_sources=args.backup_profile)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            parser.error(migration_error_message(error))
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     elif args.command == 'ui':
-        configuration = settings()
-        with process_hooks(configuration.directory, 'desktop'):
-            from .desktop import run_desktop
-            raise SystemExit(run_desktop(configuration, upgrade_receipt=args.upgrade_receipt))
+        from .desktop import run_desktop
+        raise SystemExit(run_desktop(upgrade_receipt=args.upgrade_receipt))
     elif args.command == 'telemetry':
         from .usage_reporting import consent, identity
         profile = settings().directory
