@@ -19,13 +19,17 @@ async def inventory(service, p):
     components = await w.api(p, 'sch_PrimitiveComponent.getAll')
     proof, pins, native = await schematic_live_inventory.measure(w, p, page['source'], components)
     terms = wires.terminals(components, pins)
-    geometry = await asyncio.to_thread(wires.contacts, page, terms)
-    _wire_model(page, native)
+    # A standalone zero-length wire is still an electrical point. Only the
+    # read-only inventory can measure it, after independent native readback.
+    geometry = await asyncio.to_thread(wires.contacts, page, terms, allow_points=True)
+    _wire_model(page, native, allow_points=True)
     if identity != common._identity(service, p) or (await w.capture(p))['fingerprint'] != page['fingerprint']:
         raise ValueError('The window or source changed during inventory')
     nets = {row['PrimitiveId']: row['Net'] for row in native}
     return dict(fingerprint=page['fingerprint'], wire_count=proof['wire_count'], pin_count=proof['pin_count'],
                 units='10mil', terminals=terms, crossings=geometry['crossings'],
+                point_wire_ids=sorted(k for k, lines in geometry['lines'].items()
+                                      if len(lines) == 1 and lines[0][:2] == lines[0][2:]),
                 disk_identity_verified=proof['disk_identity_verified'], frame_ids=proof.get('frame_ids', []),
                 empty_secondary_labels=proof.get('empty_secondary_labels', 0),
                 scope='Active editor and project file' if proof['disk_identity_verified'] else

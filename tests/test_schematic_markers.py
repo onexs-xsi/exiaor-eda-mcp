@@ -78,6 +78,37 @@ def test_blank_device_requires_identical_cache_and_independent_native_library_re
         devices.marker_pins(records, native, pins)
 
 
+@pytest.mark.parametrize('fault', [None, 'label', 'global', 'device', 'template', 'export', 'pin', 'net'])
+def test_ground_default_requires_native_global_and_exact_template(fault):
+    from copy import deepcopy
+    page, parts, pins, _ = marker_page('netflag')
+    records = source_records(page['source'])
+    records.pop()  # No explicit Global Net Name on the native Ground-GND template.
+    fields = {r['properties']['key']: r['properties'] for r in records if r['properties'].get('parentId') == 'm'}
+    marker = parts[-1]
+    marker.update(Name='GND', Net='GND', OtherProperty={'Global Net Name': 'GND'})
+    for kind, uid in [('Symbol','b'*16), ('Component','a'*16)]:
+        marker[kind] = dict(uuid=uid, name='Ground-GND', libraryUuid='library')
+    row = next(r['properties'] for r in records if r['key'] == ('COMPONENT', 'm'))
+    row['attrs'] = dict(DeviceName=json.dumps(dict(uuid='a'*16, name='Ground-GND', source='')))
+    fields['Symbol']['value'] = 'b'*16
+    fields['Device']['value'] = ''
+    fields['Name']['value'] = None
+    saved = deepcopy(dict(COMPONENT={'m': row}, ATTR=fields))
+    if fault == 'label': fields['Name']['value'] = 'other'
+    if fault == 'global': marker['OtherProperty']['Global Net Name'] = 'other'
+    if fault == 'device': marker['Component']['uuid'] = 'e'*16
+    if fault == 'template': marker['Symbol']['name'] = 'other'
+    if fault == 'export': saved['ATTR']['Name']['value'] = 'other'
+    if fault == 'pin': pins['m'][0]['NoConnected'] = True
+    if fault == 'net': marker['Net'] = 'other'
+    if fault:
+        with pytest.raises(ValueError):
+            devices.marker_pins(records, {'m': marker}, pins, exported=saved)
+    else:
+        assert devices.marker_pins(records, {'m': marker}, pins, exported=saved) == {'m'}
+
+
 def test_marker_label_can_move_but_cannot_reassign_the_net():
     from exiaor_eda_mcp.schematic_annotations import plan
     page, parts, pins, _ = marker_page()

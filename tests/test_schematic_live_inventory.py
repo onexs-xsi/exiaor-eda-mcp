@@ -110,3 +110,18 @@ def test_frame_is_an_invariant_during_a_pose_change():
         schematic_pose.build(snapshot(raw), components, pins, wires, proof, [dict(MOVE, primitive_id='frame')], 'chains')
     with pytest.raises(ValueError):
         schematic_pose.build(snapshot(raw), components, pins, wires, PROOF, [MOVE], 'chains')
+
+
+def test_standalone_point_wire_requires_independent_geometry_and_stays_read_only():
+    parts, pins, wires, props, attrs = data()
+    page = snapshot(source(props, attrs).replace('"endX": 30', '"endX": 10'))
+    terms = schematic_wires.terminals(parts, pins)
+    assert schematic_wires.contacts(page, terms, allow_points=True)['pins'] == {'w': ['r-1']}
+    with pytest.raises(ValueError, match='disagrees'):
+        schematic_pose._wire_model(page, wires, allow_points=True)
+    wires[0]['Line'][2] = 10
+    assert schematic_pose._wire_model(page, wires, allow_points=True)
+    with pytest.raises(ValueError, match='nonzero'):
+        schematic_wires.contacts(page, terms)
+    with pytest.raises(ValueError, match='nonzero'):
+        schematic_pose._wire_model(page, wires)

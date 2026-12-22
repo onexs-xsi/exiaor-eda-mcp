@@ -46,7 +46,7 @@ async def ensure_save_scope(w,p,tab_id):
         raise ValueError('Only the exact target schematic tab can be editable during connected layout')
 
 
-def _segments(snapshot):
+def _segments(snapshot, *, allow_points=False):
     wires = {r['id'] for r in snapshot['records'] if r['type'] == 'WIRE'}
     segments = []
     for r in snapshot['records']:
@@ -54,9 +54,15 @@ def _segments(snapshot):
         if r['type'] != 'LINE' or p.get('lineGroup') not in wires:
             continue
         a, b = _point(p.get('startX'), -_number(p.get('startY'))), _point(p.get('endX'), -_number(p.get('endY')))
-        if a == b or a[0] != b[0] and a[1] != b[1]:
+        point = allow_points and a == b and (p['startX'], p['startY']) == (p['endX'], p['endY'])
+        if not point and (a == b or a[0] != b[0] and a[1] != b[1]):
             raise ValueError('Only nonzero orthogonal native wire segments are supported')
-        segments.append({'wire': p['lineGroup'], 'id': r['id'], 'a': a, 'b': b, 'shape': LineString([a,b])})
+        segments.append({'wire': p['lineGroup'], 'id': r['id'], 'a': a, 'b': b,
+                         'shape': Point(a) if point else LineString([a,b])})
+    if allow_points:
+        counts = Counter(s['wire'] for s in segments)
+        if any(s['a'] == s['b'] and counts[s['wire']] != 1 for s in segments):
+            raise ValueError('Only a standalone wire point can be measured')
     if wires - {s['wire'] for s in segments} or len(segments) > 1000:
         raise ValueError('Every wire requires parsed geometry; at most 1000 segments are supported')
     return segments

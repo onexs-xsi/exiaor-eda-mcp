@@ -80,6 +80,47 @@ def test_net_visibility_divergence_is_reported_and_cannot_change_between_exports
         proof.projection(SOURCE.replace('true', 'false'), stored)
 
 
+@pytest.mark.parametrize('fault', [None, 'origin', 'field', 'type', 'max', 'id', 'extra'])
+def test_only_default_canvas_and_known_export_counters_are_non_geometry(fault):
+    canvas = dict(originX=1 if fault == 'origin' else 0, originY=0)
+    src = SOURCE + '\n{"type":"CANVAS","id":"CANVAS"}||' + json.dumps(canvas) + '|'
+    stored = proof._unpack(export(), 'p', 'sample')['SCH_PAGE']['a']
+    counter = dict(dataType='WIRE', max=1)
+    stored['ELE_PLACEHOLDER'] = {'other' if fault == 'id' else 'placeholder4': counter}
+    if fault == 'max': counter['max'] = True
+    if fault == 'field': counter['x'] = 2
+    if fault == 'type': counter['dataType'] = 'unknown'
+    if fault == 'extra': stored['LINE']['another'] = {}
+    if fault:
+        with pytest.raises(ValueError):
+            proof.projection(src, stored)
+    else:
+        before = proof.projection(src, stored)
+        counter['max'] += 1
+        assert proof.projection(src, stored)['exported_page_digest'] != before['exported_page_digest']
+
+
+@pytest.mark.parametrize('fault', [None, 'visible', 'field', 'text', 'owner', 'unicode', 'witness', 'count'])
+def test_hidden_description_requires_one_triplet_and_native_export_agreement(fault):
+    exact = 'A部B'
+    live = dict(key='Description', value='A���B', parentId='part', x=None, y=None, valueVisible=None)
+    if fault == 'visible': live['valueVisible'] = True
+    if fault == 'field': live['key'] = 'Designator'
+    if fault == 'text': live['value'] = 'A���C'
+    if fault == 'unicode': exact = 'A1B'
+    if fault == 'count': live['value'] = 'A��B'
+    source = HEAD + '\n{"type":"ATTR","id":"desc"}||' + json.dumps(live) + '|'
+    stored = dict(ATTR={'desc':dict(live, value=exact)})
+    native = [dict(PrimitiveId='other' if fault == 'owner' else 'part', ComponentType='part',
+                   OtherProperty=dict(Description='different' if fault == 'witness' else exact))]
+    if fault:
+        with pytest.raises(ValueError):
+            proof.projection(source, stored, native)
+    else:
+        assert proof.projection(source, stored, native)['verified_description_differences'] == ['desc']
+        assert stored['ATTR']['desc']['value'] == exact
+
+
 @pytest.mark.parametrize('value', [True, None, 'auto', 'cloud', 'editor', 0, ['folder']])
 def test_verification_choice_is_explicit(value):
     with pytest.raises(ValueError):

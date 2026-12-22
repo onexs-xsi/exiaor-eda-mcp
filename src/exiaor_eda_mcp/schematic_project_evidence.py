@@ -1,5 +1,6 @@
 """Bind an explicit verification choice to a folder or a native project export."""
 import asyncio
+import re
 from collections import defaultdict
 
 from . import eprj3
@@ -74,7 +75,29 @@ async def page(w, p, group):
     return docs['SCH_PAGE'][p['document_id']]
 
 
-def projection(source, stored):
+def _placeholder(key, row):
+    return (key[0] == 'ELE_PLACEHOLDER' and re.fullmatch(r'placeholder[1-9][0-9]*', key[1])
+            and set(row) == {'dataType', 'max'} and row['dataType'] in ('ATTR', 'COMPONENT', 'WIRE')
+            and type(row['max']) is int and row['max'] > 0)
+
+
+def _description_loss(left, right, native):
+    """Only a hidden description with one damaged UTF-8 triplet and two intact witnesses."""
+    if (left.get('key') != 'Description' or any(left.get(f) is not None for f in
+            ('x', 'y', 'keyVisible', 'valueVisible'))):
+        return False
+    part = native.get(left.get('parentId'), {})
+    raw, exact = left.get('value'), right.get('value')
+    if (part.get('ComponentType') != 'part' or not isinstance(exact, str) or not isinstance(raw, str)
+            or (part.get('OtherProperty') or {}).get('Description') != exact
+            or '\ufffd' in exact or raw.count('\ufffd') != 3 or '\ufffd' * 3 not in raw):
+        return False
+    i = raw.index('\ufffd')
+    return (i < len(exact) and len(exact[i].encode('utf-8')) == 3
+            and raw == exact[:i] + '\ufffd' * 3 + exact[i + 1:])
+
+
+def projection(source, stored, components=()):
     """Compare object identities, geometry and values independently of renderer caches.
 
     A project archive and a live editor can have different presentation defaults.
@@ -82,9 +105,18 @@ def projection(source, stored):
     """
     live = {r['key']: r['properties'] for r in source_records(source) if r['key'][0] not in ('DOCHEAD', 'META')}
     archive = {(kind, key): props for kind, rows in stored.items() if kind != 'META' for key, props in rows.items()}
+    # The editor supplies a default origin, the archive carries allocation
+    # counters. Keep the original archive (including counters) in the digest.
+    canvas = ('CANVAS', 'CANVAS')
+    if canvas not in archive and fingerprint(live.get(canvas)) == fingerprint(dict(originX=0, originY=0)):
+        live.pop(canvas)
+    for key in archive.keys() - live.keys():
+        if _placeholder(key, archive[key]):
+            del archive[key]
     if archive.keys() != live.keys():
         raise ValueError('Project export has different schematic objects')
-    labels = []
+    native = {c['PrimitiveId']: c for c in components}
+    labels, descriptions = [], []
     for key, raw in archive.items():
         left, right = dict(live[key]), dict(raw)
         if key[0] == 'COMPONENT':
@@ -92,6 +124,9 @@ def projection(source, stored):
             for item in (left, right):
                 item.pop('attrs', None)
         if key[0] == 'ATTR':
+            if _description_loss(left, right, native):
+                descriptions.append(key[1])
+                left['value'] = right['value']
             for item in (left, right):
                 item.pop('zIndex', None)
                 if item.get('strikeout') is False:
@@ -103,9 +138,10 @@ def projection(source, stored):
         if fingerprint(left) != fingerprint(right):
             raise ValueError(f'Project export differs from the active {key[0]} record {key[1]}')
     return dict(objects=len(live), exported_page_digest=fingerprint(dict(stored)),
+                **({'verified_description_differences': sorted(descriptions)} if descriptions else {}),
                 net_visibility_differences=sorted(labels))
 
 
-async def compare_export(w, p, group, source):
+async def compare_export(w, p, group, source, components=()):
     stored = await page(w, p, group)
-    return await asyncio.to_thread(projection, source, stored)
+    return await asyncio.to_thread(projection, source, stored, components)

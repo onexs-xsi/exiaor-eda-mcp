@@ -40,8 +40,8 @@ def terminals(components, pins):
     return items
 
 
-def contacts(snapshot, terms):
-    segments = _segments(snapshot)
+def contacts(snapshot, terms, *, allow_points=False):
+    segments = _segments(snapshot, allow_points=allow_points)
     tree = STRtree([s['shape'] for s in segments])
     groups, pins, crossings = defaultdict(list), defaultdict(set), set()
     for index, segment in enumerate(segments):

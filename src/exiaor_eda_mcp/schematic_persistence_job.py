@@ -239,7 +239,7 @@ async def verify(service, p, *, mutation=None):
     exported = None
     if export:
         checkpoint('checking_saved_export')
-        exported = await schematic_project_evidence.compare_export(w, p, group, saved['source'])
+        exported = await schematic_project_evidence.compare_export(w, p, group, saved['source'], native)
         progress['saved_export_checked'] = True
     if scope:
         await schematic_save_scope.visit(w, p, siblings, checkpoint)
@@ -270,7 +270,7 @@ async def verify(service, p, *, mutation=None):
         await verify_saved_objects()
         if export:
             checkpoint('checking_reopened_export')
-            if exported != await schematic_project_evidence.compare_export(w, p, group, reopened['source']):
+            if exported != await schematic_project_evidence.compare_export(w, p, group, reopened['source'], native):
                 raise ValueError('Project export changed across close and reopen')
         if mutation == 'graphics':
             await schematic_graphics_job.readback(w, p, operations)

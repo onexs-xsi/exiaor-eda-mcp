@@ -283,6 +283,47 @@ def test_pending_library_part_requires_an_exact_receipt_and_saves_to_disk(sheet)
         check(placed=[key])
 
 
+@pytest.mark.parametrize('fault', [None, 'folder', 'live_cache', 'export_cache', 'other_library',
+                                    'subpart', 'symbol', 'ref', 'missing_field', 'duplicate'])
+def test_project_export_blank_device_needs_both_caches_and_complete_identity(sheet, fault):
+    from copy import deepcopy
+    part = sheet.parts[0]
+    pid = part['PrimitiveId']
+    part['Component']['libraryUuid'] = part['Symbol']['libraryUuid'] = 'library'
+    expected = verify(sheet)
+    stored = sheet.docs['SCH_PAGE'][sheet.page['id']]
+    live = next(r['properties'] for r in sheet.rows if r['key'] == ('COMPONENT',pid))
+    saved = stored['COMPONENT'][pid]
+    saved['attrs'] = deepcopy(live['attrs'])
+    for r in sheet.rows:
+        prop = r['properties']
+        if prop.get('parentId') == pid and prop.get('key') == 'Device':
+            prop['value'] = ''
+            _replace(r)
+    fields = {r['key']: r for r in stored['ATTR'].values() if r.get('parentId') == pid}
+    fields['Device']['value'] = ''
+    if fault == 'live_cache':
+        live['attrs']['DeviceName'] = None
+        _replace(next(r for r in sheet.rows if r['key'] == ('COMPONENT', pid)))
+    if fault == 'export_cache': saved['attrs']['DeviceName'] = None
+    if fault == 'other_library': part['Symbol']['libraryUuid'] = 'other'
+    if fault == 'subpart': saved['partId'] = 'other'
+    if fault == 'symbol': fields['Symbol']['value'] = 'other'
+    if fault == 'ref': fields['Designator']['value'] = 'other'
+    if fault == 'missing_field': fields['Device']['key'] = 'unknown'
+    if fault == 'duplicate': stored['ATTR']['copy'] = dict(fields['Device'])
+
+    def check():
+        return devices.verify_bindings(sheet.docs, sheet.page['id'], _text(sheet.rows), sheet.parts,
+                                       sheet.pins, sheet.wires, track_all=True, export=fault != 'folder')
+    if fault:
+        with pytest.raises(ValueError):
+            check()
+    else:
+        assert check() == expected
+        assert fields['Device']['value'] == ''
+
+
 @pytest.mark.parametrize('remapped', [False, True])
 def test_only_the_exact_old_library_identity_is_accepted_before_replacement_save(sheet, remapped):
     part = sheet.parts[0]

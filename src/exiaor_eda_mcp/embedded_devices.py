@@ -61,7 +61,19 @@ def _device_cache(row, reference):
             == dict(uuid=reference['uuid'], source='', name=reference['name']))
 
 
-def marker_pins(records, native, pin_rows):
+def _ground_default(fields, source, marker):
+    """V4's Ground-GND template can inherit its label and global name."""
+    device, symbol = marker.get('Component') or {}, marker.get('Symbol') or {}
+    return (marker.get('ComponentType') == 'netflag' and marker.get('Net') == marker.get('Name') == 'GND'
+            and (marker.get('OtherProperty') or {}).get('Global Net Name') == 'GND'
+            and device.get('name') == symbol.get('name') == 'Ground-GND'
+            and device.get('libraryUuid') == symbol.get('libraryUuid')
+            and fields.get('Device') == '' and _device_cache(source, device)
+            and fields.get('Symbol') == symbol.get('uuid') and 'Global Net Name' not in fields
+            and 'Name' in fields and fields['Name'] in (None, 'GND'))
+
+
+def marker_pins(records, native, pin_rows, *, exported=None):
     """Check V4 one-pin network anchors against the independent source and native model."""
     from .engineering_values import close_coordinate, close_angle
     markers = {key: item for key, item in native.items() if item.get('ComponentType') in MARKERS}
@@ -79,10 +91,19 @@ def marker_pins(records, native, pin_rows):
     for pid, marker in markers.items():
         fields, source = attrs[pid], parts[pid]
         net = marker.get('Net')
-        _require(isinstance(net, str) and net.strip() and net == fields.get('Name') == marker.get('Name'),
-                 'marker network name')
-        if marker['ComponentType'] == 'netflag':
-            _require(fields.get('Global Net Name') == net, 'power or ground network')
+        if _ground_default(fields, source, marker):
+            if exported is not None:
+                saved = [a for a in exported['ATTR'].values() if a.get('parentId') == pid
+                         and a.get('key') in ('Device', 'Symbol', 'Name', 'Global Net Name')]
+                stored = exported['COMPONENT'].get(pid, {})
+                _require(len(saved) == len(fields) and {a['key']: a.get('value') for a in saved} == fields
+                         and stored.get('partId') == source.get('partId')
+                         and _device_cache(stored, marker['Component']), 'exported ground template')
+        else:
+            _require(isinstance(net, str) and net.strip() and net == fields.get('Name') == marker.get('Name'),
+                     'marker network name')
+            if marker['ComponentType'] == 'netflag':
+                _require(fields.get('Global Net Name') == net, 'power or ground network')
         for field, key in (('Component', 'Device'), ('Symbol', 'Symbol')):
             ref = marker.get(field)
             if key == 'Device' and fields.get(key) == '' and _device_cache(source, ref):
@@ -157,6 +178,13 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
             if export and saved[pid] == identity:
                 # A fresh editor export can already contain the reviewed change.
                 original = identity
+        # A non-folder project export can retain the same blank Device field
+        # as the editor. Require independent, exact caches on both sides.
+        if (export and pid not in ids and saved[pid].get('Device') == ''
+                and device['libraryUuid'] == symbol['libraryUuid']
+                and attrs[pid].get('Device') == '' and _device_cache(live[pid], device)
+                and _device_cache(disk['COMPONENT'].get(pid, {}), device)):
+            saved[pid]['Device'] = device['uuid']
         if (pid not in ids and attrs[pid].get('Device') == '' and saved[pid] == original
                 and _device_cache(live[pid], device)):
             # V4 source replacement can update the folder before Save, with
@@ -219,7 +247,7 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
         _require(disk['COMPONENT'].get(key, {}).get('partId') == native[key]['SubPartName']
                  and fields.get('Symbol') == native[key]['Symbol']['uuid']
                  and fields.get('Device') == native[key]['Component']['uuid'], 'sheet frame differs from disk')
-    marker_ids = marker_pins(records, native, pin_rows)
+    marker_ids = marker_pins(records, native, pin_rows, exported=disk if export else None)
     _require(set(pin_rows) == tracked | marker_ids | set(frame_ids),
              'incomplete native pin reads')
     native_wires = _unique(wires, 'PrimitiveId', 'wire identities')

@@ -73,10 +73,10 @@ def _canonical_lines(lines):
     return sorted(tuple(sorted((_point(x, y), _point(x2, y2)))) for x, y, x2, y2 in lines)
 
 
-def _wire_model(snapshot, wires):
+def _wire_model(snapshot, wires, *, allow_points=False):
     """Independently compare primitive geometry to the source, retaining all native styles."""
     groups = defaultdict(list)
-    for segment in _segments(snapshot):
+    for segment in _segments(snapshot, allow_points=allow_points):
         groups[segment['wire']].append((*segment['a'], *segment['b']))
     result = {}
     for row in wires:
