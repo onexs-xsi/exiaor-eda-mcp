@@ -1,5 +1,6 @@
-"""Prove first-reload defaults against an epro2 export in editor coordinates."""
-from collections import defaultdict
+"""Prove save and first-reload defaults against an epro2 export in editor coordinates."""
+from collections import Counter, defaultdict
+import math
 import re
 
 from .document_source import content_fingerprint, parse_source
@@ -7,6 +8,59 @@ from .embedded_devices import _device_cache
 from .schematic_project_evidence import projection
 from .store import fingerprint
 from .text_patch import source_records
+
+
+def verify_saved_layers(edited, saved, page, components, wires):
+    """V4 materializes a pair of null wire layers on save, before any reload."""
+    from .schematic_live_inventory import wire_names
+    from .schematic_pose import _wire_model
+
+    expected = projection(edited['source'], page, components)
+    if (saved['document'] != edited['document'] or content_fingerprint(saved) != saved['fingerprint']
+            or projection(saved['source'], page, components) != expected):
+        raise ValueError('Saved page does not match the reviewed export')
+    old = {r['key']: r['properties'] for r in source_records(edited['source'])}
+    records = source_records(saved['source'])
+    new = {r['key']: r['properties'] for r in records}
+    if old.keys() != new.keys():
+        raise ValueError('Changed record identities during save')
+    counts = Counter(row.get('lineGroup') for (kind, _), row in old.items() if kind == 'LINE')
+    labels = Counter(row.get('parentId') for (kind, _), row in old.items() if kind == 'ATTR')
+    pairs = defaultdict(set)
+    changes = []
+    clean = parse_source(saved['source'], edited['document'], 'sch')
+    for record in clean['records']:
+        kind, aid = record['type'], record.get('id')
+        if kind == 'DOCHEAD':
+            continue
+        a, b = old[kind, aid], record['properties']
+        if fingerprint(a) == fingerprint(b):
+            continue
+        owner, key, z = a.get('parentId'), a.get('key'), b.get('zIndex')
+        if (kind != 'ATTR' or ('WIRE', owner) not in old or labels[owner] != 2 or not counts[owner]
+                or key not in ('Relevance', 'NET') or key in pairs[owner]
+                or 'zIndex' not in a or a['zIndex'] is not None or type(z) is not int
+                or fingerprint(dict(b, zIndex=None)) != fingerprint(a)
+                or fingerprint(page['ATTR'][aid]) != fingerprint(a)):
+            raise ValueError('Unverified attribute or object change during save')
+        if key == 'Relevance':
+            if (z != 0 or a.get('value') != '[]' or any(a.get(f, False) is not None
+                    for f in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible'))):
+                raise ValueError('Expected an empty hidden wire linkage')
+        elif (z != counts[owner] + 1 or not isinstance(a.get('value'), str) or not a['value'].strip()
+              or a.get('keyVisible') is not False or a.get('valueVisible') is not True
+              or any(type(a.get(f)) not in (int, float) or not math.isfinite(a[f]) for f in ('x', 'y'))):
+            raise ValueError('Unexpected wire label layer or position during save')
+        pairs[owner].add(key)
+        record['properties'] = a
+        changes.append(dict(primitive_id=aid, parent_id=owner, key=key, old_z=None, new_z=z))
+    if (not pairs or any(keys != {'Relevance', 'NET'} for keys in pairs.values())
+            or content_fingerprint(clean) != edited['fingerprint']):
+        raise ValueError('Incomplete wire layer pair or other source change during save')
+    _wire_model(saved, wires, allow_points=True)
+    wire_names(records, {wire['PrimitiveId']: wire for wire in wires})
+    return dict(reviewed_fingerprint=edited['fingerprint'], saved_fingerprint=saved['fingerprint'],
+                attributes=changes, export_digest=expected['exported_page_digest'], objects=expected['objects'])
 
 
 def _layers(fields, side):

@@ -21,6 +21,8 @@ OP = 'schematic.save_reopen_verify'
 
 
 class Native:
+    extra_recovery_reads = ()
+
     def __init__(self, service):
         self.service = service
         self.writes = []
@@ -37,7 +39,8 @@ class Native:
         if locked['operation'] == 'recovery.plan':
             assert locked['document_id'] == 'a'
             assert action == 'documents.list' or (action == 'api.call' and p['path'] in {
-                'dmt_SelectControl.getCurrentDocumentInfo', 'sys_FileManager.getDocumentSource'})
+                'dmt_SelectControl.getCurrentDocumentInfo', 'sys_FileManager.getDocumentSource',
+                *self.extra_recovery_reads})
         else:
             assert locked['document_id'] is None
         fail = self.failure
@@ -595,3 +598,101 @@ async def test_non_folder_reload_checks_new_wire_without_placement_job(service, 
         assert saved['editor_roundtrip_verified'] and not saved['persistence_verified']
         assert saved['reopen_defaults']['attributes'][0]['key'] == 'NET'
         assert saved['reopen_defaults']['export_digest'] == status['progress']['saved_export_digest']
+
+
+@pytest.mark.parametrize('fault', [None, 'rename', 'extra_change', 'export', 'before_close', 'legacy', 'wrong_native'])
+async def test_save_materialized_wire_pair_and_read_only_acknowledgement_review(service, monkeypatch, fault):
+    from unittest.mock import AsyncMock
+    from exiaor_eda_mcp import embedded_devices, schematic_export_reload, schematic_live_inventory
+    from exiaor_eda_mcp import schematic_project_evidence as evidence
+    from exiaor_eda_mcp.text_patch import source_records
+
+    def source(saved=False, reopened=False):
+        net = dict(parentId='w', key='NET', value='SIGNAL', x=20, y=-15, zIndex=2 if saved else None,
+                   keyVisible=False, valueVisible=True)
+        link = dict(parentId='w', key='Relevance', value='[]', zIndex=0 if saved else None,
+                    x=None, y=None, rotation=None, keyVisible=None, valueVisible=None)
+        if reopened:
+            net.update(zIndex=1, strikeout=False)
+        if saved and fault == 'rename':
+            net['value'] = 'OTHER'
+        line = dict(lineGroup='w', startX=10, startY=-15, endX=30, endY=-15)
+        base = SOURCE.replace('|{', '|\n{').replace('||\n{', '||{')
+        if saved and fault == 'extra_change':
+            base = base.replace('edited', 'changed')
+        return base + '\n' + '\n'.join(
+            json.dumps(dict(type=k, id=i)) + '||' + json.dumps(row) + '|'
+            for k, i, row in [('WIRE','w',dict(zIndex=12)), ('LINE','l',line), ('ATTR','net',net), ('ATTR','r',link)])
+
+    wire = dict(PrimitiveId='w', Line=[10,15,30,15], Net='SIGNAL')
+
+    class Remote(Native):
+        extra_recovery_reads = ('sch_PrimitiveComponent.getAllPrimitiveId', 'sch_PrimitiveComponent.get',
+                                'dmt_Schematic.getCurrentSchematicInfo')
+
+        async def __call__(self, session, action, p, **kwargs):
+            path = p.get('path')
+            if path == 'sys_FileManager.getDocumentSource':
+                self.reads += 1
+                if fault == 'before_close' and self.reads > 4:
+                    return source()
+                return source(bool(self.writes), self.reopened)
+            if path == 'sch_PrimitiveWire.getAll':
+                return [wire]
+            if path == 'sch_SourceDocument.getPersistState':
+                return dict(ok=True, value=dict(isFolder=False))
+            if action == 'schematic.native' and p['mode'] == 'persist':
+                return dict(document=DOC, persistence=dict(state='not_applicable'))
+            return await super().__call__(session, action, p, **kwargs)
+
+    service.call = Remote(service)
+    page = {}
+    for row in source_records(source()):
+        kind, key = row['key']
+        if kind != 'DOCHEAD':
+            page.setdefault(kind, {})[key] = row['properties']
+    other = json.loads(json.dumps(page))
+    if fault == 'export':
+        other['ATTR']['net']['zIndex'] = 2
+    monkeypatch.setattr(evidence, 'page', AsyncMock(side_effect=[page, other, page, page]))
+    monkeypatch.setattr(embedded_devices, 'capture', AsyncMock(return_value={'all_parts_verified':True}))
+    before = content_fingerprint(parse_source(source(), DOC, 'sch'))
+    after = content_fingerprint(parse_source(source(True), DOC, 'sch'))
+    legacy = fault in ('legacy', 'wrong_native')
+    with monkeypatch.context() as patch:
+        if legacy:
+            def reject(*args):
+                raise ValueError('The edited schematic fingerprint changed')
+            patch.setattr(schematic_export_reload, 'verify_saved_layers', reject)
+        status = await submit(service, expected_fingerprint=before, verification='project_export')
+    assert service.store.get(status['backup_id'])['fingerprint'] == before
+    if not fault:
+        assert status['state'] == 'finished', status.get('error')
+        assert service.call.writes == ['save','close','open']
+        result = status['result']
+        assert result['expected_fingerprint'] == before and result['saved_fingerprint'] == after
+        assert result['fingerprint'] != after and result['reopen_defaults']['saved_fingerprint'] == after
+        assert service.store.get(result['saved_source_id'])['fingerprint'] == after
+        assert len(result['save_defaults']['attributes']) == 2 and result['editor_roundtrip_verified']
+        return
+    assert status['state'] == 'failed' and service.call.writes == ['save']
+    if fault == 'before_close':
+        assert 'Saved target or editor scope changed' in status['error']
+    if legacy:
+        assert status['progress']['stage'] == 'checking_saved_source'
+        monkeypatch.setattr(evidence, 'location', AsyncMock(return_value='export'))
+        monkeypatch.setattr(evidence, 'documents', AsyncMock(return_value={'SCH_PAGE':{'a':page}}))
+        if fault == 'wrong_native':
+            wire.update(Net='OTHER')
+        monkeypatch.setattr(schematic_live_inventory, 'sample', AsyncMock(return_value=({},[wire])))
+        monkeypatch.setattr(embedded_devices, 'verify_bindings', lambda *a, **k: dict(pin_count=0, wire_count=1))
+        plan = await service.dispatch('recovery.plan', dict(session='host', job_id=status['id'], _client=OWNER))
+        assert service.call.writes == ['save'] and service.jobs.status(status['id']) == status
+        assert plan['read_only'] and not plan['replay_allowed'] and not plan['auto_resume']
+        assert plan['current_state_verified'] == (fault == 'legacy')
+        if fault == 'legacy':
+            obs = plan['schematic_observation']
+            assert not obs['persistence_verified'] and not obs['export_review']['reopen_verified']
+            assert obs['export_review']['attributes_checked'] == 2
+            assert obs['fingerprint'] == after and not obs['matches']['backup_id']
+            assert len(plan['unknown_steps']) == 2

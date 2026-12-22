@@ -109,3 +109,77 @@ def test_recovery_needs_all_original_confirmations_and_the_exact_request(field):
     assert not _export_review_allowed(job, dict(params, allow_schematic_save_all=True))
     del progress[field]
     assert not _export_review_allowed(job, params)
+
+
+@pytest.mark.parametrize('fault', [None, 'multi', 'bool', 'wrong_layer', 'old_number', 'missing', 'link_only',
+                                    'net_only', 'visible_link', 'nonempty', 'link_layer', 'hidden_net', 'blank',
+                                    'renamed', 'moved', 'style', 'other_layer', 'other_owner', 'no_wire',
+                                    'second_net', 'geometry', 'native_line', 'native_name', 'stored', 'no_null',
+                                    'different_page', 'source_digest', 'unrelated'])
+def test_wire_layer_pair_at_save_requires_export_geometry_and_both_explicit_nulls(fault):
+    net = dict(parentId='w', key='NET', value='SIGNAL', x=15, y=-10, zIndex=None,
+               keyVisible=False, valueVisible=True)
+    link = dict(parentId='w', key='Relevance', value='[]', zIndex=None, rotation=None, x=None, y=None,
+                keyVisible=None, valueVisible=None)
+    prior = dict(WIRE={'w':dict(zIndex=12)}, ATTR={'n':net, 'r':link},
+                 LINE={'l':dict(lineGroup='w', startX=10, startY=-10, endX=20, endY=-10)})
+    wire = dict(PrimitiveId='w', Net='SIGNAL', Line=[10,10,20,10])
+    if fault == 'multi':
+        prior['LINE']['b'] = dict(lineGroup='w', startX=20, startY=-10, endX=20, endY=-30)
+        wire['Line'].extend([20,10,20,30])
+    if fault == 'old_number': net['zIndex'] = 1
+    if fault == 'missing': link.pop('zIndex')
+    if fault == 'visible_link': link['x'] = 10
+    if fault == 'nonempty': link['value'] = '[1]'
+    if fault == 'hidden_net': net['valueVisible'] = False
+    if fault == 'blank': net['value'] = wire['Net'] = ''
+    if fault == 'other_owner': link['parentId'] = 'other'
+    if fault == 'no_wire': del prior['WIRE']['w']
+    if fault == 'second_net': prior['ATTR']['other'] = dict(net)
+    after, exported = deepcopy(prior), deepcopy(prior)
+    labels = after['ATTR']
+    if fault != 'link_only': labels['n']['zIndex'] = len(prior['LINE']) + 1
+    if fault != 'net_only': labels['r']['zIndex'] = 0
+    if fault == 'bool': labels['r']['zIndex'] = False
+    if fault == 'wrong_layer': labels['n']['zIndex'] = 4
+    if fault == 'link_layer': labels['r']['zIndex'] = 1
+    if fault == 'renamed': labels['n']['value'] = 'GND'
+    if fault == 'moved': labels['n']['x'] += 1
+    if fault == 'style': labels['n']['strikeout'] = False
+    if fault == 'other_layer': after['WIRE']['w']['zIndex'] += 1
+    if fault == 'geometry': after['LINE']['l']['endX'] += 1
+    if fault == 'native_line': wire['Line'][2] += 1
+    if fault == 'native_name': wire['Net'] = 'GND'
+    if fault == 'stored': exported['ATTR']['n']['zIndex'] = 2
+    if fault == 'no_null': exported['ATTR']['r'].pop('zIndex')
+    if fault == 'unrelated': after['TEXT'] = {'t': dict(value='new')}
+    before, current = source(prior), source(after)
+    if fault == 'different_page': current['document'] = dict(id='elsewhere')
+    if fault == 'source_digest': before['fingerprint'] = '0'*64
+    args = before, current, exported, [], [wire]
+    if fault in (None, 'multi'):
+        original = deepcopy(args)
+        result = reload.verify_saved_layers(*args)
+        assert args == original and len(result['attributes']) == 2
+        assert result['reviewed_fingerprint'] != result['saved_fingerprint']
+    else:
+        with pytest.raises(ValueError):
+            reload.verify_saved_layers(*args)
+
+
+@pytest.mark.parametrize('fault', ['stage', 'ack', 'backup', 'other', 'placement', 'owner', 'closed', 'export'])
+def test_save_only_review_requires_the_original_single_page_boundary(fault):
+    target = dict(session='s', project_id='p', document_id='d')
+    params = dict(target, verification='project_export', exclusive_editor_control=True)
+    progress = dict(stage='checking_saved_source', backup_id='backup', save_acknowledged=True)
+    job = dict(target, operation='schematic.save_reopen_verify', state='failed', progress=progress, backup_id='backup')
+    assert _export_review_allowed(job, params)
+    if fault == 'stage': progress['stage'] = 'waiting_for_persistence'
+    if fault == 'ack': progress['save_acknowledged'] = False
+    if fault == 'backup': progress['backup_id'] = 'other'
+    if fault == 'other': params['session'] = 'other'
+    if fault == 'placement': params['placement_job_id'] = 'other'
+    if fault == 'owner': params['exclusive_editor_control'] = False
+    if fault == 'closed': progress['closed'] = True
+    if fault == 'export': progress['saved_export_checked'] = True
+    assert not _export_review_allowed(job, params)

@@ -149,6 +149,7 @@ args = ["serve"]
 **单文件和其他非文件夹工程**　先核对 `schematic_save_scope`。若 `project_storage=non_folder`，可直接使用 `schematic_wire_inventory` 获取当前画布的只读测量。需要编辑时，请先确认有权下载该工程。显式传入 `verification="project_export"` 即允许使用当前工程的官方导出，在内存中解析器件、符号和图页记录。此方式也适用于本地 `.eprj2`。
 
 - 在器件变换、器件移除、导线或图形的计划请求中选择验证方式，应用时继承已审阅的计划。标注使用 `schematic_annotation_apply`。单独验证已有编辑时使用 `schematic_save_reopen_verify`。文字补丁和对应的保存验证要使用同一验证方式。
+- 单页保存已有接线时，若编辑器给同一导线的 `NET` 和 `Relevance` 补上层号，工作台会核对线段数、原生几何、网络名、原备份和工程导出。遇到保存已应答但在 `checking_saved_source` 停止的旧任务，用原会话及调用方运行 `engineering_resume_plan`。查看 `schematic_observation.export_review`，其中 `current_export_verified` 只确认当前内容。若 `reopen_verified=false`，该任务尚未证明重开成功。继续编辑前重新读取当前指纹，勿重放原任务。
 - `verified_editor_roundtrip` 表示官方保存已应答、目标页已关闭并重开、原生读回通过，且保存后和重开后的工程导出具有相同的目标页记录。检查 `result.project_export` 中的对象数、图页摘要和网络名显示差异。此时 `persistence_verified=False`，无法据此确认磁盘提交或远端同步。文件夹工程仍使用默认的 `folder` 验证。权限不足、导出不全或图页不符时，检查任务和备份，勿重试未知结果的操作。
 
 **核对网络名显示**　上述四种编辑计划都返回 `net_visibility_differences`。若编辑器和已有文件中的显示设置不同，整页写入可能将当前画布的显示状态写入工程。请逐项核对，确认要采用当前状态后再应用计划。隐藏网络名需要实测同名端口或电源标记与导线的接点，已核对的属性 ID 见 `anchored_hidden_net_ids`。

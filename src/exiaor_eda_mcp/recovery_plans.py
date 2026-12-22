@@ -220,9 +220,12 @@ async def recovery_plan(w, p):
                                                        evidence_scope='persisted_receipt_only'))
         if (review.get('export_review') or {}).get('current_export_verified'):
             output['completed_steps'].append(_entry('schematic.current_export',
-                'Fresh native model and project export agree with the saved and reopened page sources',
+                'Fresh native model and project export agree with the reviewed and current page sources',
                 evidence_scope='read_only_current_export'))
             output['current_state_verified'] = True
+            if not review['export_review']['reopen_verified']:
+                output['unknown_steps'].append(_entry('schematic.reopen',
+                    'Save was acknowledged. The job stopped before closing or reopening the page'))
             output['unknown_steps'].append(_entry('schematic.remote_sync',
                 'This non-folder project has no disk persistence or remote synchronization proof'))
         elif job['state'] != 'finished' or result.get('persistence_verified') is not True:

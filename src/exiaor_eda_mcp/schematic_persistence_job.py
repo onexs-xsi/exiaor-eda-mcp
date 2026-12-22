@@ -96,11 +96,15 @@ async def verify(service, p, *, mutation=None):
             raise ValueError('Save All requires the target to be the only editable page')
         return group, opened
 
-    async def check_source():
+    async def capture_page():
         snapshot = await w.capture(p)
         heads = snapshot.get('dochead', [])
         if len(heads) != 1 or heads[0]['properties'].get('docType') != 'SCH_PAGE':
             raise ValueError('Expected one native schematic page source')
+        return snapshot
+
+    async def check_source():
+        snapshot = await capture_page()
         if snapshot['fingerprint'] != expected:
             raise ValueError('The edited schematic fingerprint changed')
         return snapshot
@@ -224,7 +228,18 @@ async def verify(service, p, *, mutation=None):
     if not export:
         progress['persisted'] = True
     checkpoint('checking_saved_source')
-    saved = await check_source()
+    reviewed_fingerprint = expected
+    save_defaults = None
+    saved = await capture_page()
+    if saved['fingerprint'] != expected:
+        if (not export or scope or mutation or receipts or not embedded
+                or embedded.get('all_parts_verified') is not True):
+            raise ValueError('The edited schematic fingerprint changed')
+        from . import schematic_export_reload
+        page = await schematic_project_evidence.page(w, p, group)
+        wires = await w.api(p, 'sch_PrimitiveWire.getAll')
+        save_defaults = await asyncio.to_thread(
+            schematic_export_reload.verify_saved_layers, edited, saved, page, native, wires)
     if embedded:
         await embedded_devices.recheck(w, p, saved['source'], embedded)
 
@@ -241,6 +256,14 @@ async def verify(service, p, *, mutation=None):
     if export:
         checkpoint('checking_saved_export')
         exported = await schematic_project_evidence.compare_export(w, p, group, saved['source'], native)
+        if save_defaults:
+            if exported['exported_page_digest'] != save_defaults['export_digest']:
+                raise ValueError('Project export changed while verifying saved wire layers')
+            # Keep the reviewed backup immutable. Bind every subsequent read and
+            # the final pre-close guard to the exact observed post-save source.
+            expected = fingerprints[doc] = saved['fingerprint']
+            progress['saved_source_id'] = w.store.save('schematic-saved-source', saved)
+            progress['saved_fingerprint'] = expected
         progress['saved_export_checked'] = True
         progress['saved_export_digest'] = exported['exported_page_digest']
         progress['saved_component_digest'] = parts
@@ -265,7 +288,6 @@ async def verify(service, p, *, mutation=None):
                                                        placement['placement_ids'] if placement else ())
 
     readback = None
-    saved_fingerprint = expected
     try:
         readback = await reopen_saved(w, p, proof, expected, step,
                                       verify_defaults=verify_defaults if owners or export else None)
@@ -295,9 +317,12 @@ async def verify(service, p, *, mutation=None):
         result = dict(**readback, state='verified', current_state_verified=True, persistence_verified=not export,
                       verification=schematic_project_evidence.mode(p), project_storage=storage,
                       closed=True, project_id=project, schematic_id=group, document_id=doc,
-                      expected_fingerprint=saved_fingerprint, backup_id=backup['backup_id'],
+                      expected_fingerprint=reviewed_fingerprint, backup_id=backup['backup_id'],
                       lease_id=p['_save_lease'], native_persistence=persistence,
                       **({'embedded_devices': embedded} if embedded else {}))
+        if save_defaults:
+            result.update(save_defaults=save_defaults, saved_fingerprint=progress['saved_fingerprint'],
+                          saved_source_id=progress['saved_source_id'])
         for key in ('verified_marker_caches', 'verified_frame_caches', 'net_visibility_differences'):
             if progress.get(key):
                 result[key] = progress[key]

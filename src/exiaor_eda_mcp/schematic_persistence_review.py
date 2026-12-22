@@ -17,14 +17,20 @@ def window_key(service, p):
 def _export_review_allowed(job, parameters):
     progress = job.get('progress', {})
     placement = parameters.get('placement_job_id')
-    return bool(job.get('operation') == 'schematic.save_reopen_verify' and job.get('state') == 'failed'
+    eligible = (job.get('operation') == 'schematic.save_reopen_verify' and job.get('state') == 'failed'
             and parameters.get('verification') == 'project_export'
             and not any(parameters.get(k) for k in ('replacement_job_id', 'text_patch_job_id',
-                                                    'allow_schematic_save_all'))
+                                                    'allow_schematic_save_all', 'scope_id', 'sibling_fingerprints'))
             and all(parameters.get(k) == job.get(k) for k in ('session', 'project_id', 'document_id'))
             and job.get('backup_id') and progress.get('backup_id') == job['backup_id']
-            and progress.get('stage') == 'reading_reopened_page'
-            and all(progress.get(k) is True for k in ('save_acknowledged', 'saved_export_checked',
+            and progress.get('save_acknowledged') is True)
+    if not eligible:
+        return False
+    if progress.get('stage') == 'checking_saved_source':
+        return (not placement and parameters.get('exclusive_editor_control') is True
+                and set(progress) == {'stage', 'save_acknowledged', 'backup_id'})
+    return bool(progress.get('stage') == 'reading_reopened_page'
+            and all(progress.get(k) is True for k in ('saved_export_checked',
                                                      'close_acknowledged', 'closed', 'reopen_acknowledged'))
             and ((placement and progress.get('placement_receipt_verified') is True
                   and progress.get('placement_job_id') == placement)
@@ -60,31 +66,45 @@ async def _review_export(w, p, job, parameters, current):
     doc = target['document_id']
     if (group.get('parentProjectUuid') != target['project_id'] or not group.get('uuid')
             or sum(page.get('uuid') == doc for page in group.get('page', [])) != 1):
-        raise ValueError('Schematic owner changed after reopen')
+        raise ValueError('Schematic owner changed after save')
     docs = await evidence.documents(w, target, index, group['uuid'])
     page = docs['SCH_PAGE'][doc]
-    proof = schematic_export_reload.verify(saved, current, page, parts, placement.get('placement_ids', ()))
+    pins, wires = await schematic_live_inventory.sample(w, target, parts)
+    before_close = progress['stage'] == 'checking_saved_source'
+    baseline = saved
+    if before_close:
+        proof = schematic_export_reload.verify_saved_layers(saved, current, page, parts, wires)
+    else:
+        if 'saved_source_id' in progress:
+            baseline = w.store.get(progress['saved_source_id'])
+            if baseline['fingerprint'] != progress['saved_fingerprint']:
+                raise ValueError('Saved source no longer matches the job')
+            schematic_export_reload.verify_saved_layers(saved, baseline, page, parts, wires)
+        proof = schematic_export_reload.verify(baseline, current, page, parts, placement.get('placement_ids', ()))
     if progress.get('saved_export_digest', proof['export_digest']) != proof['export_digest']:
         raise ValueError('Project export no longer matches the recorded export')
-    pins, wires = await schematic_live_inventory.sample(w, target, parts)
 
     def bindings(snapshot):
         return embedded_devices.verify_bindings(docs, doc, snapshot['source'], parts, pins, wires,
                                                 track_all=True, export=True)
 
     checked = bindings(current)
-    if (checked != bindings(saved) or component_digest(await w.api(target, 'sch_PrimitiveComponent.getAll')) != digest
+    if (checked != bindings(saved) or (baseline is not saved and checked != bindings(baseline))
+            or component_digest(await w.api(target, 'sch_PrimitiveComponent.getAll')) != digest
             or (await w.capture(target))['fingerprint'] != current['fingerprint']):
         raise ValueError('Unstable schematic model during export review')
-    return dict(current_export_verified=True, saved_source_verified=True, native_model_verified=True,
+    return dict(current_export_verified=True, reviewed_source_verified=True, native_model_verified=True,
+                saved_source_verified=not before_close,
                 original_export_digest_available='saved_export_digest' in progress,
-                original_job_unchanged=True, replayed=False, saved_fingerprint=saved['fingerprint'],
+                original_job_unchanged=True, replayed=False, reviewed_fingerprint=saved['fingerprint'],
+                reopen_verified=not before_close, saved_fingerprint=None if before_close else baseline['fingerprint'],
                 exported_page_digest=proof['export_digest'], objects=proof['objects'],
-                verified_placements=len(proof['verified_placements']), attributes_checked=len(proof['attributes']),
+                verified_placements=len(proof.get('verified_placements', ())), attributes_checked=len(proof['attributes']),
                 net_layer_defaults=sum(row['key'] == 'NET' for row in proof['attributes']),
+                relevance_layer_defaults=sum(row['key'] == 'Relevance' for row in proof['attributes']),
                 wire_count=checked['wire_count'], pin_count=checked['pin_count'],
                 part_count=sum(row['ComponentType'] == 'part' for row in parts),
-                scope='Current native model and export match both page sources. Disk and remote sync unconfirmed.')
+                scope='Current native model and export match the reviewed and active sources. Disk and remote sync unconfirmed.')
 
 
 async def observe(w, p, job, parameters):
