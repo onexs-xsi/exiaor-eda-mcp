@@ -101,7 +101,8 @@ async def _review_export(w, p, job, parameters, current):
             verify_save(baseline)
         ids = set(placement.get('placement_ids', ()))
         ids.update(schematic_placement_receipt.pending_reload_ids(w.service, target, baseline, parts))
-        proof = schematic_export_reload.verify(baseline, current, page, parts, ids, anchored=anchored)
+        proof = schematic_export_reload.verify(baseline, current, page, parts, ids, anchored=anchored,
+                                               sample=(pins, wires))
     if progress.get('saved_export_digest', proof['export_digest']) != proof['export_digest']:
         raise ValueError('Project export no longer matches the recorded export')
 
@@ -124,6 +125,8 @@ async def _review_export(w, p, job, parameters, current):
                 reopen_verified=not before_close, saved_fingerprint=None if before_close else baseline['fingerprint'],
                 exported_page_digest=proof['export_digest'], objects=proof['objects'],
                 verified_placements=len(proof.get('verified_placements', ())), attributes_checked=len(proof['attributes']),
+                verified_marker_templates=len(proof.get('verified_marker_templates', ())),
+                **({'display_review': proof['display_review']} if proof.get('display_review') else {}),
                 placement_layout_review_required=placement.get('placement_layout_review_required', False),
                 uid_layer_defaults=sum(row['key'] == 'Unique ID' for row in proof['attributes']),
                 negative_uid_layers=sum(row['key'] == 'Unique ID' and row['new_z'] == -5 for row in proof['attributes']),

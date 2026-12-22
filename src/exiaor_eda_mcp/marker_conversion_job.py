@@ -2,6 +2,7 @@
 import asyncio
 
 from . import marker_conversion as conv, marker_conversion_defaults, marker_conversion_layout as layout
+from . import marker_port_repair as repair
 from . import native_scope, schematic_live_inventory
 from .document_close_control import require_exclusive_editor_control
 from .document_source import content_fingerprint
@@ -24,6 +25,10 @@ async def _measure(w, p):
     parts = plain(await w.api(p, 'sch_PrimitiveComponent.getAll'))
     pins, wires = await schematic_live_inventory.sample(w, p, parts)
     keys = layout.measure_ids(page, parts)
+    if p.get('_measure_out'):
+        keys += [row['id'] for row in page['attr'] if row['properties'].get('key') == 'Name'
+                 and row['properties'].get('valueVisible') is None and row['properties'].get('value')
+                 and row['properties'].get('x') is not None and row['id'] not in keys]
     boxes = await w.api_reads(p, [('sch_Primitive.getPrimitivesBBox', [[k]]) for k in keys])
     last = await w.capture(p)
     if page['document'] != last['document'] or _source_guard(page['source']) != _source_guard(last['source']):
@@ -31,9 +36,9 @@ async def _measure(w, p):
     return page, parts, plain(pins), plain(wires), dict(zip(keys, plain(boxes), strict=True))
 
 
-def _prepared(measured):
+def _prepared(measured, request=None):
     page, parts, pins, wires, boxes = measured
-    value = conv.build(*measured)
+    value = conv.build(*measured) if request is None else repair.build(*measured, request)
     if value['state'] != 'planned':
         return value
     # Never accept source text from the request or dispatch an artifact as code.
@@ -97,10 +102,13 @@ async def preview(w, p):
     spec = p['spec']
     verify = spec['mode'] == 'verify_named_wires'
     required = {'mode', 'project_id', 'plan_id' if verify else 'expected_fingerprint'}
-    optional = {'netlist_snapshot_id', 'save_job_id'} if verify else {'netlist_snapshot_id'}
+    optional = {'netlist_snapshot_id', 'save_job_id'} if verify else {'netlist_snapshot_id', 'repair'}
     if not required <= spec.keys() <= required | optional or not all(
-            isinstance(v, str) and v for v in spec.values()):
+            isinstance(v, str) and v for k,v in spec.items() if k != 'repair'):
         raise ValueError('Use mode, project_id, expected_fingerprint or verification plan_id and optional netlist_snapshot_id')
+    if 'repair' in spec:
+        repair.validate_request(spec['repair'])
+        p = dict(p, _measure_out=True)
     if p.get('project_id', spec['project_id']) != spec['project_id']:
         raise ValueError('Conflicting marker conversion projects')
     p = dict(p, project_id=spec['project_id'], kind='sch')
@@ -113,17 +121,19 @@ async def preview(w, p):
         measured = await _measure(w, p)
         if measured[0]['fingerprint'] != spec['expected_fingerprint']:
             raise ValueError('Marker conversion needs the current geometry-only fingerprint')
-        value = await asyncio.to_thread(_prepared, measured)
+        value = await asyncio.to_thread(_prepared, measured, spec['repair']) if 'repair' in spec else await asyncio.to_thread(_prepared, measured)
         native_scope.check_target(w.service, target)
         if value['state'] != 'planned':
             return {**value, 'fingerprint': measured[0]['fingerprint'], 'write_attempted': False}
-        before = conv.model(*measured[:4])
+        before = conv.model(*measured[:4], review_crossings=True) if 'repair' in spec else conv.model(*measured[:4])
         baseline = (_netlist(w.store.get(spec['netlist_snapshot_id'], kind='snapshot'), measured[0], before)
                     if spec.get('netlist_snapshot_id') else None)
         plan = dict(identity=identity, review=_review(value), before=before, netlist=baseline)
         key = w.store.save(conv.WORKFLOW, plan)
         return dict(state='planned', plan_id=key, fingerprint=value['fingerprint'], summary=value['summary'],
-                    target_fingerprint=value['target_fingerprint'], port_direction='IN', write_attempted=False,
+                    target_fingerprint=value['target_fingerprint'], write_attempted=False,
+                    **(dict(port_direction='OUT', junctions=value['joins'], pin_contacts_verified=True)
+                       if 'repair' in spec else dict(port_direction='IN')),
                     changes=value['tasks'], netlist_baseline=baseline, persistence_verified=False)
 
 
@@ -131,14 +141,17 @@ def _verify(saved, measured, backup, snapshot=None, pre_save=None):
     page, parts, pins, wires, boxes = measured
     review = saved['review']
     after = conv.model(page, parts, pins, wires)
-    conv.verify(saved['before'], after, review['tasks'], review['retained'])
+    if 'repair' in review:
+        repair.verify(saved['before'], after, review['joins'], review['tasks'])
+    else:
+        conv.verify(saved['before'], after, review['tasks'], review['retained'])
     if wire_net_display_violations(page['source']):
         raise ValueError('Visible wire NET labels remain')
     # A verified save job binds its own exact input and output. Compare the
     # reviewed source to its input, but always measure pins and bounds live.
     defaults = marker_conversion_defaults.compare(saved, backup, pre_save or page)
-    outside = []
-    for t in review['tasks']:
+    outside = repair.layout_conflicts(page, after, boxes, review['tasks'], readback=True) if 'repair' in review else []
+    for t in (() if 'repair' in review else review['tasks']):
         for key in [t['marker_id']] + ([t['name_id']] if t['kind'] == 'netport' else []):
             left, low, right, high = layout._bounds(boxes[key])
             x, y, xx, yy = t['envelope']
@@ -179,6 +192,8 @@ def _saved_input(w, p, saved, page, save_job_id):
 
 
 async def _readback(w, p, saved, plan_id, snapshot_id=None, save_job_id=None):
+    if 'repair' in saved['review']:
+        p = dict(p, _measure_out=True)
     measured = await _measure(w, p)
     key = w.store.save('marker-conversion-readback', measured[0])
     try:
@@ -213,8 +228,10 @@ async def apply(w, p):
         if p['expected_fingerprint'] != review['fingerprint']:
             raise ValueError('Supplied fingerprint differs from the reviewed marker preview')
         w.service.jobs.checkpoint(job, stage='checking_marker_conversion')
+        if 'repair' in review:
+            p = dict(p, _measure_out=True)
         measured = await _measure(w, p)
-        current = await asyncio.to_thread(_prepared, measured)
+        current = await asyncio.to_thread(_prepared, measured, review['repair']) if 'repair' in review else await asyncio.to_thread(_prepared, measured)
         if _review(current) != review:
             raise ValueError('Source, pin contacts, bounds or marker plan changed. Generate a new preview')
         backup = await w.backup(p)

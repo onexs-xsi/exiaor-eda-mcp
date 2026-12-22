@@ -25,14 +25,14 @@ def _check(ok, message):
         raise ValueError(message)
 
 
-def model(page, parts, pins, wires):
+def model(page, parts, pins, wires, *, review_crossings=False):
     _check(not page['warnings'] and set(page['record_counts']) <= _ALLOWED,
            'Unsupported source objects in marker conversion')
     schematic_live_inventory.verify(page['source'], page['document']['id'], parts, pins, wires)
     _wire_model(page, wires, allow_points=True)
     terms = schematic_wires.terminals(parts, pins)
     geometry = schematic_wires.contacts(page, terms, allow_points=True)
-    _check(not geometry['crossings'], 'Crossing wire groups need manual review')
+    _check(review_crossings or not geometry['crossings'], 'Crossing wire groups need manual review')
     native = {c['PrimitiveId']: c for c in parts}
     names = {w['PrimitiveId']: w['Net'] for w in wires}
     attached, effective = {}, {}

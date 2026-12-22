@@ -14,6 +14,13 @@ def _target(saved, backup, document):
     if (backup['document'] != document or _source_guard(backup['source']) != review['guard']
             or backup['fingerprint'] != review['fingerprint'] or content_fingerprint(backup) != review['fingerprint']):
         raise ValueError('Marker conversion backup does not match the reviewed page')
+    if 'repair' in review:
+        from .marker_port_repair import render
+        source = render(backup, source_records(backup['source']), review['joins'], review['tasks'])
+        if (_source_guard(source) != review['target_guard']
+                or content_fingerprint(parse_source(source, document, 'sch')) != review['target_fingerprint']):
+            raise ValueError('Cannot authenticate reviewed junction and OUT port changes')
+        return {r['key']:r for r in source_records(source)}, {}
     rows, groups, removed, labels, _, _, _ = conv._inputs(backup, saved['before'])
     tasks = deepcopy(review['tasks'])
     templates = {t['kind']: groups[t['template_id']] for t in tasks}
@@ -46,7 +53,7 @@ def compare(saved, backup, page):
     if (observed.keys() != expected.keys() or content_fingerprint(page) != page['fingerprint']
             or _source_guard(page['source'])['source_head'] != review['target_guard']['source_head']):
         raise ValueError('Marker readback has different document or object identities')
-    new = {t['marker_id'] for t in review['tasks']}
+    new = {t['primitive_id'] if 'repair' in review else t['marker_id'] for t in review['tasks']}
     split = {key for t in review['tasks'] for key in t.get('split', [])}
     counts = Counter()
     for key, row in expected.items():
@@ -72,7 +79,7 @@ def compare(saved, backup, page):
             counts['hidden_wire_layers'] += 1
         elif kind == 'COMPONENT' and uid in new:
             coordinates = ('x', 'y')
-        elif kind == 'LINE' and uid in split:
+        elif kind == 'LINE' and (uid in split or 'repair' in review):
             coordinates = ('startX', 'startY', 'endX', 'endY')
         for field in coordinates:
             if type(a.get(field)) is float and type(b.get(field)) is int and a[field] == b[field]:

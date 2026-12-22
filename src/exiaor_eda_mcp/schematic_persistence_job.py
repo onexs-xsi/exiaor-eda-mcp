@@ -320,8 +320,13 @@ async def verify(service, p, *, mutation=None):
             if not scope and not mutation and not replacement and not edit:
                 from .schematic_placement_receipt import pending_reload_ids
                 ids.update(pending_reload_ids(service, p, saved, native))
+            sample = None
+            if schematic_project_evidence.projection(current['source'], page, native) != exported:
+                from .schematic_live_inventory import sample as measure_wires
+                sample = await measure_wires(w, p, native)
             verified = await asyncio.to_thread(
                 schematic_export_reload.verify, saved, current, page, native, ids,
+                **({'sample': sample} if sample is not None else {}),
                 anchored=(embedded or {}).get('anchored_hidden_net_ids', ()))
             if verified['export_digest'] != exported['exported_page_digest']:
                 raise ValueError('Project export changed while verifying first-reload attributes')
@@ -349,7 +354,8 @@ async def verify(service, p, *, mutation=None):
         await verify_saved_objects()
         if export:
             checkpoint('checking_reopened_export')
-            if exported != await schematic_project_evidence.compare_export(w, p, group, reopened['source'], native):
+            reloaded = readback.get('reopen_defaults', {}).get('reopened_export', exported)
+            if reloaded != await schematic_project_evidence.compare_export(w, p, group, reopened['source'], native):
                 raise ValueError('Project export changed across close and reopen')
         if mutation == 'graphics':
             await schematic_graphics_job.readback(w, p, operations)
@@ -376,6 +382,9 @@ async def verify(service, p, *, mutation=None):
             result.update(editor_roundtrip_verified=True, project_export=exported,
                           project_export_verified=True,
                           verification_scope='Reopened editor and matching project exports. Disk and remote sync unconfirmed.')
+            display = readback.get('reopen_defaults', {}).get('display_review')
+            if display:
+                result.update(display_review=display, layout_review_required=display['layout_review_required'])
         result.update(edit_details)
         if scope:
             result.update(scope_id=p['scope_id'], siblings=siblings, siblings_verified=True)

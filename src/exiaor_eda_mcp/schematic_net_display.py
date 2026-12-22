@@ -26,8 +26,13 @@ def merged_candidates(rows, native):
     for owner, fields in labels.items():
         if native.get(owner, {}).get('Net') != '' or len(fields) < 2:
             continue
-        if not all(a.get('valueVisible') is False and a.get('keyVisible') is False
-                   and isinstance(a.get('value'), str) for _, a in fields):
+        # V4 can turn on the value display of an *empty* secondary field
+        # after reload. Never extend this exception to the actual name.
+        if not all(a.get('keyVisible') is False and isinstance(a.get('value'), str)
+                   and (a.get('valueVisible') is False or
+                        (a['value'] == '' and a.get('valueVisible') is True and
+                         type(a.get('zIndex')) is int and a['zIndex'] > 0))
+                   for _, a in fields):
             continue
         nonempty = [(key, a['value']) for key, a in fields if a['value']]
         if len(nonempty) == 1 and nonempty[0][1].strip() == nonempty[0][1]:

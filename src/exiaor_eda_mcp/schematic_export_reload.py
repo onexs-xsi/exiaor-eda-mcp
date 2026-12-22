@@ -212,10 +212,13 @@ def _default_style(a, b, native, old, page):
     return bool(values.get(key)) and a.get('value') == values[key]
 
 
-def verify(saved, current, page, components, placements=(), *, anchored=()):
+def verify(saved, current, page, components, placements=(), *, anchored=(), sample=None):
     """Compare both snapshots to one independent export. Never edit caller data."""
     expected = projection(saved['source'], page, components)
-    if projection(current['source'], page, components) != expected:
+    from . import schematic_reload_templates as templates
+    observed = projection(current['source'], page, components)
+    added = set(observed['net_visibility_differences']) - set(expected['net_visibility_differences'])
+    if observed != dict(expected, net_visibility_differences=sorted(set(expected['net_visibility_differences']) | added)):
         raise ValueError('Export evidence changed across schematic reload')
     old = {r['key']: r['properties'] for r in source_records(saved['source'])}
     new = {r['key']: r['properties'] for r in source_records(current['source'])}
@@ -225,12 +228,17 @@ def verify(saved, current, page, components, placements=(), *, anchored=()):
     placed = set(placements)
     if not placed <= native.keys():
         raise ValueError('Missing placement component on reload')
+    links, display = set(), None
+    if added:
+        links, display = templates.wire_changes(saved, current, page, components, sample, old, new, added)
     fields, nets = defaultdict(dict), defaultdict(list)
+    markers = {k for k, c in native.items() if c.get('ComponentType') in ('netflag', 'netport')
+               and ('COMPONENT', k) in old and old['COMPONENT', k] != new['COMPONENT', k]}
     for (kind, aid), a in old.items():
         if kind != 'ATTR':
             continue
         owner, key = a.get('parentId'), a.get('key')
-        if owner in placed:
+        if owner in placed or owner in markers:
             if not key or key in fields[owner]:
                 raise ValueError('Ambiguous placed attribute identity')
             fields[owner][key] = (a, new['ATTR', aid])
@@ -238,7 +246,7 @@ def verify(saved, current, page, components, placements=(), *, anchored=()):
             nets[owner].append(aid)
 
     clean = parse_source(current['source'], saved['document'], 'sch')
-    changes, checked = [], set()
+    changes, checked, checked_markers = [], set(), set()
     for record in clean['records']:
         if record['type'] != 'ATTR':
             continue
@@ -247,12 +255,20 @@ def verify(saved, current, page, components, placements=(), *, anchored=()):
         if fingerprint(a) == fingerprint(b):
             continue
         owner, key, before, after = a.get('parentId'), a.get('key'), a.get('zIndex'), b.get('zIndex')
+        if aid in added or aid in links:
+            record['properties'] = a
+            changes.append(dict(primitive_id=aid, parent_id=owner, key=key, old_z=before, new_z=after))
+            continue
         base = dict(b)
         if 'strikeout' not in a and b.get('strikeout') is False:
             del base['strikeout']
+        stored = page['ATTR'][aid]
+        if (owner in markers and key == 'Relevance' and before == 0
+                and 'zIndex' in stored and stored['zIndex'] is None):
+            stored = dict(stored, zIndex=0)
         if (type(before) is not int or not -5 <= before <= 100000 or type(after) is not int
                 or not 1 <= after <= 100000 or fingerprint({**base, 'zIndex': before}) != fingerprint(a)
-                or not _stored_layer(a, page['ATTR'][aid], placement=owner in placed)):
+                or not _stored_layer(a, stored, placement=owner in placed)):
             raise ValueError('Unconfirmed attribute change in project export')
         if key == 'NET':
             if (('WIRE', owner) not in old or owner not in page.get('WIRE', {})
@@ -265,11 +281,17 @@ def verify(saved, current, page, components, placements=(), *, anchored=()):
             if owner not in checked:
                 _placed(fields[owner], native[owner], new['COMPONENT', owner], page['COMPONENT'][owner])
                 checked.add(owner)
+        elif owner in markers:
+            if owner not in checked_markers:
+                templates.marker(owner, fields[owner], old, new, page, native[owner])
+                checked_markers.add(owner)
         elif not _default_style(a, b, native, old, page):
             raise ValueError('Attribute changed outside the verified placement')
         record['properties'] = a
         changes.append(dict(primitive_id=aid, parent_id=owner, key=key, old_z=before, new_z=after))
-    if not changes or content_fingerprint(clean) != saved['fingerprint']:
+    if not changes or markers != checked_markers or content_fingerprint(clean) != saved['fingerprint']:
         raise ValueError('Reopened source differs from the saved source')
     return dict(saved_fingerprint=saved['fingerprint'], attributes=changes, verified_placements=sorted(checked),
+                **({'verified_marker_templates': sorted(checked_markers)} if checked_markers else {}),
+                **({'display_review': display, 'reopened_export': observed} if display else {}),
                 export_digest=expected['exported_page_digest'], objects=expected['objects'])
