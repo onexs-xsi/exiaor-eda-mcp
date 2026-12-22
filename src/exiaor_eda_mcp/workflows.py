@@ -216,21 +216,32 @@ class Workflows(
             return data
         return decode_netlist(await self.api(p, 'pcb_ManufactureData.getNetlistFile'))
 
-    async def semantic_snapshot(self, p, *, netlist_reader=None):
+    async def semantic_snapshot(self, p, *, netlist_reader=None, layer_audit=None):
         snapshot = await self.capture(p)
         if p.get('semantic'):
             kind = p.get('kind', 'sch')
             components = plain(await self.api(p, f'{kind}_PrimitiveComponent.getAll'))
+            if layer_audit is not None:
+                from .schematic_reopen import component_digest
+                initial_digest = component_digest(components)
             snapshot['components_runtime'] = components
             snapshot['devices'] = [c for c in components if c.get('ComponentType') == 'part' or (kind == 'pcb' and c.get('Designator'))]
             snapshot['coordinate_system'] = 'EDA API coordinates; raw source coordinates remain in records'
             try:
                 netlist = await (netlist_reader or self.netlist)(p)
                 snapshot['project_netlist'] = netlist
+                excluded = (layer_audit or {}).get('omitted_non_pcb', {})
                 for component in snapshot['devices']:
                     net = netlist['components'].get(component.get('UniqueId'))
+                    omission = excluded.get(component.get('UniqueId'))
                     if net and net.get('props', {}).get('Designator') == component.get('Designator'):
                         component['net_pins'] = net['pinInfoMap']
+                    elif (net is None and omission and component.get('AddIntoPcb') is False
+                          and omission.get('excluded_from_pcb') is True
+                          and omission.get('document_id') == snapshot['document']['id']
+                          and omission.get('primitive_id') == component['PrimitiveId']
+                          and omission.get('designator') == component.get('Designator')):
+                        component['netlist_excluded_from_pcb'] = True
                     else:
                         snapshot['warnings'].append(f'Netlist mapping unavailable for {component.get("Designator") or component.get("PrimitiveId")}')
             except (RuntimeError, ValueError, KeyError) as error:
@@ -245,7 +256,16 @@ class Workflows(
                     component['bbox'] = plain(measurements[index * 2 + 1])
             after = await self.capture(p)
             if after['fingerprint'] != snapshot['fingerprint']:
-                raise ValueError('Document changed during semantic capture. Inspect the source changes before continuing.')
+                defaults = (layer_audit or {}).get('verified_layer_defaults')
+                if (not defaults or 'project_netlist' not in snapshot
+                        or defaults['before_fingerprint'] != snapshot['fingerprint']
+                        or defaults['after_fingerprint'] != after['fingerprint']
+                        or defaults['component_digest'] != initial_digest or after['document'] != snapshot['document']):
+                    raise ValueError('Document changed during semantic capture. Inspect the source changes before continuing.')
+                for field in ('components_runtime', 'devices', 'coordinate_system', 'project_netlist'):
+                    after[field] = snapshot[field]
+                after['warnings'] = list(dict.fromkeys(snapshot['warnings'] + after['warnings']))
+                snapshot = after
         return snapshot
 
     async def document_text_patch(self, p):

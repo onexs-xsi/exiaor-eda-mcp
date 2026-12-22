@@ -500,9 +500,17 @@ async def export_schematic(w, p, *, allow_activation=True, netlist_call=None, ob
     if kind == 'netlist':
         netlist_scope = _verify_netlist_scope(raw, p['project_id'], expected_netlist['components'])
         after_components = await _netlist_components(w, p, ids, allow_activation=allow_activation)
-        if (after_components['components'] != expected_netlist['components']
-                or after_components['sources'] != source_before['pages']):
+        if after_components['components'] != expected_netlist['components']:
             raise ValueError('Native netlist component identity or source changed during export')
+        if after_components['sources'] != source_before['pages']:
+            doc = p['document_id']
+            if (observe_dispatch is None or netlist_call is None or ids != [doc]
+                    or project_save_proof is not None or len(netlist_save_scope) != 1):
+                raise ValueError('Native netlist component identity or source changed during export')
+            from .schematic_semantic_layers import measure
+            netlist_scope['verified_layer_defaults'] = await measure(
+                w, p, expected_netlist['backup_ids'][doc], source_before['pages'][doc],
+                after_components['sources'][doc], _netlist_json(raw))
         if await _netlist_save_scope(w, p, ids) != netlist_save_scope:
             raise ValueError('Native netlist Save All scope changed during export')
         netlist_scope['backup_ids'] = expected_netlist['backup_ids']
@@ -512,7 +520,10 @@ async def export_schematic(w, p, *, allow_activation=True, netlist_call=None, ob
             netlist_scope['project_save_all'] = project_verified
             netlist_scope['backup_ids'] = {**netlist_scope['backup_ids'], **project_verified['backup_ids']}
     source_after = await _sources(w, p, ids)
-    if source_after != source_before:
+    defaults = (netlist_scope or {}).get('verified_layer_defaults')
+    expected_after = ({'pages': {defaults['document_id']: defaults['after_fingerprint']},
+                       'fingerprint': defaults['after_fingerprint']} if defaults else source_before)
+    if source_after != expected_after:
         raise ValueError('Schematic source changed during export; no file was delivered')
     if await _metadata(w, p) != before:
         raise ValueError('Schematic metadata or page scope changed during export')
@@ -535,7 +546,8 @@ async def export_schematic(w, p, *, allow_activation=True, netlist_call=None, ob
                         'host': host_scope, 'bom_verification': bom_scope, 'netlist_verification': netlist_scope},
               'source_before': source_before, 'source_after': source_after,
               'metadata_id': w.store.save('schematic-export-metadata', before),
-              'verification': 'Native file structure, explicit scope, stable page sources and saved file length/hash verified'}
+              'verification': ('Netlist scope, measured layer defaults and saved file length/hash verified' if defaults else
+                               'Native file structure, explicit scope, stable page sources and saved file length/hash verified')}
     return {**result, 'artifact_id': w.store.save('schematic-export', result)}
 
 

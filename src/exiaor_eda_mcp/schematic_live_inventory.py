@@ -47,7 +47,7 @@ def frames(records, native, pin_rows, expected):
     return [key]
 
 
-def wire_names(records, native):
+def wire_names(records, native, *, anchored=(), resolved=None):
     """A second display label may be empty even on a named V4 wire."""
     labels = defaultdict(list)
     if native.keys() != {r['key'][1] for r in records if r['key'][0] == 'WIRE'}:
@@ -59,14 +59,30 @@ def wire_names(records, native):
             if key not in native:
                 raise ValueError('Unresolved NET attribute owner')
             labels[key].append(props.get('value'))
+    from .schematic_net_display import merged_candidates
+    merged = merged_candidates(records, native)
     count = 0
     for key, values in labels.items():
         net = native[key].get('Net')
+        if key in merged and merged[key][0] in anchored:
+            net = merged[key][1]
+            if resolved is not None:
+                resolved[key] = net
         if net not in values or any(v != net and not (net and v == '') for v in values):
             raise ValueError('Native wire network name disagrees with its source attributes')
         if net:
             count += values.count('')
     return count
+
+
+def measured_names(source, records, parts, pins, wires):
+    """Return only measured exceptions, leaving native wire objects intact."""
+    from .schematic_net_display import anchored, merged_candidates
+    native = embedded_devices._unique(wires, 'PrimitiveId', 'wire identity')
+    ids = anchored(source, parts, pins, wires) if merged_candidates(records, native) else ()
+    resolved = {}
+    empty = wire_names(records, native, anchored=ids, resolved=resolved)
+    return empty, resolved
 
 
 def verify(source, document_id, components, pin_rows, wires):
@@ -100,8 +116,9 @@ def verify(source, document_id, components, pin_rows, wires):
         if not pins or any(not k.startswith(key + '-') or not pin.get('PinNumber')
                            or type(pin.get('NoConnected')) is not bool for k, pin in pins.items()):
             raise ValueError('Incomplete pin identity or NC measurement')
-    empty = wire_names(records, embedded_devices._unique(wires, 'PrimitiveId', 'wire identity'))
+    empty, resolved = measured_names(source, records, components, pin_rows, wires)
     return dict(frame_ids=frame_ids, empty_secondary_labels=empty,
+                **({'resolved_wire_names': resolved} if resolved else {}),
                 pin_count=sum(len(values) for values in pin_rows.values()), wire_count=len(wires))
 
 

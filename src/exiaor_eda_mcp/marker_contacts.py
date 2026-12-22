@@ -4,7 +4,7 @@ from shapely.geometry import LineString, Point
 from .connected_workflows import _segments
 from .document_refresh import _plain
 from .document_source import parse_source
-from .schematic_live_inventory import wire_names
+from .schematic_live_inventory import measured_names
 from .schematic_pose import _wire_model
 from .schematic_wires import terminals
 from .store import fingerprint
@@ -17,11 +17,15 @@ async def read(w, p, source, rows, parts):
     owners = [row['PrimitiveId'] for row in parts]
     wires = await w.api(p, 'sch_PrimitiveWire.getAll') if any(r['key'][0] == 'WIRE' for r in rows) else []
     _wire_model(page, wires, allow_points=True)
-    wire_names(rows, {row['PrimitiveId']: row for row in wires})
     pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in owners]) if owners else []
     if any(not values and item.get('ComponentType') != 'sheet' for item, values in zip(parts, pins, strict=True)):
         raise ValueError('Incomplete pin coverage before evaluating marker contacts')
-    terms = terminals(parts, dict(zip(owners, pins, strict=True)))
+    pin_rows = dict(zip(owners, pins, strict=True))
+    terms = terminals(parts, pin_rows)
+    _, merged = measured_names(source, rows, parts, pin_rows, wires)
+    if merged:
+        from .embedded_devices import marker_pins
+        marker_pins(rows, {part['PrimitiveId']: part for part in parts}, pin_rows)
     return dict(terms=terms, pins=dict(zip(owners, pins, strict=True)), wires={r['PrimitiveId']: r for r in wires},
                 segments=_segments(page, allow_points=True))
 

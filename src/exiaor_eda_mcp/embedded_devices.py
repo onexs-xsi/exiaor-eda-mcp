@@ -240,7 +240,7 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
             _require(actual and pin['number'] and (actual.get('PinNumber'), actual.get('PinName'))
                      == (pin['number'], pin['name']), 'independent pin identity')
         bindings[pid] = dict(identity=identity, part=part, pins=sorted(pins))
-    from .schematic_live_inventory import frames, wire_names
+    from .schematic_live_inventory import frames, measured_names
     frame_ids = frames(records, native, pin_rows, doc)
     for key in frame_ids:
         fields = _attributes(disk['ATTR'].values(), [key])[key]
@@ -251,10 +251,11 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
     _require(set(pin_rows) == tracked | marker_ids | set(frame_ids),
              'incomplete native pin reads')
     native_wires = _unique(wires, 'PrimitiveId', 'wire identities')
-    empty = wire_names(records, native_wires)
+    empty, resolved = measured_names(source, records, components, pin_rows, wires)
     return dict(embedded_ids=sorted(ids), binding_digest=fingerprint(bindings),
                 **({'frame_ids': frame_ids} if frame_ids else {}),
                 **({'empty_secondary_labels': empty} if empty else {}),
+                **({'resolved_wire_names': resolved} if resolved else {}),
                 component_digest=component_digest(components), wire_count=len(wires),
                 wire_digest=fingerprint(_plain(native_wires)),
                 pin_count=sum(len(row) for row in pin_rows.values()),

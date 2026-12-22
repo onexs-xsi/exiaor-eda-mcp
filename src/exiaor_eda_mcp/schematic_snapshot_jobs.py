@@ -1,4 +1,6 @@
 """Persistent semantic capture and side-effect-free schematic part inventory."""
+import json
+
 from .check_recovery import _strict_source_comparison
 from .host_receipts import NativeResultUnconfirmed
 from .native_workflows import native_delta
@@ -58,6 +60,13 @@ async def _observe_sources(w, p, audit):
                 observed[document_id].update(after_snapshot_id=w.store.save('snapshot-native-source-after', after),
                                              records=native_delta(before, after),
                                              designator_changes=_designator_changes(before, after))
+                defaults = audit.get('verified_layer_defaults')
+                if (defaults and defaults['document_id'] == document_id
+                        and defaults['before_fingerprint'] == before['fingerprint']
+                        and defaults['after_fingerprint'] == after['fingerprint']
+                        and defaults['before_digest'] == fingerprint(json.loads(_strict_source_comparison(before['source'], document_id)))
+                        and defaults['after_digest'] == fingerprint(json.loads(records))):
+                    observed[document_id]['verified_layer_defaults'] = defaults
     finally:
         await w.service.activate_target(p['session'], p['project_id'], p['document_id'])
     return observed
@@ -88,12 +97,18 @@ async def run_semantic_snapshot(w, p):
     async def netlist_reader(target):
         result, evidence = await guarded_schematic_netlist(w, target, netlist_call=call_native, observe_dispatch=prepared)
         audit['export_artifact_id'] = evidence['artifact_id']
+        scope = evidence.get('scope', {}).get('netlist_verification') or {}
+        defaults = scope.get('verified_layer_defaults')
+        if defaults:
+            audit['verified_layer_defaults'] = defaults
+        if scope.get('component_identities_match') is True and scope.get('omitted_non_pcb'):
+            audit['omitted_non_pcb'] = scope['omitted_non_pcb']
         return result
 
     result = {'state': 'captured', 'current_state_verified': False}
     snapshot = None
     try:
-        snapshot = await w.semantic_snapshot(p, netlist_reader=netlist_reader)
+        snapshot = await w.semantic_snapshot(p, netlist_reader=netlist_reader, layer_audit=audit)
     except (RuntimeError, ValueError, TimeoutError) as error:
         result.update(state='needs_review', error=str(error))
 
@@ -107,7 +122,17 @@ async def run_semantic_snapshot(w, p):
             result['source_effects'] = {'state': 'changed' if changed else 'unchanged', 'changed_pages': changed,
                                         'designator_changes': designators[:10], 'designator_change_count': len(designators),
                                         'artifact_id': w.store.save('snapshot-native-source-effects', {'pages': pages, 'native_netlist': audit})}
-            if changed:
+            reconciled = (snapshot is not None and len(pages) == 1 and changed == [p['document_id']] and not designators
+                          and pages[changed[0]].get('verified_layer_defaults')
+                          and snapshot['fingerprint'] == pages[changed[0]]['after_fingerprint'])
+            if audit.get('verified_layer_defaults') and not reconciled:
+                result.update(state='needs_review', error='Source changed again after netlist layer verification.')
+                snapshot = None
+            elif reconciled:
+                result['source_effects'].update(state='verified_layer_defaults',
+                                                verified_layer_defaults=audit['verified_layer_defaults'])
+                result['current_state_verified'] = True
+            elif changed:
                 result.update(state='needs_review', error='Source changed during semantic capture. Inspect the original native receipt and page changes.')
                 snapshot = None
             else:

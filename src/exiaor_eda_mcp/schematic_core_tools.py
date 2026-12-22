@@ -52,7 +52,7 @@ def register(registrar, settings, request):
     @registrar.tool(domain='schematic', annotations=read, structured_output=True)
     async def schematic_wire_inventory(session: str, project_id: str, document_id: str,
                                         as_job: StrictBool = False) -> dict[str, Any]:
-        """Measure ordinary parts, network markers, pins, named wires and crossings on the current schematic. Check disk_identity_verified. Non-folder projects have read-only live evidence here, without on-disk proof or edit eligibility. Returns 10mil API coordinates, primitive IDs, terminal IDs and a source fingerprint. Requires complete orthogonal wire geometry. Standalone point wires are reported in point_wire_ids for read-only inspection. Use the same page and fingerprint for schematic_wire_plan."""
+        """Measure ordinary parts, network markers, pins, named wires and crossings on the current schematic. Check disk_identity_verified. Non-folder projects have read-only live evidence here, without on-disk proof or edit eligibility. Returns 10mil API coordinates, primitive IDs, terminal IDs and a source fingerprint. Merged hidden wire names corroborated by a single matching marker report net, native_net and name_evidence. Requires complete orthogonal wire geometry. Standalone point wires are reported in point_wire_ids for read-only inspection. Use the same page and fingerprint for schematic_wire_plan."""
         return await request(settings, 'schematic.wire_inventory', dict(session=session, project_id=project_id,
                             document_id=document_id, as_job=as_job))
 
@@ -129,7 +129,7 @@ def register(registrar, settings, request):
     @registrar.tool(domain='schematic', annotations=write, structured_output=True)
     async def schematic_snapshot(session: str, document_id: str, include_semantics: bool = True, include_pins: bool = False,
                                  project_id: str = '', as_job: StrictBool = False) -> dict[str, Any]:
-        """Persist geometry and optional device/netlist data. Semantic capture requires exact project/document and runs as a durable job. Use as_job=True for an immediate job ID, then engineering_job_status to get the original receipt and observed source effects. Native generation can annotate and Save All under existing scope and backup checks. For a read-only cross-page parts list use schematic_part_inventory. Geometry-only capture stays inline."""
+        """Persist geometry and optional device/netlist data. Semantic capture requires exact project/document and runs as a durable job. Use as_job=True for an immediate job ID, then engineering_job_status to get the original receipt and observed source effects. Native generation can annotate and Save All under existing scope and backup checks. For verified_layer_defaults use the returned post-capture fingerprint. Check native_netlist.omitted_non_pcb for verified PCB exclusions. For a read-only cross-page parts list use schematic_part_inventory. Geometry-only capture stays inline."""
         if include_semantics and (not project_id.strip() or not document_id.strip()):
             raise ToolError('Semantic schematic snapshot requires explicit project_id and document_id')
         if as_job and not include_semantics:

@@ -26,6 +26,7 @@ async def inventory(service, p):
     if identity != common._identity(service, p) or (await w.capture(p))['fingerprint'] != page['fingerprint']:
         raise ValueError('The window or source changed during inventory')
     nets = {row['PrimitiveId']: row['Net'] for row in native}
+    resolved = proof.get('resolved_wire_names', {})
     return dict(fingerprint=page['fingerprint'], wire_count=proof['wire_count'], pin_count=proof['pin_count'],
                 units='10mil', terminals=terms, crossings=geometry['crossings'],
                 point_wire_ids=sorted(k for k, lines in geometry['lines'].items()
@@ -34,7 +35,8 @@ async def inventory(service, p):
                 empty_secondary_labels=proof.get('empty_secondary_labels', 0),
                 scope='Active editor and project file' if proof['disk_identity_verified'] else
                       'Live page and native pins only. This project is not a local folder. No disk or save proof.',
-                wires=[dict(primitive_id=key, net=nets[key], lines=geometry['lines'][key], terminal_ids=ids)
+                wires=[dict(primitive_id=key, net=resolved.get(key, nets[key]), lines=geometry['lines'][key], terminal_ids=ids,
+                            **({'native_net': nets[key], 'name_evidence': 'hidden_net_and_marker'} if key in resolved else {}))
                        for key, ids in sorted(geometry['pins'].items())])
 
 

@@ -59,7 +59,7 @@ def verify_saved_layers(edited, saved, page, components, wires, *, anchored=()):
             or content_fingerprint(clean) != edited['fingerprint']):
         raise ValueError('Incomplete wire layer pair or other source change during save')
     _wire_model(saved, wires, allow_points=True)
-    wire_names(records, {wire['PrimitiveId']: wire for wire in wires})
+    wire_names(records, {wire['PrimitiveId']: wire for wire in wires}, anchored=anchored)
     return dict(reviewed_fingerprint=edited['fingerprint'], saved_fingerprint=saved['fingerprint'],
                 attributes=changes, export_digest=expected['exported_page_digest'], objects=expected['objects'])
 

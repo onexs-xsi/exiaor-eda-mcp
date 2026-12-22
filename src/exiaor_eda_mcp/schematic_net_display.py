@@ -1,4 +1,6 @@
 """Identify hidden wire names tied to measured network markers."""
+from collections import defaultdict
+
 from .document_source import parse_source
 from .text_patch import source_records
 
@@ -7,6 +9,30 @@ def hidden(rows):
     return {r['key'][1]: r['properties'] for r in rows
             if r['key'][0] == 'ATTR' and r['properties'].get('key') == 'NET'
             and r['properties'].get('value') and r['properties'].get('valueVisible') is False}
+
+
+def merged_candidates(rows, native):
+    """V4 can expose an empty secondary Name after merging hidden labels.
+
+    This only identifies candidates. A measured marker must corroborate the
+    one nonempty label before any caller may use its name.
+    """
+    labels = defaultdict(list)
+    for row in rows:
+        attr = row['properties']
+        if row['key'][0] == 'ATTR' and attr.get('key') == 'NET':
+            labels[attr.get('parentId')].append((row['key'][1], attr))
+    result = {}
+    for owner, fields in labels.items():
+        if native.get(owner, {}).get('Net') != '' or len(fields) < 2:
+            continue
+        if not all(a.get('valueVisible') is False and a.get('keyVisible') is False
+                   and isinstance(a.get('value'), str) for _, a in fields):
+            continue
+        nonempty = [(key, a['value']) for key, a in fields if a['value']]
+        if len(nonempty) == 1 and nonempty[0][1].strip() == nonempty[0][1]:
+            result[owner] = nonempty[0]
+    return result
 
 
 def anchored(source, components, pins, wires):
@@ -22,6 +48,7 @@ def anchored(source, components, pins, wires):
     _wire_model(page, wires, allow_points=True)
     geometry = contacts(page, terms, allow_points=True)
     names = {wire['PrimitiveId']: wire.get('Net') for wire in wires}
+    merged = merged_candidates(rows, {wire['PrimitiveId']: wire for wire in wires})
     confirmed = []
     for key, label in labels.items():
         wire = label.get('parentId')
@@ -29,7 +56,8 @@ def anchored(source, components, pins, wires):
                    if terms[tid]['component_type'] in ('netflag', 'netport')]
         if (any(line[:2] != line[2:] for line in geometry['lines'].get(wire, ()))
                 and len(markers) == 1 and markers[0]['no_connect'] is False and label.get('keyVisible') is False
-                and label['value'] == names.get(wire) == markers[0]['marker_net']):
+                and label['value'] == markers[0]['marker_net']
+                and (label['value'] == names.get(wire) or merged.get(wire) == (key, label['value']))):
             confirmed.append(key)
     return sorted(confirmed)
 
