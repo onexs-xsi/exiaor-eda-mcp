@@ -64,8 +64,11 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('layout.plan', _wf('layout.plan'), scope='document'),
         RpcRoute('layout.apply', _wf('layout.apply'), scope='document'),
         # Circuit workflow
-        RpcRoute('circuit.plan', _wf('circuit.plan'), scope='document'),
-        RpcRoute('circuit.apply', _wf('circuit.apply'), scope='document', job_capable=True),
+        RpcRoute('circuit.plan', _wf('circuit.plan'), scope='document',
+                 skip_auto_activate=lambda p: isinstance(p.get('spec'), dict)
+                 and p['spec'].get('mode') in ('convert_named_wires', 'verify_named_wires')),
+        RpcRoute('circuit.apply', _wf('circuit.apply'), scope='document', job_capable=True,
+                 skip_auto_activate=lambda p: p.get('phase') == 'convert_named_wires'),
         RpcRoute('circuit.refine', _wf('circuit.refine'), scope='document', job_capable=True),
         RpcRoute('circuit.finalize', _wf('circuit.finalize'), scope='document', job_capable=True),
         RpcRoute('circuit.verify', _wf('circuit.verify'), scope='document', job_capable=True),

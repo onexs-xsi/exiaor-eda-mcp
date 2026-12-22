@@ -17,7 +17,7 @@ class RpcRoute:
     is_read: bool = False
     job_capable: bool = False
     blocked_during_shell_maintenance: bool = False
-    skip_auto_activate: bool = False
+    skip_auto_activate: bool | Callable[[dict[str, Any]], bool] = False
     allow_host_block: bool = False
     require_schematic: bool | Callable[[dict[str, Any]], bool] = False
     explicit_project: bool | Callable[[dict[str, Any]], bool] = False
@@ -81,9 +81,10 @@ class RpcRouter:
         exp = route.explicit_project
         return bool(exp(params)) if callable(exp) else bool(exp)
 
-    def skip_auto_activate(self, operation: str) -> bool:
+    def skip_auto_activate(self, operation: str, params: dict[str, Any] | None = None) -> bool:
         route = self._routes.get(operation)
-        return route is not None and route.skip_auto_activate
+        rule = route.skip_auto_activate if route else False
+        return rule(params or {}) if callable(rule) else rule
 
     def allows_host_block(self, operation: str) -> bool:
         route = self._routes.get(operation)

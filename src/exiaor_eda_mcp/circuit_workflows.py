@@ -804,6 +804,9 @@ class CircuitWorkflows:
             return {'state':'partial','artifact_id':key,'error':str(error),**backup}
 
     async def circuit_plan(self, p):
+        if isinstance(p.get('spec'), dict) and p['spec'].get('mode') in ('convert_named_wires', 'verify_named_wires'):
+            from .marker_conversion_job import preview
+            return await preview(self, p)
         spec = normalize_spec(validate_spec(p['spec']))
         before = await self.capture(p)
         policy=spec['network_expression'];audit=await self.circuit_network_expression_audit(p,before,policy)
@@ -832,6 +835,9 @@ class CircuitWorkflows:
                 'state':'planned','next':'Apply parts; measure actual pins before planning wires'}
 
     async def circuit_apply(self, p):
+        if p.get('phase') == 'convert_named_wires':
+            from .marker_conversion_job import apply
+            return await apply(self, p)
         if p.get('phase','parts') in ('wiring','annotations'):
             return await self.circuit_wiring(p)
         await self.check_target(p)

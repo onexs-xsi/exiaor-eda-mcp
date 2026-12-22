@@ -95,4 +95,16 @@ const accepted = await request('schematic.component.replace',exact);
 assert.equal(accepted.ok, true, accepted.error);
 assert.equal(changes.length, 2);
 assert.equal(changes[1].name, exact.new_device_name);
+let sourceWrites = 0;
+eda.sys_FileManager.setDocumentSource = async () => { sourceWrites++; return true; };
+const handoff = {project_id:'project', document_id:'sheet', marker_conversion:true,
+  expected_tab_id:'sheet@project', expected_document_type:1, path:'sys_FileManager.setDocumentSource',
+  source_head:sourceHead, source_body_sha256:exact.source_body_sha256, args:['candidate']};
+for (const change of [{source_body_sha256:bodyHash}, {expected_tab_id:null}, {args:[]}, {path:'sch_Document.save'}]) {
+  const blocked = await request('api.call', {...handoff,...change});
+  assert.equal(blocked.ok,false);
+}
+assert.equal(sourceWrites,0);
+assert.equal((await request('api.call', handoff)).ok,true);
+assert.equal(sourceWrites,1);
 console.log('PASS: exact large Unicode source and target name, stale backup rejected before native replacement.');

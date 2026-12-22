@@ -338,7 +338,7 @@ class Service:
                 if p.get('_job_id'):
                     self.jobs.checkpoint(p['_job_id'])
                     self.jobs.update(p['_job_id'], state='running')
-                if p.get('document_id') and not self.rpc_router.skip_auto_activate(operation):
+                if p.get('document_id') and not self.rpc_router.skip_auto_activate(operation, p):
                     with self.telemetry.span('activate', operation):
                         await self.activate_target(session, project, p['document_id'])
                 if self.rpc_router.requires_schematic(operation, p):

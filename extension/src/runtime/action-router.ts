@@ -30,6 +30,7 @@ import {
 import {
   preservingComponentPatch,
   preservingNetPortGeometry,
+  replacementSource,
   scopedComponentReplacement,
   scopedReplacementStage,
   scopedReplacementTails,
@@ -123,6 +124,16 @@ async function handleApiCall(ctx: RuntimeContext, request: Request): Promise<unk
     }
   }
   ctx.sendProgress(request.id, { stage: 'calling_api', path: p.path });
+  if (p.marker_conversion !== undefined) {
+    if (p.marker_conversion !== true || p.path !== 'sys_FileManager.setDocumentSource'
+        || p.expected_document_type !== 1 || !p.expected_tab_id
+        || apiArgs.length !== 1 || typeof apiArgs[0] !== 'string' || !apiArgs[0])
+      throw Error('Invalid marker conversion source handoff');
+    const epoch = ctx.getGeneration();
+    const before = await ctx.assertDocument(p.document_id);
+    if (before?.tab_id !== p.expected_tab_id) throw Error('Marker conversion tab changed');
+    await replacementSource(ctx, p, before, epoch);
+  }
   const value = p.document_write_only && p.path === 'lib_Footprint.updateDocumentSource'
     ? await preservingPcbLocalGraphicSource(ctx, apiArgs, p) : await ctx.invoke(String(p.path), apiArgs);
   if (projectWrite || nativeSchematic) await assertProject();

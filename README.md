@@ -264,6 +264,12 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 在单张可编辑图页和有效租约下，核对预览中的路径、网络和引脚。使用 `schematic_wire_apply` 提交计划，确认独占编辑，连接、改名或删除还要设置 `allow_connectivity_change=true`。核对 `terminal_contacts_verified` 和 `persistence_verified`。改名还要核对 `renamed_marker_ids` 和 `network_names_on_disk_verified`。这项检查只覆盖当前页。跨页同名网络可能连通，需要单独复核工程网表。总线、分支和不明交点不适用。
 
+**批量转换已有网名**　仅在明确要求 GND 使用网络标识、其余已命名网络使用网络端口时使用。当前页需要已核验的零度 Ground-GND 和 Netport-IN 实例。新增端口使用 IN 模板，不推断信号方向。保留匹配的已有实例和未命名线，移除由新标识或端口接管的导线 NET 名称。没有空闲端点时可用原有拐点，或在原直线上增加分段点。预检会避开实测器件、引脚和文字，图面仍需复核。
+
+1. 读取当前几何快照并调用 `schematic_circuit_plan(session, document_id, spec)`，传入 `spec={mode:"convert_named_wires", project_id, expected_fingerprint}`。检查 `summary`、`changes`、端口方向和落点。只有 `planned` 可提交。`already_converted` 无需操作，`blocked` 表示没有安全布局。
+2. 保持同一客户端和活动图页，取得该页租约并确认无人手动编辑。用 `engineering_job_submit(operation="circuit.apply", parameters={phase:"convert_named_wires", session, project_id, document_id, plan_id, expected_fingerprint, exclusive_editor_control:true})` 提交一次。后台备份后一次提交图页源码，不会自动保存。查询 `engineering_job_status`。只有 `result.state="converted"` 表示编辑器回读通过。其他结果先检查备份、当前图页和回执，勿重放。
+3. 调用同一个规划工具，使用 `spec={mode:"verify_named_wires", project_id, plan_id}` 只读复核。需要制造网表对照时，分别在规划及复核参数中传入对应图页、指纹的语义快照 `netlist_snapshot_id`，检查 `manufacturing_netlist_verified` 和未参与 PCB 的器件清单。获取新语义快照可能触发原生保存全部文档，须先核对并获准保存范围。转换与复核本身不生成网表。保存重开后另行检查页面和网络。
+
 **放置后的首次保存**　`component_place` 成功后读取新指纹。将原放置任务编号作为 `placement_job_id` 传给 `schematic_save_reopen_verify`。保持调用方、窗口、工程和图页一致，检查重开后的器件与引脚、网络校验结果，并单独复核图面告警。请分开使用放置回执和文字修改回执。
 
 **换料后的首次保存**　先用 `schematic_component_replace_plan` 复核料号、引脚功能、封装和导线变化。原生替换可能立即更新本地工程文件，请在执行前确认目标和备份。在同一租约内，核对 `schematic_component_replace_apply` 任务结果为 `replaced`，将任务编号作为 `replacement_job_id`、结果中的 `after_fingerprint` 作为 `expected_fingerprint` 传给 `schematic_save_reopen_verify`。核对 `replacement_receipt_verified`、`replacement_on_disk_verified` 和 `persistence_verified`。批量换料中途停止时检查各项回执，不要重放整批写入。
