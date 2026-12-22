@@ -18,6 +18,7 @@ from .updates import version
 from .cli_host import CliHost
 from .jobs import Jobs
 from .host_receipts import HostReceipts, NativeResultUnconfirmed
+from .selection_recovery import selection_only
 from .drc_workflows import PCB_DRC_PATH
 from .schematic_snapshot_jobs import NATIVE_NETLIST, SEMANTIC_SNAPSHOT
 from .coordination import Coordinator, CoordinationBusy, normalize_client, validate_public_parameters
@@ -189,6 +190,10 @@ class Service:
             is_write = is_write or action == 'api.call' and path in {
                 'sch_Netlist.getNetlist', 'sch_ManufactureData.getNetlistFile'}
             is_write = is_write or action == 'library.operation' and parameters.get('mode') not in {'get','source','search','inspect','render','export','libraries','current','merge_snapshot'}
+            # UI commands still need write permission and scheduling. Losing their
+            # reply does not leave a possible document mutation in the journal.
+            ui_only = is_write and journal is None and selection_only(action, path)
+            document_write = is_write and not ui_only
             if is_write:
                 if peer.get('document_read_only'):
                     raise ValueError('当前文档仅可复核，原生焦点查询或旧请求尚未恢复，未派发编辑。')
@@ -215,7 +220,8 @@ class Service:
                         'request_id': key, 'session': session, 'instance_id': peer.get('instance_id', session),
                         'action': action, 'path': path, 'runtime_version': peer.get('version'),
                         'project_id': parameters.get('project_id') or context.get('project_id') or (peer.get('document') or {}).get('project_id'),
-                        'document_id': parameters.get('document_id'), 'write_uncertain': is_write,
+                        'document_id': parameters.get('document_id'), 'write_uncertain': document_write,
+                        **({'effect': 'selection_only'} if ui_only else {}),
                         'owner': context.get('client'), 'time': time.time(),
                         **({'drc_job_id': drc_job_id} if drc_job_id else {}),
                         **({'snapshot_job_id': snapshot_job_id} if snapshot_job_id else {})})
@@ -239,11 +245,14 @@ class Service:
                                   'session': session, 'instance_id': peer.get('instance_id', session),
                                   'runtime_version': peer.get('version'),
                                   'project_id': parameters.get('project_id') or context.get('project_id') or (peer.get('document') or {}).get('project_id'),
-                                  'document_id': parameters.get('document_id'), 'write_uncertain': is_write,
+                                  'document_id': parameters.get('document_id'), 'write_uncertain': document_write,
                                   'owner': context.get('client'), 'time': time.time(),
                                   'failure_type': type(error).__name__, 'wait_timeout_seconds': timeout,
                                   'reason': ('写入结果未确认：超时或连接中断，请核对图纸后继续' if is_write
                                              else '只读请求超时或连接中断。')}
+                    if ui_only:
+                        diagnostic.update(effect='selection_only', request_replayed=False,
+                                          reason='选中或缩放结果未确认。未重试，未写入图纸。')
                     if timing:
                         diagnostic['trace_id'] = timing['trace_id']
                         if timing.get('request_id'):
@@ -258,7 +267,7 @@ class Service:
                         diagnostic['native_prompt'] = 'unobserved'
                         diagnostic['operator_hint'] = ('Check the EDA window for a pending placement confirmation and verify '
                                                        'the target schematic before resolving the original write.')
-                    if is_write and not receipt:
+                    if document_write and not receipt:
                         if session in self.extensions:
                             self.unsettled_writes[session] = diagnostic
                         self.store.host_block(key, diagnostic)

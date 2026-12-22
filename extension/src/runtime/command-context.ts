@@ -5,6 +5,7 @@ import { Data, Host, LibraryCopySource, RuntimeContext, encodeValue, decodeValue
 export function newState() {
   return {
     busy: false,
+    selectionRequest: null as string | null,
     handles: new Map<string, object>(),
     libraryEditors: new Map<string, string>(),
     createdLibraryAssets: new Set<string>(),

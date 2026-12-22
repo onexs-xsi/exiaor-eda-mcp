@@ -18,8 +18,8 @@ export async function run(input: Input) {
   if (!SUPPORTED_ACTIONS.includes(request.action) || !/^[a-f0-9]{32}$/.test(request.id)
       || !/^[a-f0-9]{64}$/.test(scope)) throw Error('Invalid native action');
   const root = globalThis as unknown as Data;
-  // Never clear a previous command or reuse its handles. Only an exact local
-  // receipt for a stalled directory read permits a separate, read-only probe.
+  // Never clear a previous command or reuse its handles. A pending selection
+  // may only overlap independent reads in the separate discovery context.
   const main = root.__exiaor_cli_session_v1 as (State & { scope: string }) | undefined;
   const slot = main?.busy ? '__exiaor_cli_discovery_v1' : '__exiaor_cli_session_v1';
   if (main?.busy) {
@@ -29,11 +29,17 @@ export async function run(input: Input) {
         'dmt_EditorControl.getSplitScreenTree', 'dmt_Schematic.getCurrentSchematicPageInfo',
         'dmt_Schematic.getCurrentSchematicInfo', 'sys_FileManager.getDocumentSource',
       ].includes(String(request.parameters.path)) && !(request.parameters.args as unknown[] | undefined)?.length);
-    if (!input.stalledRead || !/^[a-f0-9]{32}$/.test(input.stalledRead)
-        || main.scope === scope || [...main.recent].at(-1) !== input.stalledRead)
+    const latest = [...main.recent].at(-1);
+    const selecting = !!main.selectionRequest && main.selectionRequest === latest;
+    const searching = selecting && request.action === 'api.call' &&
+      ['lib_Device.get', 'lib_Device.search', 'lib_Device.searchByProperties'].includes(String(request.parameters.path));
+    if (!selecting && (!input.stalledRead || !/^[a-f0-9]{32}$/.test(input.stalledRead)
+        || main.scope === scope || latest !== input.stalledRead))
       throw Error('Another CLI operation is still running');
-    if (!allowed) return {id: request.id, action: request.action, scope, document: null, ok: false,
-      stage: 'checking_document', error: 'Previous discovery is still pending. Only document reads are available.'};
+    if (main.recent.has(request.id)) throw Error('Duplicate request refused');
+    if (!allowed && !searching) return {id: request.id, action: request.action, scope, document: null, ok: false,
+      stage: 'checking_document', error: selecting ? 'Selection pending. Only document reads and device lookup are available.'
+        : 'Previous discovery is still pending. Only document reads are available.'};
   }
   const previous = root[slot] as (State & { scope: string }) | undefined;
   const reading = root.__exiaor_cli_discovery_v1 as State | undefined;
@@ -45,6 +51,11 @@ export async function run(input: Input) {
   if (state.recent.size > 256) state.recent.delete(state.recent.values().next().value!);
   state.busy = true;
   const p = request.parameters;
+  const selectionOnly = request.action === 'selection.set' || (request.action === 'api.call' &&
+    ['sch_SelectControl.doSelectPrimitives', 'sch_SelectControl.clearSelected',
+     'pcb_SelectControl.doSelectPrimitives', 'pcb_SelectControl.clearSelected',
+     'dmt_EditorControl.zoomToSelectedPrimitives'].includes(String(p.path)));
+  state.selectionRequest = selectionOnly ? request.id : null;
   // No independent page evidence for writes, navigation or side-effecting exports.
   const readOnly = isReadOnlyRequest(request) && !['ui.recover_progress', 'schematic.native'].includes(request.action)
     && !String(p.path).includes('ManufactureData.');
@@ -82,6 +93,7 @@ export async function run(input: Input) {
     return { ...envelope, ok: false, stage: command.stage, error: String(error).slice(0, 2048),
       document: await responseDocument() };
   } finally {
+    state.selectionRequest = null;
     command.dispose();
   }
 }

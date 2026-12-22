@@ -80,6 +80,35 @@ for (const type of [1, 3]) {
 console.log('Selection OK: active tab, expected IDs, pointer, replace, zoom and clear.');
 
 current.documentType = 1;
+{
+  let complete, started;
+  const pending = new Promise(resolve => {complete = resolve;});
+  const entered = new Promise(resolve => {started = resolve;});
+  let count = 0;
+  const host = {...eda, sch_SelectControl: {doSelectPrimitives: () => {count++; started(); return pending;}},
+    sys_FileManager: {getDocumentSource: async () => 'sheet'},
+    lib_Device: {search: async () => ['found']}};
+  const invoke = (path, args = []) => {
+    const item = input();
+    Object.assign(item.args.request.parameters, {path, args});
+    return run(host, item);
+  };
+  const prior = invoke('sch_SelectControl.doSelectPrimitives', [['part']]);
+  await entered;
+  assert.equal((await invoke('sys_FileManager.getDocumentSource')).result, 'sheet');
+  assert.deepEqual((await invoke('lib_Device.search', ['fixture'])).result, ['found']);
+  for (const path of ['sch_SelectControl.doSelectPrimitives', 'sch_PrimitiveComponent.delete',
+                      'sch_Netlist.getNetlist', 'sch_Document.save', 'dmt_EditorControl.activateDocument']) {
+    const result = await invoke(path);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /Selection pending/);
+  }
+  assert.equal(count, 1);
+  complete(true);
+  assert.equal((await prior).ok, true);
+  assert.equal(globalThis.__exiaor_cli_session_v1.busy, false);
+  assert.equal(globalThis.__exiaor_cli_session_v1.selectionRequest, null);
+}
 eda.sys_Environment = {getEditorCurrentVersion: () => '4.1.128'};
 eda.sch_PrimitiveComponent = {
   async getAll() { const values = [{id:'one'}]; return values; },

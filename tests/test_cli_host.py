@@ -1,6 +1,8 @@
 """Exercise the production control path with the signed client boundary simulated."""
 import asyncio
+import json
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -57,7 +59,7 @@ async def editor(tmp_path, monkeypatch):
 
 
 READ = dict(document_id='page', path='sch_SelectControl.getAllSelectedPrimitives_PrimitiveId', args=[])
-WRITE = dict(document_id='page', path='sch_SelectControl.clearSelected', args=[])
+WRITE = dict(document_id='page', path='sch_PrimitiveComponent.delete', args=[['id']])
 
 
 async def test_active_index_uses_only_the_visible_window_and_its_exact_tab(editor, tmp_path):
@@ -134,6 +136,116 @@ async def test_invalid_receipt_blocks_write_and_never_replays(editor):
     with pytest.raises(RuntimeError, match='unresolved'):
         await svc.call('live', 'api.call', WRITE)
     assert len(fake.calls) == 1 and fake.closed == [True]
+
+
+@pytest.mark.parametrize('action,path', [
+    ('api.call', 'sch_SelectControl.doSelectPrimitives'),
+    ('api.call', 'sch_SelectControl.clearSelected'),
+    ('api.call', 'pcb_SelectControl.doSelectPrimitives'),
+    ('api.call', 'pcb_SelectControl.clearSelected'),
+    ('api.call', 'dmt_EditorControl.zoomToSelectedPrimitives'),
+    ('selection.set', ''),
+])
+async def test_lost_selection_keeps_audit_without_blocking_reads(editor, action, path):
+    from exiaor_eda_mcp.host_receipts import HostReceipts
+    svc, fake = editor
+    params = dict(project_id='project', document_id='page')
+    if path:
+        params.update(path=path, args=[['part']])
+    fake.corrupt = True
+    with pytest.raises(TimeoutError, match='not retried'):
+        await svc.call('live', action, params)
+    call, = fake.calls
+    key = call['request']['id']
+    record = svc.host_receipts.get(key)
+    assert record['effect'] == 'selection_only' and not record['write_uncertain']
+    assert not record.get('receipt')
+    diagnostic = svc.store.get(svc.store.logs[-1]['diagnostic_id'])
+    assert diagnostic['request_replayed'] is False and diagnostic['effect'] == 'selection_only'
+    HostReceipts(svc.store)
+    assert not svc.store.host_blocks() and not svc.unsettled_writes
+    fake.corrupt = False
+    fake.observation = dict(busyId=key)
+    await svc.cli_host.refresh(force=True)
+    assert svc.extensions['live']['document_read_only']
+    with pytest.raises(ValueError, match='仅可复核'):
+        await svc.call('live', action, params)
+    assert await svc.call('live', 'api.call', dict(READ, path='sys_FileManager.getDocumentSource')) == ['id']
+    fake.observation = {}
+    await svc.cli_host.refresh(force=True)
+    assert not svc.extensions['live']['document_read_only']
+    assert len(fake.calls) == 2
+
+
+def legacy_guard(svc, **patch):
+    key = 'a' * 32
+    request = dict(request_id=key, session='old', instance_id='retired', project_id='project',
+                   document_id='page', runtime_version='0.3.35', action='api.call',
+                   path='sch_SelectControl.doSelectPrimitives', write_uncertain=True, time=time.time()-60)
+    svc.host_receipts.dispatched(key, {**request, **patch})
+    block = dict(request, stage='cli_invoke', time=time.time()-20)
+    svc.store.host_block(key, block)
+    return block
+
+
+async def test_retired_selection_resolves_exact_request_only_and_survives_restart(editor):
+    from exiaor_eda_mcp.host_receipts import HostReceipts
+    svc, fake = editor
+    old = legacy_guard(svc)
+    other = dict(old, request_id='b'*32, path='sch_PrimitiveComponent.delete')
+    svc.store.host_block(other['request_id'], other)
+    for _ in range(2):
+        await svc.cli_host.refresh(force=True)
+    HostReceipts(svc.store)
+    assert svc.store.host_blocks() == [other]
+    assert not fake.calls
+    row = svc.store.db.execute("SELECT value FROM host_blocks WHERE state='resolved'").fetchone()
+    proof = json.loads(row[0])['resolution']
+    assert proof['method'] == 'retired-selection-only'
+    assert proof['old_request_result'] == 'unknown' and proof['request_replayed'] is False
+    assert 'receipt' not in svc.host_receipts.get(old['request_id'])
+    assert sum(item['event'] == 'selection.guard_retired' for item in svc.store.logs) == 1
+
+
+@pytest.mark.parametrize('patch', [
+    dict(path='sch_SelectControl.doSelectPrimitivesExtra'), dict(path='sch_Document.save'),
+    dict(action='documents.activate'), dict(document_id='elsewhere'), dict(session='another'),
+    dict(instance_id='different'), dict(project_id='other'), dict(native_phase='write'),
+    dict(dispatched=False), dict(write_uncertain=False), dict(receipt={'id': 'unexpected'}),
+])
+async def test_selection_recovery_never_trusts_block_label_alone(editor, patch):
+    svc, fake = editor
+    block = legacy_guard(svc, **patch)
+    await svc.cli_host.refresh(force=True)
+    assert svc.store.host_blocks() == [block] and not fake.calls
+
+
+@pytest.mark.parametrize('case', ['old_alive', 'mismatch', 'unconfirmed', 'wrong_type', 'missing_journal',
+                                  'ambiguous', 'same_instance', 'superseded'])
+async def test_retired_selection_requires_exact_visible_replacement(editor, case):
+    from exiaor_eda_mcp.selection_recovery import reconcile_retired_selection
+    svc, fake = editor
+    block = legacy_guard(svc)
+    peers = svc.extensions
+    if case == 'old_alive':
+        peers['old'] = dict(peers['live'], instance_id='retired')
+    if case == 'mismatch':
+        peers['live']['document']['project_id'] = 'other'
+    if case == 'wrong_type':
+        peers['live']['document']['type'] = 3
+    if case == 'unconfirmed':
+        peers['live']['document'] = None
+    if case == 'missing_journal':
+        svc.store.db.execute('DELETE FROM host_requests')
+        svc.store.db.commit()
+    if case == 'ambiguous':
+        peers['another'] = dict(peers['live'], instance_id='third')
+    if case == 'same_instance':
+        peers['live']['instance_id'] = 'retired'
+    if case == 'superseded':
+        svc.store.host_block(block['request_id'], dict(block, path='sch_Document.save'))
+    assert not reconcile_retired_selection(svc.store, block, peers)
+    assert svc.store.host_blocks() and not fake.calls
 
 
 async def test_native_failure_is_received_without_retry(editor):

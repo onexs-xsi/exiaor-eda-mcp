@@ -276,7 +276,8 @@ class CliHost:
                         and svc.host_receipts.stalled_discovery(busy_id, sid, instance)):
                     self._stalled_reads[sid] = busy_id
                 _observe_focus(peer, doc)
-                peer['document_read_only'] = bool(proof) or sid in self._stalled_reads
+                peer['document_read_only'] = (bool(proof) or sid in self._stalled_reads
+                                              or svc.host_receipts.pending_selection(busy_id, sid, instance))
                 if peer['document_read_only']:
                     self.health['read_only_windows'] = self.health.get('read_only_windows', 0) + 1
                 peer.update(transport='official-cli', instance_id=instance, render_id=render,
@@ -285,6 +286,11 @@ class CliHost:
                             pending_results=0, delivery_protocol=1, foreground_events=0,
                             native_document_heartbeat=time.time() if doc else 0)
             if windows:
+                if (self._private_window is None and not unconfirmed
+                        and not svc.pending and not svc.active_operations):
+                    from .selection_recovery import reconcile_retired_selection
+                    for block in svc.store.host_blocks():
+                        reconcile_retired_selection(svc.store, block, svc.extensions)
                 from .check_recovery import schedule
                 schedule(svc)
 

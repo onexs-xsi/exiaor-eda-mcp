@@ -30,6 +30,17 @@ class HostReceipts:
         row = self.store.db.execute('SELECT value FROM host_requests WHERE id=?', (key,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def pending_selection(self, key, session, instance):
+        from .selection_recovery import selection_only
+        if not isinstance(key, str) or len(key) != 32:
+            return False
+        request = self.get(key) or {}
+        return (request.get('request_id') == key and request.get('session') == session
+                and request.get('instance_id') == instance and not request.get('receipt')
+                and request.get('dispatched') is not False and request.get('write_uncertain') is False
+                and request.get('effect') == 'selection_only'
+                and selection_only(request.get('action'), request.get('path')))
+
     def stalled_discovery(self, key, session, instance):
         # A delayed directory read may still finish. Never mark it complete or
         # discard a write guard just because the editor no longer answers.
@@ -95,7 +106,7 @@ class HostReceipts:
             previous = {'id': receipt, 'digest': digest, 'received_at': time.time(), 'session': session}
             # Successful read payloads can be requested afresh; avoid duplicating
             # every full sheet in storage. Write/error outcomes remain inspectable.
-            if request['write_uncertain'] or not message['ok']:
+            if request['write_uncertain'] or request.get('effect') == 'selection_only' or not message['ok']:
                 previous['artifact_id'] = self.store.save('host-result', {
                     **request, **envelope, 'received_session': session, 'request_replayed': False})
             request['receipt'] = previous
