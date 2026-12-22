@@ -55,7 +55,8 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('ui.recover_progress', _wf('ui.recover_progress'), scope='document', skip_auto_activate=True),
         # Visual review, viewport images, text & port layout
         RpcRoute('visual.review', _wf('visual.review'), scope='document', job_capable=True),
-        RpcRoute('visual.image', _wf('visual.image'), scope='document'),
+        RpcRoute('visual.image', _wf('visual.image'), scope='document',
+                 skip_auto_activate=lambda p: p.get('capture_mode') == 'geometry'),
         RpcRoute('visual.plan', _wf('visual.plan'), scope='document', job_capable=True),
         RpcRoute('visual.apply', _wf('visual.apply'), scope='document', job_capable=True),
         RpcRoute('visual.port_plan', _wf('visual.port_plan'), scope='document', job_capable=True),

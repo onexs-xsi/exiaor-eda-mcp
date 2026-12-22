@@ -259,9 +259,11 @@ def register(registrar, settings, request):
         return await request(settings, 'visual.review', dict(session=session, document_id=document_id, max_objects=max_objects))
 
     @registrar.tool(domain='layout', annotations=read, structured_output=False)
-    async def schematic_view_image(session: str, document_id: str, region: dict[str, float] | None = None):
-        """Return the actual EDA viewport as an MCP image. Optional region={left,right,top,bottom} uses editor coordinates (schematic 0.01 inch units), left<right/top=maxY>bottom=minY, and an explicit tab. No full-sheet coverage claim."""
-        result = await request(settings, 'visual.image', dict(session=session, document_id=document_id, region=region))
+    async def schematic_view_image(session: str, document_id: str, region: dict[str, float] | None = None,
+                                   capture_mode: Literal['auto','viewport','geometry'] = 'auto'):
+        """Check capture_method before reviewing. Auto reads the native viewport and returns a marked measured_geometry preview after three transparent frames. Use viewport to require a native image. Both can zoom once to region={left,right,top,bottom} in schematic 0.01 inch units, left<right and top>bottom. Geometry reads the active page without zoom, save or export and previews the specified region or measured extent. Geometry cannot verify symbol graphics, text rendering or viewport freshness."""
+        result = await request(settings, 'visual.image', dict(session=session, document_id=document_id,
+                               region=region, capture_mode=capture_mode))
         return [TextContent(type='text', text=json.dumps({k: v for k, v in result.items() if k != 'base64'}, ensure_ascii=False)),
                 ImageContent(type='image', data=result['base64'], mime_type=result['mime'])]
 

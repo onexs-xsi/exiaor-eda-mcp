@@ -32,7 +32,7 @@ Use eprj3_check or eprj3_review for a saved local folder project, eprj3_edit for
 Use eda_sessions to select a visible CLI window and an explicit project and document.
 Read an engineering snapshot and rules before planning changes. Snapshots and artifacts persist outside the conversation.
 Schematic readability is required in addition to electrical correctness. Use schematic_visual_review to measure
-symbol/text/wire/pin conflicts, and schematic_view_image to inspect the actual viewport with vision.
+symbol/text/wire/pin conflicts, and schematic_view_image for visual checks. Require capture_method=viewport for actual native pixels. A marked measured_geometry preview after transparent frames is only a geometry aid. Use capture_mode=geometry to avoid zoom, save and export.
 Use schematic_text_plan/apply for bounded text avoidance. Never report layout complete with collisions,
 unmeasured objects or missing visual review. A geometry SVG is a diagnostic view, not a native EDA rendering.
 Use schematic_port_layout_plan/apply for measured net-port orientation and attached Names; it preserves

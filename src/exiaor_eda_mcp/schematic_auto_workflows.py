@@ -26,7 +26,7 @@ from .schematic_auto_layout import (auto_layout_plan, verify_auto_layout,
 from .store import fingerprint
 from .visual_workflows import image_region
 from .native_svg_render import projection
-from .native_svg_capture import _typed, _host, capture_export_view
+from .native_svg_capture import _typed, _host, capture_export_view, valid_host
 
 
 OPTIONS = ('region', 'gap', 'grid', 'candidate_limit', 'evaluation_budget')
@@ -326,8 +326,9 @@ async def capture_layout_view(w, p):
             'projection', 'renderer', 'font_profile_id', 'font_profile_sha256', 'render_metadata_artifact_id')})
         capture_metadata['export_capture_artifact_id'] = captured['artifact_id']
     else:
-        image=await w.visual_image({**p,'kind':'sch','region':region})
-        if image.get('fingerprint') != snapshot['fingerprint'] or image.get('requested_region') != region:
+        image=await w.visual_image({**p,'kind':'sch','region':region,'capture_mode':'viewport'})
+        if (image.get('capture_method', 'viewport') != 'viewport'
+                or image.get('fingerprint') != snapshot['fingerprint'] or image.get('requested_region') != region):
             raise ValueError('Native viewport does not acknowledge the captured source and requested region')
         raw=base64.b64decode(image['base64'],validate=True)
     if (await w.capture(p))['fingerprint'] != snapshot['fingerprint']:
@@ -375,9 +376,8 @@ def _view_contract_errors(view):
            for key in ('baseline_plan_id', 'baseline_fingerprint')):
         errors.append('Complete trial baseline lineage is required')
     host = view.get('host') if isinstance(view.get('host'), dict) else {}
-    if any(not isinstance(host.get(key), str) or not host[key] for key in
-           ('session', 'instance_id', 'eda_version', 'runtime', 'shell', 'runtime_hash')):
-        errors.append('Complete actual host/runtime/shell identity is required')
+    if not valid_host(host):
+        errors.append('Complete editor, runtime and transport-specific host identity is required')
     dimensions = view.get('image_dimensions')
     try:
         image_region(view.get('region'))

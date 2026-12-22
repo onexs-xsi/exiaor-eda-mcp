@@ -257,6 +257,8 @@ class Workflows(
         return await recover_progress(self, p)
 
     async def dispatch(self, operation, p):
+        if operation == 'visual.image':
+            return await self.visual_image(p, standalone=True)
         if operation == 'component.inspect_instance':
             return await self.component_inspect_instance(p)
         if operation == 'component.search_more':

@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 from uuid import uuid4
@@ -25,8 +26,40 @@ def _typed(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
+def valid_host(host):
+    if not isinstance(host, dict) or any(not isinstance(host.get(k), str) or not host[k].strip()
+                                         for k in ('session', 'instance_id', 'eda_version', 'runtime')):
+        return False
+    if host.get('transport') == 'official-cli':
+        return ('shell' not in host and 'runtime_hash' not in host
+                and all(isinstance(host.get(k), str) and re.fullmatch('[a-f0-9]{64}', host[k])
+                        for k in ('instance_id', 'cli_host_sha256')))
+    return all(isinstance(host.get(k), str) and host[k].strip() for k in ('shell', 'runtime_hash'))
+
+
+def _cli_identity(w, p):
+    from . import __version__, cli_host
+    session = p['session']
+    peer = w.service.extensions.get(session) or {}
+    render = peer.get('render_id')
+    adapter = getattr(getattr(w.service, 'cli_host', None), 'adapter_sha256', None)
+    host = dict(session=session, transport='official-cli', instance_id=peer.get('instance_id'),
+                eda_version=peer.get('eda_version'), runtime=peer.get('version'), cli_host_sha256=adapter)
+    if (peer.get('transport') != 'official-cli' or not valid_host(host)
+            or type(render) is not int or host['instance_id'] != sha256(f'{session}/{render}'.encode()).hexdigest()
+            or host['runtime'] != __version__ or adapter != sha256(cli_host.adapter_source().encode()).hexdigest()):
+        raise ValueError('Official CLI window, runtime or adapter identity is unconfirmed')
+    return host
+
+
 async def _host(w, p):
     peer = w.service.extensions.get(p['session']) or {}
+    if peer.get('transport') == 'official-cli':
+        host = _cli_identity(w, p)
+        version = await w.api(p, 'sys_Environment.getEditorCurrentVersion', [True])
+        if version != host['eda_version'] or _cli_identity(w, p) != host:
+            raise ValueError('Official CLI editor version or host identity changed')
+        return host
     required = ('instance_id', 'version', 'shell_version', 'runtime_hash')
     if any(not isinstance(peer.get(key), str) or not peer[key] for key in required):
         raise ValueError('Complete actual host/runtime/shell identity is required')
@@ -63,10 +96,17 @@ async def _scope_state(w, p, prepared):
             if (len(source_ids) != len(set(source_ids))
                     or set(source_ids) != {item['PrimitiveId'] for item in components}):
                 raise ValueError('Native component identities differ from the complete source')
-            pins, boxes = {}, {}
-            for component in components:
+            pins = {}
+            ordinary = [c['PrimitiveId'] for c in components if c.get('ComponentType') == 'part']
+            calls = [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [c['PrimitiveId']]) for c in components]
+            calls.extend(('sch_Primitive.getPrimitivesBBox', [[key]]) for key in ordinary)
+            values = await w.api_reads(q, calls)
+            if len(values) != len(calls):
+                raise ValueError('Incomplete native SVG geometry reads')
+            boxes = dict(zip(ordinary, map(plain, values[len(components):]), strict=True))
+            for component, value in zip(components, values[:len(components)], strict=True):
                 key = component['PrimitiveId']
-                pins[key] = plain(await w.api(q, 'sch_PrimitiveComponent.getAllPinsByPrimitiveId', [key]))
+                pins[key] = plain(value)
                 if (not isinstance(pins[key], list)
                         or any(not isinstance(pin, dict) or not isinstance(pin.get('PrimitiveId'), str)
                                or not pin['PrimitiveId'] or any(type(pin.get(field)) not in (int, float)
@@ -75,7 +115,6 @@ async def _scope_state(w, p, prepared):
                         or len({pin['PrimitiveId'] for pin in pins[key]}) != len(pins[key])):
                     raise ValueError('Complete native pin identities and geometry are required')
                 if component.get('ComponentType') == 'part':
-                    boxes[key] = plain(await w.api(q, 'sch_Primitive.getPrimitivesBBox', [[key]]))
                     if not valid_box(boxes[key]):
                         raise ValueError('Complete ordinary native BBox evidence is required')
             if _strict_source_comparison((await w.capture(q))['source'], doc) != strict:
@@ -170,6 +209,8 @@ async def capture_export_view(w, p):
     if await _host(w, p) != host:
         raise ValueError('Native host identity changed before SVG export')
     _same_state(before, await _scope_state(w, p, prepared))
+    if host.get('transport') == 'official-cli' and _cli_identity(w, p) != host:
+        raise ValueError('Official CLI identity changed during SVG scope verification')
     result['native_dispatch'] = {'state': 'intent', 'path': 'sch_ManufactureData.getExportDocumentFile',
                                  'save_all_side_effect': True, 'attempts': 1}
     journal('export_intent')

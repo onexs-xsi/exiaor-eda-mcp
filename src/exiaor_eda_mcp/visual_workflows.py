@@ -240,7 +240,10 @@ class VisualWorkflows:
             scene['native_overlap'] = native['overlaps']
         return self.save_visual(scene)
 
-    async def visual_image(self, p):
+    async def visual_image(self, p, *, standalone=False):
+        mode = p.get('capture_mode', 'auto') if standalone and p.get('kind','sch') == 'sch' else 'viewport'
+        if mode not in ('auto', 'viewport', 'geometry'):
+            raise ValueError('Choose auto, viewport or geometry capture')
         before = await self.capture(p)
         tab_id = before['document'].get('tab_id')
         if not tab_id:
@@ -262,6 +265,11 @@ class VisualWorkflows:
 
         scope = 'Current EDA rendered viewport only; not a full-sheet image'
         region_evidence = {}
+        if mode == 'geometry':
+            from .schematic_geometry_preview import preview
+            if requested_region is not None:
+                image_region(requested_region)
+            return await preview(self, target, before, unchanged, invalid)
         if requested_region is not None:
             region = image_region(requested_region)
             if kind == 'pcb-image':
@@ -342,6 +350,14 @@ class VisualWorkflows:
                 if error is not None:
                     raise error
                 if attempt == 3:
+                    if mode == 'auto' and kind == 'schematic-image':
+                        from .schematic_geometry_preview import preview
+                        try:
+                            return await preview(self, target, before, unchanged, invalid)
+                        except Exception as cause:
+                            raise ValueError('Fully transparent native viewport after 3 reads. Geometry preview '
+                                             f'failed: {cause}. Invalid-image artifacts: '
+                                             + ', '.join(item['artifact_id'] for item in invalid)) from cause
                     raise ValueError('Host returned fully transparent rendered images after 3 reads; invalid-image diagnostics: '
                                      + json.dumps(invalid, ensure_ascii=False))
                 continue
@@ -349,6 +365,8 @@ class VisualWorkflows:
             result = {**blob, 'fingerprint': before['fingerprint'], 'scope': scope,
                       'requested_region': requested_region, 'render_attempts': attempt,
                       'invalid_image_attempts': invalid, **region_evidence}
+            if kind == 'schematic-image':
+                result['capture_method'] = 'viewport'
             key = self.store.save(kind, {'document': before['document'], **result})
             path = folder / (key + suffixes[blob['mime']])
             path.write_bytes(raw)
