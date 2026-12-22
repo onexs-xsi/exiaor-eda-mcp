@@ -170,6 +170,8 @@ args = ["serve"]
 
 确认文字任务的步骤结果为 `patched` 后，获取新的图页指纹。将该任务的 `job_id` 作为 `text_patch_job_id` 一并传给 `schematic_save_reopen_verify`。后者会核对同一调用方的编辑回执，并比较内嵌器件、引脚和导线。验收时同时检查 `edit_receipt_verified` 和 `persistence_verified`。结果中的 `edit_backup_id` 对应编辑前的原始内容，`backup_id` 对应保存前的编辑内容。
 
+**继续未完成的个人库器件计划**　若 `library_apply` 停在 `saving_symbol`，先用原会话和任务号调用 `engineering_resume_plan`。当 `assets.symbol.state` 为 `drawn_export_matches_plan` 时，原符号的绘制记录和新导出均与计划匹配，保存及重开仍待核验。保留已有符号标签，核对允许一并保存的工程及原理图。获准保存后，在同一会话用原 `plan_id`、`resume=true`、`save_project_id` 和 `save_schematic_id` 调用 `library_apply`。它将复核原符号，再处理缺少的封装及器件。已有写入结果不明、图形变化或同名冲突时应先检查回执，勿新建计划重试。
+
 ## 从终端调用工具
 
 在 PowerShell 中使用源码环境的 `.venv\Scripts\exiaor-eda-mcp.exe`。使用同一构建的 Windows 包时，将下例第一行改成 `$eda = '.\exiaor-eda-mcp-cli.exe'`。先在工作台确认授权。工具目录和参数来自当前可见的 MCP 工具，查询这两项无需启动编辑器。

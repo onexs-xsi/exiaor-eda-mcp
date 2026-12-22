@@ -108,7 +108,7 @@ def _dispatches(receipt, output):
                 'description': 'Reconcile this uncertain native write; do not replay it'})
 
 
-async def _asset(w, p, kind, asset, prior, expected_refs):
+async def _asset(w, p, kind, asset, prior, expected_refs, *, drawn=None):
     identity = {k: asset.get(k) for k in ('uuid', 'libraryUuid')}
     evidence = {'kind': kind, **identity, 'state': 'exists_unverified',
                 'prior_export': deepcopy(prior), 'artifact_ids': {
@@ -128,6 +128,12 @@ async def _asset(w, p, kind, asset, prior, expected_refs):
         exported = await read('export')
         inspected = inspect_library_export(exported, kind, identity['uuid'], identity['libraryUuid'])
         evidence['fresh_export'] = inspected
+        if drawn:
+            from .library_resume import check_drawn_symbol
+            key, plan, receipt = drawn
+            proof = check_drawn_symbol(w.store, key, plan, receipt, meta, inspected)
+            return {**evidence, 'state': 'drawn_export_matches_plan', 'drawn_geometry': proof,
+                    'creation_marker_verified': True, 'save_acknowledged': False, 'reopen_verified': False}
         if kind == 'device':
             from .library_workflows import device_association_refs
             live = device_association_refs(meta, identity['libraryUuid'])
@@ -180,6 +186,11 @@ async def recovery_plan(w, p):
                       error=receipt.get('error'), backup_ids=_backups(receipt))
         _dispatches(receipt, output)
         spec = plan['spec']; assets = receipt.get('assets', {})
+        from .library_resume import pending_symbol
+        review_drawn = (pending_symbol(receipt) and receipt.get('state') == 'partial'
+                        and receipt.get('stage') == 'saving_symbol' and spec.get('kind') == 'device'
+                        and set(assets) == {'symbol'} and receipt.get('attempted_creates') == ['symbol']
+                        and not receipt.get('native_dispatches') and 'footprint' in spec)
         kinds = [kind for kind in ('symbol', 'footprint', 'device')
                  if kind in assets or kind in spec or spec.get('kind') == kind]
         refs = {}
@@ -190,7 +201,8 @@ async def recovery_plan(w, p):
         for kind in kinds:
             asset = assets.get(kind)
             if asset:
-                state = await _asset(w, p, kind, asset, asset.get('persisted_export'), refs)
+                state = await _asset(w, p, kind, asset, asset.get('persisted_export'), refs,
+                                     drawn=(key, plan, receipt) if review_drawn and kind == 'symbol' else None)
             else:
                 attempted = kind in receipt.get('attempted_creates', []) or receipt.get('stage') == 'creating_' + kind
                 state = {'kind': kind, 'state': 'create_outcome_unknown' if attempted else 'not_created'}
@@ -199,6 +211,19 @@ async def recovery_plan(w, p):
             if state['state'] == 'verified_persisted':
                 output['completed_steps'].append(_entry(identifier, 'Fresh export matches verified prior geometry',
                                                         identity={k: state[k] for k in ('uuid', 'libraryUuid')}))
+            elif state['state'] == 'drawn_export_matches_plan':
+                output['completed_steps'].append(_entry('symbol.geometry',
+                    'The original drawn symbol and a fresh export match the plan and creation marker'))
+                output['unknown_steps'].append(_entry('symbol.persistence',
+                    'No save dispatch was recorded. Save and reopen are still unverified'))
+                output['remaining_steps'].append(_entry('symbol.resume_review',
+                    'Review the original save scope, then use library_apply with the same plan_id and resume=True. '
+                    'The existing symbol must pass live inspection before saving',
+                    action='review_same_plan', plan_id=key, executable=False))
+            elif state['state'] == 'not_created' and review_drawn:
+                output['remaining_steps'].append(_entry(kind + '.create_review',
+                    'Keep this dependency in the original plan. Verify the existing symbol before continuing',
+                    action='review_same_plan', plan_id=key, prerequisite='existing_assets_verified', executable=False))
             elif state['state'] == 'not_created':
                 output['remaining_steps'].append(_entry(kind + '.create_review',
                     'Review a new creation plan after all existing dependencies are verified',

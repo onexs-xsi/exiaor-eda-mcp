@@ -17,6 +17,11 @@ TYPES = {'symbol':'2', 'footprint':'4', 'device':'3'}
 OWNERS = {'symbol':'lib_Symbol', 'footprint':'lib_Footprint', 'device':'lib_Device'}
 
 
+def body_hash(source):
+    return fingerprint([{'key':r['key'],'properties':r['properties']}
+                        for r in source_records(source) if r['key'][0]!='DOCHEAD'])
+
+
 def localized_marker_owner(receipt, plan, kind, uuid, library):
     """Prove ownership before an auto-localized asset has its first marker."""
     ref={'uuid':uuid,'libraryUuid':library}
@@ -81,6 +86,9 @@ def save_scope(tree, kind, uuid, library, project=None, schematic=None):
         if not owned and not related:
             raise ValueError('Library Save All would affect a tab outside the owned asset and explicitly selected schematic')
         result.append({'document_id':document,'tab_id':tab_id,'owned_library':owned})
+    editable=[row for row in result if not row.get('read_only_view')]
+    if len({row['document_id'] for row in editable})!=len(editable):
+        raise ValueError('Ambiguous library save document identity')
     if sum(row['owned_library'] for row in result)!=1:
         raise ValueError('Owned library save target is not uniquely opened')
     return sorted(result,key=lambda row:row['tab_id'])
@@ -91,13 +99,16 @@ async def operate(w, p, mode, values, raw):
     if not owner:
         raise ValueError('Native library operation needs an exact asset kind')
 
-    async def api(path, args, document=''):
+    async def api(path, args, document='', *, sheet=None):
+        pins={}
+        if sheet:
+            pins=dict(project_id=p['save_project_id'], expected_tab_id=sheet['tab_id'], expected_document_type=1)
+        elif document:
+            if document!=values['uuid'] or kind not in ('symbol','footprint'):
+                raise ValueError('Unexpected library editor target')
+            pins=dict(expected_library_uuid=values['libraryUuid'], expected_library_type=int(TYPES[kind]))
         return await w.service.call(p['session'],'api.call',
-            {'document_id':document,'path':path,'args':args},timeout=60)
-
-    def body_hash(source):
-        return fingerprint([{'key':r['key'],'properties':r['properties']}
-                            for r in source_records(source) if r['key'][0]!='DOCHEAD'])
+            {'document_id':document,'path':path,'args':args,**pins},timeout=60)
 
     def complete_source(source, uuid):
         records=source_records(source)
@@ -299,20 +310,46 @@ async def operate(w, p, mode, values, raw):
     if mode=='save':
         if kind not in {'symbol','footprint'}:raise ValueError('Only geometry library assets use exact source saving')
         source=inspected['source']
+        drawn=receipt['assets'][kind].get('drawn_artifact_id')
+        if kind=='symbol' and drawn and body_hash(source)!=body_hash(w.store.get(drawn)['source']):
+            raise ValueError('Owned symbol source differs from the verified drawing')
         w.store.save('library-native-save-backup',{'identity':values,'source':source})
         async def scope():
             tree=await api('dmt_EditorControl.getSplitScreenTree',[])
             return save_scope(tree,kind,values['uuid'],values['libraryUuid'],
                               p.get('save_project_id'),p.get('save_schematic_id'))
         opened=await scope(); backups={}
+        owned=next(tab for tab in opened if tab['owned_library'])
+
+        async def restore(tab):
+            reply=await raw('restore',tab_id=tab['tab_id'])
+            expected=dict(id=tab['document_id'],tab_id=tab['tab_id'],
+                          type=int(TYPES[kind]) if tab['owned_library'] else 1,
+                          project_id=None if tab['owned_library'] else p['save_project_id'])
+            if reply.get('accepted') is not True or reply.get('current')!=expected:
+                raise ValueError('Library save tab activation was not confirmed')
+
+        async def capture(tab):
+            await restore(tab)
+            doc=tab['document_id']
+            value=await api('sys_FileManager.getDocumentSource',[],doc,sheet=None if tab['owned_library'] else tab)
+            if tab['owned_library']:
+                complete_source(value,doc)
+            else:
+                heads=[r['properties'] for r in source_records(value) if r['key'][0]=='DOCHEAD']
+                if len(heads)!=1 or heads[0].get('uuid')!=doc or heads[0].get('docType')!='SCH_PAGE':
+                    raise ValueError('Schematic backup does not belong to the selected page')
+            return value
+
         try:
             for tab in opened:
                 if tab.get('read_only_view'):continue
-                await raw('restore',tab_id=tab['tab_id'])
-                captured=await api('sys_FileManager.getDocumentSource',[],tab['document_id'])
+                captured=await capture(tab)
+                if tab['owned_library'] and body_hash(captured)!=body_hash(source):
+                    raise ValueError('Owned editor changed before library save')
                 backups[tab['document_id']]={'source':captured,'fingerprint':body_hash(captured)}
         finally:
-            await raw('restore',tab_id=f'{values["uuid"]}@{values["libraryUuid"]}')
+            await restore(owned)
         if await scope()!=opened:
             raise ValueError('Library save scope changed before persistence')
         evidence=w.store.save('library-save-scope-backups',{'scope':opened,'backups':backups})
@@ -324,12 +361,11 @@ async def operate(w, p, mode, values, raw):
         try:
             for tab in opened:
                 if tab.get('read_only_view'):continue
-                await raw('restore',tab_id=tab['tab_id'])
-                captured=await api('sys_FileManager.getDocumentSource',[],tab['document_id'])
+                captured=await capture(tab)
                 if body_hash(captured)!=backups[tab['document_id']]['fingerprint']:
                     raise ValueError('Scoped document changed while saving; close was not attempted')
         finally:
-            await raw('restore',tab_id=f'{values["uuid"]}@{values["libraryUuid"]}')
+            await restore(owned)
         if await scope()!=opened:
             raise ValueError('Library save scope changed after persistence')
         return {**accepted,'save_scope_artifact_id':evidence,'save_scope_document_ids':sorted(backups)}

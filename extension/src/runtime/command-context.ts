@@ -23,6 +23,11 @@ export function createCommandContext(state: State, p: Data, project: string | nu
   async function currentDocument(): Promise<Data | null> {
     inventory = undefined;
     const info = await readDocumentIdentity(eda, readOnly, value => { inventory = value; });
+    if (p.expected_library_uuid !== undefined && (!info || info.uuid !== p.document_id
+        || info.documentType !== p.expected_library_type || info.parentProjectUuid != null
+        || info.tabId !== p.document_id + '@' + p.expected_library_uuid
+        || (info.parentLibraryUuid != null && info.parentLibraryUuid !== p.expected_library_uuid)))
+      throw Error('Owned library editor changed. Review the original target.');
     return info ? { id: info.uuid, tab_id: info.tabId, type: info.documentType, project_id: info.parentProjectUuid ?? null } : null;
   }
   let stage = 'checking_document';

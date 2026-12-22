@@ -36,7 +36,7 @@ def native(tmp_path):
         if mode=='get':return {'uuid':'owned','libraryUuid':'personal','description':marker,'name':'Owned','classification':['exiaor-eda-mcp']}
         if mode=='current':return {'uuid':state['current_uuid'],'documentType':2}
         if mode=='inspect':return {'source':source}
-        if mode=='restore':return {'accepted':True}
+        if mode=='restore':return {'accepted':True,'current':dict(id='owned',tab_id='owned@personal',type=2,project_id=None)}
         raise AssertionError(mode)
 
     async def call(session,action,parameters,timeout=60):
@@ -65,7 +65,8 @@ async def test_save_targets_owned_library_uuid_with_confirmed_scope(native):
     result=await operate(native.w,{'session':'s'},'save',native.values,native.raw)
     assert result['accepted'] is True
     writes=[call for call in native.calls if call['path']=='sch_Document.save']
-    assert writes==[{'document_id':'owned','path':'sch_Document.save','args':[]}]
+    assert writes==[{'document_id':'owned','path':'sch_Document.save','args':[],
+                     'expected_library_uuid':'personal','expected_library_type':2}]
     native.w.store.library_run(native.key,native.receipt)
     assert native.w.store.library_run(native.key)['native_dispatches']['persist:symbol:owned']['accepted'] is True
 
@@ -76,6 +77,63 @@ async def test_save_refuses_changed_active_editor_before_dispatch(native):
     with pytest.raises(ValueError,match='not active'):
         await operate(native.w,{'session':'s'},'save',native.values,native.raw)
     assert not native.calls
+
+
+@pytest.mark.asyncio
+async def test_saved_draw_receipt_blocks_unrelated_source_edits_before_save(native):
+    receipt=native.w.store.library_run(native.key)
+    receipt['assets']['symbol']['drawn_artifact_id']=native.w.store.save(
+        'library-drawn-editor',dict(source=native.source.replace('Owned.1','other')))
+    native.w.store.library_run(native.key,receipt)
+    with pytest.raises(ValueError,match='verified drawing'):
+        await operate(native.w,{'session':'s'},'save',native.values,native.raw)
+    assert not native.calls
+
+
+@pytest.mark.parametrize('fault',[None,'wrong_tab','wrong_sheet','other_project','source','refused','after'])
+async def test_library_save_pins_real_sheet_and_projectless_asset_separately(native, fault):
+    original = native.w.service.call
+    selected, saved = [], []
+    scope = dict(session='s', save_project_id='project', save_schematic_id='sch')
+    async def raw(mode, **values):
+        if mode!='restore':
+            return await native.raw(mode,**values)
+        tab=values['tab_id']
+        selected.append(tab)
+        if tab=='owned@personal':
+            return await native.raw(mode,**values)
+        assert tab=='sheet@project'
+        return dict(accepted=fault!='refused', current=dict(id='sheet',type=1,project_id='project',
+                    tab_id='other' if fault=='wrong_tab' else tab))
+    async def call(session, action, parameters, timeout=60):
+        path=parameters['path']
+        if path=='dmt_EditorControl.getSplitScreenTree':
+            tree=await original(session,action,parameters)
+            tree['tabs'].append(dict(tabId='sheet@project',data={'doctype':1,'data-model-sheet-uuid':'sheet',
+                'data-schematic-uuid':'sch','pid':'other' if fault=='other_project' else 'project'}))
+            return tree
+        if parameters['document_id']=='sheet':
+            assert selected[-1]=='sheet@project' and path=='sys_FileManager.getDocumentSource'
+            assert parameters['project_id']=='project' and parameters['expected_tab_id']=='sheet@project'
+            assert parameters['expected_document_type']==1 and 'expected_library_uuid' not in parameters
+            return record('DOCHEAD','head',dict(uuid='other' if fault=='wrong_sheet' else 'sheet',docType='SCH_PAGE'))+'\n'+record(
+                'TEXT','t',dict(value='changed' if saved and fault=='after' else 'unchanged'))
+        assert selected[-1]=='owned@personal'
+        assert parameters['expected_library_uuid']=='personal' and parameters['expected_library_type']==2
+        assert 'project_id' not in parameters and parameters['document_id']=='owned'
+        if path=='sch_Document.save':
+            saved.append(True)
+        if path=='sys_FileManager.getDocumentSource' and fault=='source':
+            return native.source.replace('Owned.1','other')
+        return await original(session,action,parameters)
+    native.w.service.call=call
+    if fault:
+        with pytest.raises(ValueError):
+            await operate(native.w,scope,'save',native.values,raw)
+    else:
+        result=await operate(native.w,scope,'save',native.values,raw)
+        assert result['save_scope_document_ids']==['owned','sheet']
+    assert saved==([True] if fault in (None,'after') else [])
 
 
 @pytest.mark.asyncio

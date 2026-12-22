@@ -510,6 +510,10 @@ class LibraryWorkflows:
         if spec.get('copy_from'):
             from .library_copy import apply_library_copy
             return await apply_library_copy(self,p,plan,previous)
+        from .library_resume import pending_symbol, check_drawn_symbol, verify_symbol_export
+        drawn_symbol=pending_symbol(previous)
+        if previous and any(v.get('accepted') is not True for v in previous.get('native_dispatches',{}).values()):
+            raise ValueError('Previous native library write is uncertain; inspect the receipt before continuing')
         native_metadata=native_library_metadata(key,spec,plan)
         current=await self.library_api(p,'current')
         selected=await self.library_api(p,'libraries')
@@ -534,6 +538,15 @@ class LibraryWorkflows:
                 if len(rows)<100:break
             else:raise ValueError('Library classification is too large for duplicate checking; select a narrower classification')
         from .library_export import inspect_library_export
+        if drawn_symbol:
+            symbol=previous['assets']['symbol']
+            ident={k:symbol[k] for k in ('uuid','libraryUuid','kind')}
+            if ident['libraryUuid']!=library or selected.get('personal_library')!=library or ident['kind']!='symbol':
+                raise ValueError('Drawn symbol does not belong to this personal library')
+            meta=await self.library_api(p,'get',**ident)
+            saved=await self.library_api(p,'export',**ident)
+            check_drawn_symbol(self.store,key,plan,previous,meta,
+                               inspect_library_export(saved,'symbol',ident['uuid'],library))
         references={};number_sets={};reference_evidence={}
         for kind in ('symbol','footprint'):
             if kind+'_ref' in spec:
@@ -571,6 +584,10 @@ class LibraryWorkflows:
             if identity:
                 args={k:identity[k] for k in ['uuid','libraryUuid','kind']}
                 await self.library_api(p,'adopt',**args,plan_id=key)
+                if kind=='symbol' and drawn_symbol:
+                    # Recheck live geometry before any further mutation. Category
+                    # verification already runs after save and reopen.
+                    return args
             else:
                 if kind in receipt['attempted_creates']:
                     raise ValueError('Previous create outcome is unknown and no matching object was found; no create retry was made')
@@ -597,19 +614,7 @@ class LibraryWorkflows:
             if set(inspected['pin_numbers' if kind=='symbol' else 'pad_numbers'])!=number_sets[kind]:
                 raise ValueError('Persisted library pin/pad numbers differ from the plan')
             if kind=='symbol':
-                if len(inspected['parts'])!=1 or inspected['pin_count']!=len(spec[kind]['pins']) or inspected['record_counts'].get('RECT')!=1:
-                    raise ValueError('Persisted symbol body/part/pin count differs')
-                if 'fill_color' in spec[kind]:
-                    bodies = inspected.get('rectangles', [])
-                    if (len(bodies) != 1 or str(bodies[0].get('fill_color', '')).lower() != spec[kind]['fill_color']
-                            or bodies[0].get('fill_style') != 1):
-                        raise ValueError('Persisted symbol body fill differs from the plan')
-                saved={v['number']:v for v in inspected['parts'][0]['pins']}
-                for pin in spec[kind]['pins']:
-                    v=saved[pin['number']]
-                    # .esym uses API Cartesian Y, while editor PIN source uses -Y.
-                    if not close(v['x'],pin['x']) or not close(v['y'],pin['y']) or not close(v['length'],pin['length']) or not close(v['rotation']%360,pin['rotation']) or v.get('name')!=pin['name'] or v.get('type')!=pin['type']:
-                        raise ValueError('Persisted symbol pin geometry/type differs')
+                verify_symbol_export(spec[kind],inspected)
             else:
                 fp=spec[kind]
                 from .library_outlines import export_graphics
@@ -806,7 +811,11 @@ class LibraryWorkflows:
                 journal(f'opening_{kind}')
                 await self.library_api(p,'open',**identity)
                 before=await self.library_api(p,'inspect',**identity)
-                receipt['assets'][kind]['before_artifact_id']=self.store.save('library-blank',before)
+                if previous and receipt['assets'][kind].get('drawn_artifact_id'):
+                    # An empty or changed editor is not permission to redraw.
+                    verify_geometry(kind,spec[kind],before)
+                else:
+                    receipt['assets'][kind]['before_artifact_id']=self.store.save('library-blank',before)
                 if (previous and receipt['assets'][kind].get('verification',{}).get('verified') is True
                         and receipt['assets'][kind].get('persisted_export',{}).get('verified') is True):
                     # Recheck completed assets without another Save All, which
@@ -852,10 +861,13 @@ class LibraryWorkflows:
                         await self.library_api(p,'region_draw',**identity)
                 journal(f'checking_{kind}')
                 before_save=await self.library_api(p,'inspect',**identity)
+                if drawn_symbol and kind=='symbol':
+                    verify_geometry(kind,spec[kind],before_save)
                 if kind=='symbol' and not before_save.get('graphics'):
                     await self.library_api(p,'symbol_body',**identity,width=spec[kind]['width'],height=spec[kind]['height'],pin_numbers=sorted(number_sets[kind]))
                     before_save=await self.library_api(p,'inspect',**identity)
-                receipt['assets'][kind]['drawn_artifact_id']=self.store.save('library-drawn-editor',before_save)
+                if not receipt['assets'][kind].get('drawn_artifact_id'):
+                    receipt['assets'][kind]['drawn_artifact_id']=self.store.save('library-drawn-editor',before_save)
                 journal(f'checking_{kind}')
                 verify_geometry(kind,spec[kind],before_save)
                 journal(f'saving_{kind}')

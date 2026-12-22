@@ -35,6 +35,42 @@ const invalid = input();
 invalid.args.request.action = 'arbitrary.js';
 await assert.rejects(run(eda, invalid), /Invalid native action/);
 assert.equal(reads, 1);
+// Library saves share a scheduling key with the plan. The editor document
+// itself has no project, and the companion schematic has a real project.
+for (const type of [2, 4]) {
+  for (const fault of ['none', 'old', 'owner', 'tab', 'project', 'type', 'scope', 'after']) {
+    const doc = {uuid:'asset', parentLibraryUuid:'personal', tabId:'asset@personal', documentType:type};
+    let saves = 0;
+    const mock = {
+      dmt_SelectControl: {getCurrentDocumentInfo: async () => doc},
+      sys_FileManager: {getDocumentSource: async () => 'source'},
+      [type === 2 ? 'sch_Document' : 'pcb_Document']: {save: async () => {
+        saves++;
+        if (fault === 'after') doc.tabId = 'asset@other';
+        return true;
+      }},
+    };
+    const command = (path) => {
+      const item = input();
+      item.args.project = fault === 'scope' ? 'library:other' : 'library:personal';
+      item.args.tab = 'asset@personal';
+      item.args.request.parameters = {document_id:'asset', path, args:[],
+        ...fault === 'old' ? {} : {expected_library_uuid:'personal', expected_library_type:type}};
+      return run(mock, item);
+    };
+    if (fault === 'owner') doc.parentLibraryUuid = 'other';
+    if (fault === 'tab') doc.tabId = 'asset@other';
+    if (fault === 'project') doc.parentProjectUuid = 'project';
+    if (fault === 'type') doc.documentType = 1;
+    const source = await command('sys_FileManager.getDocumentSource');
+    assert.equal(source.ok, ['none','after'].includes(fault), source.error);
+    if (fault === 'old') assert.match(source.error, /Active tab changed/);
+    const saved = await command(type === 2 ? 'sch_Document.save' : 'pcb_Document.save');
+    assert.equal(saved.ok, fault === 'none', saved.error);
+    assert.equal(saves, ['none','after'].includes(fault) ? 1 : 0);
+  }
+}
+console.log('Library API calls pin exact projectless symbol and footprint editors before and after dispatch.');
 console.log('CLI adapter OK: guarded selection, identity checks, replay and unknown action rejection.');
 
 const selection = async (action, params = {}) => {

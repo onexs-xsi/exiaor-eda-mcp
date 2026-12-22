@@ -14,7 +14,7 @@ type Input = {
 };
 
 export async function run(input: Input) {
-  const { request, version, scope, project, tab } = input;
+  const { request, version, scope, tab } = input;
   if (!SUPPORTED_ACTIONS.includes(request.action) || !/^[a-f0-9]{32}$/.test(request.id)
       || !/^[a-f0-9]{64}$/.test(scope)) throw Error('Invalid native action');
   const root = globalThis as unknown as Data;
@@ -51,6 +51,11 @@ export async function run(input: Input) {
   if (state.recent.size > 256) state.recent.delete(state.recent.values().next().value!);
   state.busy = true;
   const p = request.parameters;
+  // A library coordinator key is not a parentProjectUuid. Only internally
+  // pinned library calls can replace it with an exact asset/tab/type check.
+  const library = p.expected_library_uuid;
+  const libraryCall = library !== undefined || p.expected_library_type !== undefined;
+  const project = libraryCall ? null : input.project;
   const selectionOnly = request.action === 'selection.set' || (request.action === 'api.call' &&
     ['sch_SelectControl.doSelectPrimitives', 'sch_SelectControl.clearSelected',
      'pcb_SelectControl.doSelectPrimitives', 'pcb_SelectControl.clearSelected',
@@ -68,6 +73,11 @@ export async function run(input: Input) {
   const responseDocument = () => !checked || request.action === 'library.operation' && p.mode === 'close'
     ? null : context.currentDocument().catch(() => null);
   try {
+    if (libraryCall && (request.action !== 'api.call' || typeof library !== 'string' || !library
+        || input.project !== 'library:' + library || p.project_id !== undefined || p.expected_tab_id !== undefined
+        || typeof p.document_id !== 'string' || !p.document_id || tab !== p.document_id + '@' + library
+        || (p.expected_library_type !== 2 && p.expected_library_type !== 4)))
+      throw Error('Invalid owned library editor scope');
     const active = await context.currentDocument();
     checked = true;
     const navigation = ['documents.activate', 'workspace.activate', 'document.activate'].includes(request.action);
