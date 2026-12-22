@@ -218,7 +218,14 @@ async def recovery_plan(w, p):
             if acknowledged:
                 output['completed_steps'].append(_entry(name, 'Recorded at the original job boundary',
                                                        evidence_scope='persisted_receipt_only'))
-        if job['state'] != 'finished' or result.get('persistence_verified') is not True:
+        if (review.get('export_review') or {}).get('current_export_verified'):
+            output['completed_steps'].append(_entry('schematic.current_export',
+                'Fresh native model and project export agree with the saved and reopened page sources',
+                evidence_scope='read_only_current_export'))
+            output['current_state_verified'] = True
+            output['unknown_steps'].append(_entry('schematic.remote_sync',
+                'This non-folder project has no disk persistence or remote synchronization proof'))
+        elif job['state'] != 'finished' or result.get('persistence_verified') is not True:
             output['unknown_steps'].append(_entry('schematic.persistence',
                 'The original job did not prove save and reopen. A matching active source cannot confirm disk persistence',
                 stage=review['last_stage']))

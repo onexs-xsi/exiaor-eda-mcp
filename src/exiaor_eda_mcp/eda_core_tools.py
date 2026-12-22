@@ -269,7 +269,7 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='recovery', annotations=read, structured_output=True)
     async def engineering_resume_plan(session: str, job_id: str = '', plan_id: str = '') -> dict[str, Any]:
-        """Inspect exactly one existing job or attempted library plan and produce a read-only recovery plan. Verifies existing native metadata/exports against receipts, separates completed/unknown/remaining steps and references backups. For schematic persistence jobs, use the original session and client to compare the active page with recorded fingerprints. A live match cannot prove disk persistence. Library plan IDs are not job IDs. Does not activate a page, apply a plan, create assets, resume automatically or replay uncertain writes."""
+        """Inspect exactly one existing job or attempted library plan and produce a read-only recovery plan. Verifies existing native metadata/exports against receipts, separates completed/unknown/remaining steps and references backups. For schematic persistence jobs, use the original session and client. After an acknowledged project_export save and reopen with an attribute verification failure, check schematic_observation.export_review for fresh native and export evidence. This cannot prove disk persistence or remote sync. Library plan IDs are not job IDs. Does not activate a page, apply a plan, create assets, resume automatically or replay uncertain writes."""
         if bool(job_id) == bool(plan_id):
             raise ValueError('Provide exactly one job_id or plan_id')
         return await request(settings, 'recovery.plan', dict(session=session, job_id=job_id, plan_id=plan_id))

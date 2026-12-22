@@ -540,3 +540,58 @@ async def test_explicit_non_folder_verification_separates_reopen_from_durable_st
         assert status['result']['persistence_verified'] is False
         assert status['result']['project_export'] == old and status['result']['editor_roundtrip_verified']
         assert compare.await_count == 2
+
+
+@pytest.mark.parametrize('fault', [None, 'net', 'move', 'geometry', 'export'])
+async def test_non_folder_reload_checks_new_wire_without_placement_job(service, monkeypatch, fault):
+    from unittest.mock import AsyncMock
+    from exiaor_eda_mcp import embedded_devices, schematic_project_evidence
+    from exiaor_eda_mcp.text_patch import source_records
+
+    net = dict(parentId='w', key='NET', value='SIGNAL', x=20, y=-15, zIndex=12,
+               keyVisible=False, valueVisible=True)
+
+    def source(reopened):
+        label = dict(net)
+        edge = dict(lineGroup='w', startX=10, startY=-15, endX=30, endY=-15)
+        if reopened:
+            label.update(zIndex=1, strikeout=False)
+            if fault == 'net': label['value'] = 'other'
+            if fault == 'move': label['x'] = 25
+            if fault == 'geometry': edge['endX'] = 40
+        return SOURCE.replace('|{', '|\n{').replace('||\n{', '||{') + '\n' + '\n'.join(
+            json.dumps(dict(type=kind, id=key)) + '||' + json.dumps(row) + '|'
+            for kind, key, row in [('WIRE','w',dict(zIndex=12)), ('LINE','l',edge), ('ATTR','net',label)])
+
+    class Remote(Native):
+        async def __call__(self, session, action, p, **kwargs):
+            if p.get('path') == 'sys_FileManager.getDocumentSource':
+                return source(self.reopened)
+            if p.get('path') == 'sch_SourceDocument.getPersistState':
+                return dict(ok=True, value=dict(isFolder=False))
+            if action == 'schematic.native' and p['mode'] == 'persist':
+                return dict(document=DOC, persistence=dict(state='not_applicable'))
+            return await super().__call__(session, action, p, **kwargs)
+
+    service.call = Remote(service)
+    page = {}
+    for row in source_records(source(False)):
+        kind, key = row['key']
+        if kind != 'DOCHEAD':
+            page.setdefault(kind, {})[key] = row['properties']
+    page['ATTR']['net']['zIndex'] = None
+    fresh = json.loads(json.dumps(page))
+    if fault == 'export': fresh['ATTR']['net']['zIndex'] = 12
+    monkeypatch.setattr(schematic_project_evidence, 'page', AsyncMock(side_effect=[page, fresh, fresh]))
+    monkeypatch.setattr(embedded_devices, 'capture', AsyncMock(return_value={'all_parts_verified':True}))
+    before = content_fingerprint(parse_source(source(False), DOC, 'sch'))
+    status = await submit(service, expected_fingerprint=before, verification='project_export')
+    assert service.call.writes == ['save', 'close', 'open'], status.get('error')
+    if fault:
+        assert status['state'] == 'failed'
+    else:
+        assert status['state'] == 'finished', status.get('error')
+        saved = status['result']
+        assert saved['editor_roundtrip_verified'] and not saved['persistence_verified']
+        assert saved['reopen_defaults']['attributes'][0]['key'] == 'NET'
+        assert saved['reopen_defaults']['export_digest'] == status['progress']['saved_export_digest']

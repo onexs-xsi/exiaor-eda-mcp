@@ -1,4 +1,5 @@
 """Save one reviewed local schematic and verify a fresh read under the same lease."""
+import asyncio
 import re
 
 from . import embedded_devices, eprj3, schematic_project_evidence, schematic_reopen_defaults, schematic_save_scope
@@ -241,11 +242,21 @@ async def verify(service, p, *, mutation=None):
         checkpoint('checking_saved_export')
         exported = await schematic_project_evidence.compare_export(w, p, group, saved['source'], native)
         progress['saved_export_checked'] = True
+        progress['saved_export_digest'] = exported['exported_page_digest']
+        progress['saved_component_digest'] = parts
     if scope:
         await schematic_save_scope.visit(w, p, siblings, checkpoint)
     owners = schematic_reopen_defaults.attribute_owners(native) if embedded else {}
 
     async def verify_defaults(current):
+        if export:
+            from . import schematic_export_reload
+            page = await schematic_project_evidence.page(w, p, group)
+            verified = await asyncio.to_thread(schematic_export_reload.verify, saved, current, page, native,
+                                               placement['placement_ids'] if placement else ())
+            if verified['export_digest'] != exported['exported_page_digest']:
+                raise ValueError('Project export changed while verifying first-reload attributes')
+            return verified
         references = {c['PrimitiveId']: (c['Component'] if c.get('ComponentType') == 'part'
                                           else dict(c['Component'], marker_kind=c.get('ComponentType')))
                       for c in native if c['PrimitiveId'] in owners}
@@ -257,7 +268,7 @@ async def verify(service, p, *, mutation=None):
     saved_fingerprint = expected
     try:
         readback = await reopen_saved(w, p, proof, expected, step,
-                                      verify_defaults=verify_defaults if owners else None)
+                                      verify_defaults=verify_defaults if owners or export else None)
         expected = readback['fingerprint']
         checkpoint('checking_readback')
         if readback['component_digest'] != parts:

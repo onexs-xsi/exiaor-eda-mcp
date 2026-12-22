@@ -14,6 +14,79 @@ def window_key(service, p):
     return fingerprint([p['session'], peer['instance_id'], p['project_id'], p['document_id']])
 
 
+def _export_review_allowed(job, parameters):
+    progress = job.get('progress', {})
+    placement = parameters.get('placement_job_id')
+    return bool(job.get('operation') == 'schematic.save_reopen_verify' and job.get('state') == 'failed'
+            and parameters.get('verification') == 'project_export'
+            and not any(parameters.get(k) for k in ('replacement_job_id', 'text_patch_job_id',
+                                                    'allow_schematic_save_all'))
+            and all(parameters.get(k) == job.get(k) for k in ('session', 'project_id', 'document_id'))
+            and job.get('backup_id') and progress.get('backup_id') == job['backup_id']
+            and progress.get('stage') == 'reading_reopened_page'
+            and all(progress.get(k) is True for k in ('save_acknowledged', 'saved_export_checked',
+                                                     'close_acknowledged', 'closed', 'reopen_acknowledged'))
+            and ((placement and progress.get('placement_receipt_verified') is True
+                  and progress.get('placement_job_id') == placement)
+                 or (not placement and progress.get('saved_export_digest')
+                     and progress.get('saved_component_digest'))))
+
+
+async def _review_export(w, p, job, parameters, current):
+    """Compare a fresh, in-memory export to both sources without replaying a job."""
+    from . import embedded_devices, schematic_export_reload, schematic_live_inventory
+    from . import schematic_placement_receipt, schematic_project_evidence as evidence
+    from .document_source import content_fingerprint
+    from .schematic_reopen import component_digest
+
+    progress = job['progress']
+    saved = w.store.get(job['backup_id'])
+    if (saved['fingerprint'] != parameters['expected_fingerprint']
+            or saved['fingerprint'] != content_fingerprint(saved) or saved['document'] != current['document']):
+        raise ValueError('Save backup does not match the original reviewed page')
+    target = dict(p, verification='project_export', kind='sch')
+    parts = await w.api(target, 'sch_PrimitiveComponent.getAll')
+    digest = component_digest(parts)
+    if progress.get('saved_component_digest', digest) != digest:
+        raise ValueError('Native model changed since save')
+    placement = {}
+    if parameters.get('placement_job_id'):
+        placement = schematic_placement_receipt.validate(
+            w.service, dict(target, placement_job_id=parameters['placement_job_id']), saved, parts)
+        if placement['placement_ids'] != progress.get('placement_ids'):
+            raise ValueError('Placement evidence differs from the saved job')
+    index = await evidence.location(w, target)
+    group = await w.api(target, 'dmt_Schematic.getCurrentSchematicInfo')
+    doc = target['document_id']
+    if (group.get('parentProjectUuid') != target['project_id'] or not group.get('uuid')
+            or sum(page.get('uuid') == doc for page in group.get('page', [])) != 1):
+        raise ValueError('Schematic owner changed after reopen')
+    docs = await evidence.documents(w, target, index, group['uuid'])
+    page = docs['SCH_PAGE'][doc]
+    proof = schematic_export_reload.verify(saved, current, page, parts, placement.get('placement_ids', ()))
+    if progress.get('saved_export_digest', proof['export_digest']) != proof['export_digest']:
+        raise ValueError('Project export no longer matches the recorded export')
+    pins, wires = await schematic_live_inventory.sample(w, target, parts)
+
+    def bindings(snapshot):
+        return embedded_devices.verify_bindings(docs, doc, snapshot['source'], parts, pins, wires,
+                                                track_all=True, export=True)
+
+    checked = bindings(current)
+    if (checked != bindings(saved) or component_digest(await w.api(target, 'sch_PrimitiveComponent.getAll')) != digest
+            or (await w.capture(target))['fingerprint'] != current['fingerprint']):
+        raise ValueError('Unstable schematic model during export review')
+    return dict(current_export_verified=True, saved_source_verified=True, native_model_verified=True,
+                original_export_digest_available='saved_export_digest' in progress,
+                original_job_unchanged=True, replayed=False, saved_fingerprint=saved['fingerprint'],
+                exported_page_digest=proof['export_digest'], objects=proof['objects'],
+                verified_placements=len(proof['verified_placements']), attributes_checked=len(proof['attributes']),
+                net_layer_defaults=sum(row['key'] == 'NET' for row in proof['attributes']),
+                wire_count=checked['wire_count'], pin_count=checked['pin_count'],
+                part_count=sum(row['ComponentType'] == 'part' for row in parts),
+                scope='Current native model and export match both page sources. Disk and remote sync unconfirmed.')
+
+
 async def observe(w, p, job, parameters):
     """Separate historical acknowledgements from the presently visible source."""
     progress = job.get('progress', {})
@@ -73,6 +146,11 @@ async def observe(w, p, job, parameters):
             observed = current['fingerprint']
         if await inventory() != 'active':
             return dict(result, observation='target_changed')
+        if _export_review_allowed(job, parameters):
+            proof = await _review_export(w, p, job, parameters, current)
+            if await inventory() != 'active':
+                return dict(result, observation='target_changed')
+            result['export_review'] = proof
         return dict(result, observation='stable_active_source', fingerprint=observed,
                     matches={k: observed == value for k, value in references.items()})
     except (ValueError, RuntimeError, KeyError, OSError) as error:
