@@ -545,8 +545,9 @@ class LibraryWorkflows:
                 raise ValueError('Drawn symbol does not belong to this personal library')
             meta=await self.library_api(p,'get',**ident)
             saved=await self.library_api(p,'export',**ident)
-            check_drawn_symbol(self.store,key,plan,previous,meta,
-                               inspect_library_export(saved,'symbol',ident['uuid'],library))
+            library_source=await self.library_api(p,'source',**ident)
+            original_proof=check_drawn_symbol(self.store,key,plan,previous,meta,
+                               inspect_library_export(saved,'symbol',ident['uuid'],library),library_source)
         references={};number_sets={};reference_evidence={}
         for kind in ('symbol','footprint'):
             if kind+'_ref' in spec:
@@ -866,12 +867,29 @@ class LibraryWorkflows:
                 if kind=='symbol' and not before_save.get('graphics'):
                     await self.library_api(p,'symbol_body',**identity,width=spec[kind]['width'],height=spec[kind]['height'],pin_numbers=sorted(number_sets[kind]))
                     before_save=await self.library_api(p,'inspect',**identity)
-                if not receipt['assets'][kind].get('drawn_artifact_id'):
-                    receipt['assets'][kind]['drawn_artifact_id']=self.store.save('library-drawn-editor',before_save)
+                asset=receipt['assets'][kind]
+                first_drawing=not asset.get('drawn_artifact_id')
+                if first_drawing:
+                    asset['drawn_artifact_id']=self.store.save('library-drawn-editor',before_save)
                 journal(f'checking_{kind}')
                 verify_geometry(kind,spec[kind],before_save)
+                if drawn_symbol and kind=='symbol':
+                    from .library_sources import require_match
+                    # The original editor and the library can serialize different
+                    # views. Prove the old drawing, then pin this attempt separately.
+                    asset['library_source_check']=original_proof['library_source']
+                    asset['editor_source_check']=require_match(self.store,library_source,before_save['source'],
+                        kind,identity['uuid'],'Resumed symbol differs from library',pin_defaults=True)
+                    require_match(self.store,before['source'],before_save['source'],kind,identity['uuid'],
+                                  'Symbol changed during live inspection')
+                if first_drawing:
+                    asset['verified_save_artifact_id']=asset['drawn_artifact_id']
+                else:
+                    asset['verified_save_artifact_id']=self.store.save('library-verified-editor',before_save)
                 journal(f'saving_{kind}')
-                await self.library_api(p,'save',**identity)
+                save_result=await self.library_api(p,'save',**identity)
+                if isinstance(save_result,dict) and save_result.get('save_scope_artifact_id'):
+                    asset['save_scope_artifact_id']=save_result['save_scope_artifact_id']
                 journal(f'exporting_{kind}')
                 await check_export(kind,identity)  # Must prove persistence BEFORE closing a possibly unsaved editor.
                 journal(f'closing_{kind}')

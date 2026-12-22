@@ -9,6 +9,7 @@ from copy import deepcopy
 
 from .store import fingerprint, now
 from .library_identity import has_marker
+from .library_sources import require_match
 from .text_patch import source_records
 from .editor_previews import SYSTEM_LIBRARY, is_read_only_preview
 
@@ -310,9 +311,11 @@ async def operate(w, p, mode, values, raw):
     if mode=='save':
         if kind not in {'symbol','footprint'}:raise ValueError('Only geometry library assets use exact source saving')
         source=inspected['source']
-        drawn=receipt['assets'][kind].get('drawn_artifact_id')
-        if kind=='symbol' and drawn and body_hash(source)!=body_hash(w.store.get(drawn)['source']):
-            raise ValueError('Owned symbol source differs from the verified drawing')
+        asset=receipt['assets'][kind]
+        verified=asset.get('verified_save_artifact_id') or asset.get('drawn_artifact_id')
+        if verified:
+            require_match(w.store,w.store.get(verified)['source'],source,kind,values['uuid'],
+                          'Owned editor differs from the verified drawing')
         w.store.save('library-native-save-backup',{'identity':values,'source':source})
         async def scope():
             tree=await api('dmt_EditorControl.getSplitScreenTree',[])
@@ -345,8 +348,8 @@ async def operate(w, p, mode, values, raw):
             for tab in opened:
                 if tab.get('read_only_view'):continue
                 captured=await capture(tab)
-                if tab['owned_library'] and body_hash(captured)!=body_hash(source):
-                    raise ValueError('Owned editor changed before library save')
+                if tab['owned_library']:
+                    require_match(w.store,source,captured,kind,values['uuid'],'Owned editor changed before library save')
                 backups[tab['document_id']]={'source':captured,'fingerprint':body_hash(captured)}
         finally:
             await restore(owned)
@@ -362,8 +365,10 @@ async def operate(w, p, mode, values, raw):
             for tab in opened:
                 if tab.get('read_only_view'):continue
                 captured=await capture(tab)
-                if body_hash(captured)!=backups[tab['document_id']]['fingerprint']:
-                    raise ValueError('Scoped document changed while saving; close was not attempted')
+                doc=tab['document_id']
+                require_match(w.store,backups[doc]['source'],captured,kind if tab['owned_library'] else 'sheet',doc,
+                              'Scoped document changed while saving; close was not attempted',
+                              pin_defaults=tab['owned_library'] and kind=='symbol' and bool(verified))
         finally:
             await restore(owned)
         if await scope()!=opened:

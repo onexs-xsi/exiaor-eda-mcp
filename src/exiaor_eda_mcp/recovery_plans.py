@@ -131,7 +131,7 @@ async def _asset(w, p, kind, asset, prior, expected_refs, *, drawn=None):
         if drawn:
             from .library_resume import check_drawn_symbol
             key, plan, receipt = drawn
-            proof = check_drawn_symbol(w.store, key, plan, receipt, meta, inspected)
+            proof = check_drawn_symbol(w.store, key, plan, receipt, meta, inspected, await read('source'))
             return {**evidence, 'state': 'drawn_export_matches_plan', 'drawn_geometry': proof,
                     'creation_marker_verified': True, 'save_acknowledged': False, 'reopen_verified': False}
         if kind == 'device':

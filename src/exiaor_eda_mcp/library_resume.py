@@ -31,9 +31,10 @@ def verify_symbol_export(spec, inspected):
             raise ValueError('Persisted symbol pin geometry/type differs')
 
 
-def check_drawn_symbol(store, key, plan, receipt, meta, inspected):
+def check_drawn_symbol(store, key, plan, receipt, meta, inspected, library_source):
     """Do not infer an acknowledged save from an export of an open editor."""
     from .library_workflows import verify_geometry
+    from .library_sources import compare
     from .text_patch import source_records
     spec, library = plan['spec'], plan['library_uuid']
     asset = receipt['assets']['symbol']
@@ -60,4 +61,4 @@ def check_drawn_symbol(store, key, plan, receipt, meta, inspected):
     if (inspected['parts'][0].get('bbox') != [-width, -height, width, height]
             or inspected.get('graphics_count') != 1):
         raise ValueError('Exported symbol body differs from the drawn plan')
-    return evidence
+    return dict(evidence, library_source=compare(drawn['source'], library_source, 'symbol', uid))

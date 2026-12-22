@@ -172,6 +172,8 @@ args = ["serve"]
 
 **继续未完成的个人库器件计划**　若 `library_apply` 停在 `saving_symbol`，先用原会话和任务号调用 `engineering_resume_plan`。当 `assets.symbol.state` 为 `drawn_export_matches_plan` 时，原符号的绘制记录和新导出均与计划匹配，保存及重开仍待核验。保留已有符号标签，核对允许一并保存的工程及原理图。获准保存后，在同一会话用原 `plan_id`、`resume=true`、`save_project_id` 和 `save_schematic_id` 调用 `library_apply`。它将复核原符号，再处理缺少的封装及器件。已有写入结果不明、图形变化或同名冲突时应先检查回执，勿新建计划重试。
 
+恢复时，`assets.symbol.drawn_geometry.library_source` 记录库内源码与原绘制记录的核对结果。库文件可省略原点为零的默认画布。保存使用本轮通过几何检查的编辑器快照，原绘制回执仍保留。若保存检查报出 `Source evidence`，可用其后的证据编号核查差异。不要在未确认写入结果时重复发起创建或保存。
+
 ## 从终端调用工具
 
 在 PowerShell 中使用源码环境的 `.venv\Scripts\exiaor-eda-mcp.exe`。使用同一构建的 Windows 包时，将下例第一行改成 `$eda = '.\exiaor-eda-mcp-cli.exe'`。先在工作台确认授权。工具目录和参数来自当前可见的 MCP 工具，查询这两项无需启动编辑器。
