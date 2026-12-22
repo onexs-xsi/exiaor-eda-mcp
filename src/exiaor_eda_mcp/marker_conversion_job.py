@@ -1,7 +1,7 @@
 """Review, dispatch once and verify marker conversions through the existing circuit RPCs."""
 import asyncio
 
-from . import marker_conversion as conv, marker_conversion_layout as layout
+from . import marker_conversion as conv, marker_conversion_defaults, marker_conversion_layout as layout
 from . import native_scope, schematic_live_inventory
 from .document_close_control import require_exclusive_editor_control
 from .document_source import content_fingerprint
@@ -97,7 +97,8 @@ async def preview(w, p):
     spec = p['spec']
     verify = spec['mode'] == 'verify_named_wires'
     required = {'mode', 'project_id', 'plan_id' if verify else 'expected_fingerprint'}
-    if not required <= spec.keys() <= required | {'netlist_snapshot_id'} or not all(
+    optional = {'netlist_snapshot_id', 'save_job_id'} if verify else {'netlist_snapshot_id'}
+    if not required <= spec.keys() <= required | optional or not all(
             isinstance(v, str) and v for v in spec.values()):
         raise ValueError('Use mode, project_id, expected_fingerprint or verification plan_id and optional netlist_snapshot_id')
     if p.get('project_id', spec['project_id']) != spec['project_id']:
@@ -107,7 +108,7 @@ async def preview(w, p):
     with native_scope.pin_target(w.service, target):
         if verify:
             saved = _load(w, p, spec['plan_id'])
-            return await _readback(w, p, saved, spec.get('netlist_snapshot_id'))
+            return await _readback(w, p, saved, spec['plan_id'], spec.get('netlist_snapshot_id'), spec.get('save_job_id'))
         identity = _identity(w.service, p)
         measured = await _measure(w, p)
         if measured[0]['fingerprint'] != spec['expected_fingerprint']:
@@ -126,16 +127,16 @@ async def preview(w, p):
                     changes=value['tasks'], netlist_baseline=baseline, persistence_verified=False)
 
 
-def _verify(saved, measured, snapshot=None):
+def _verify(saved, measured, backup, snapshot=None, pre_save=None):
     page, parts, pins, wires, boxes = measured
     review = saved['review']
     after = conv.model(page, parts, pins, wires)
     conv.verify(saved['before'], after, review['tasks'], review['retained'])
     if wire_net_display_violations(page['source']):
         raise ValueError('Visible wire NET labels remain')
-    # The reviewed fingerprint includes every edited marker and unrelated records.
-    if page['fingerprint'] != review['target_fingerprint']:
-        raise ValueError('Readback differs from the reviewed source. Inspect captured records')
+    # A verified save job binds its own exact input and output. Compare the
+    # reviewed source to its input, but always measure pins and bounds live.
+    defaults = marker_conversion_defaults.compare(saved, backup, pre_save or page)
     outside = []
     for t in review['tasks']:
         for key in [t['marker_id']] + ([t['name_id']] if t['kind'] == 'netport' else []):
@@ -152,19 +153,48 @@ def _verify(saved, measured, snapshot=None):
                 summary=review['summary'], outside_envelopes=outside, source_verified=True,
                 native_markers_verified=True, pin_contacts_verified=True, effective_names_verified=True,
                 manufacturing_netlist_verified=report is not None, netlist_comparison=report,
+                serialization_defaults=defaults, editor_roundtrip_verified=pre_save is not None,
                 persistence_verified=False)
 
 
-async def _readback(w, p, saved, snapshot_id=None):
+def _saved_input(w, p, saved, page, save_job_id):
+    status = w.service.jobs.status(save_job_id)
+    proof = status.get('result') or {}
+    identity = saved['identity']
+    if (status.get('state') != 'finished' or status.get('operation') != 'schematic.save_reopen_verify'
+            or status.get('save_window_digest') != identity['window']
+            or status.get('owner', {}).get('id') != identity['owner']
+            or any(status.get(k) != p[k] for k in ('session', 'project_id', 'document_id'))
+            or proof.get('state') != 'verified' or proof.get('verification') != 'project_export'
+            or any(proof.get(k) is not True for k in ('current_state_verified', 'editor_roundtrip_verified',
+                                                      'project_export_verified', 'reopened'))
+            or proof.get('fingerprint') != page['fingerprint'] or proof.get('backup_id') != status.get('backup_id')
+            or not proof.get('backup_id') or proof.get('scope_id')):
+        raise ValueError('Require a verified single-page export roundtrip for this caller and current page')
+    original = w.store.get(proof['backup_id'], kind='document-backup')
+    if (original['document'] != page['document'] or original['fingerprint'] != proof.get('expected_fingerprint')
+            or content_fingerprint(original) != original['fingerprint']):
+        raise ValueError('Save backup differs from the verified input')
+    return original
+
+
+async def _readback(w, p, saved, plan_id, snapshot_id=None, save_job_id=None):
     measured = await _measure(w, p)
     key = w.store.save('marker-conversion-readback', measured[0])
     try:
+        receipt = w.store.operation_receipt(conv.WORKFLOW + ':' + plan_id) or {}
+        if (receipt.get('plan_id') != plan_id or not receipt.get('backup_id')
+                or receipt.get('source_acknowledged') is not True):
+            raise ValueError('No acknowledged conversion with a backup for this plan')
+        backup = w.store.get(receipt['backup_id'], kind='document-backup')
         snapshot = w.store.get(snapshot_id, kind='snapshot') if snapshot_id else None
-        result = await asyncio.to_thread(_verify, saved, measured, snapshot)
+        prior = _saved_input(w, p, saved, measured[0], save_job_id) if save_job_id else None
+        result = await asyncio.to_thread(_verify, saved, measured, backup, snapshot, prior)
+        result.update(conversion_job_id=receipt['job_id'], backup_id=receipt['backup_id'], save_job_id=save_job_id)
     except ValueError as exc:
         result = dict(state='needs_review', error=str(exc), after_fingerprint=measured[0]['fingerprint'],
                       persistence_verified=False)
-    return dict(result, readback_artifact_id=key)
+    return dict(result, readback_artifact_id=key, write_attempted=False)
 
 
 async def apply(w, p):
@@ -208,7 +238,8 @@ async def apply(w, p):
             result['source_acknowledged'] = True
             w.store.operation_receipt(key, result)
             w.service.jobs.checkpoint(job, stage='checking_marker_readback')
-            result.update(await _readback(w, p, saved))
+            result.update(await _readback(w, p, saved, p['plan_id']))
+            result['write_attempted'] = True
             if result['state'] == 'verified':
                 result['state'] = 'converted'
         except Exception as exc:

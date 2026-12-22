@@ -269,6 +269,8 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 1. 读取当前几何快照并调用 `schematic_circuit_plan(session, document_id, spec)`，传入 `spec={mode:"convert_named_wires", project_id, expected_fingerprint}`。检查 `summary`、`changes`、端口方向和落点。只有 `planned` 可提交。`already_converted` 无需操作，`blocked` 表示没有安全布局。
 2. 保持同一客户端和活动图页，取得该页租约并确认无人手动编辑。用 `engineering_job_submit(operation="circuit.apply", parameters={phase:"convert_named_wires", session, project_id, document_id, plan_id, expected_fingerprint, exclusive_editor_control:true})` 提交一次。后台备份后一次提交图页源码，不会自动保存。查询 `engineering_job_status`。只有 `result.state="converted"` 表示编辑器回读通过。其他结果先检查备份、当前图页和回执，勿重放。
 3. 调用同一个规划工具，使用 `spec={mode:"verify_named_wires", project_id, plan_id}` 只读复核。需要制造网表对照时，分别在规划及复核参数中传入对应图页、指纹的语义快照 `netlist_snapshot_id`，检查 `manufacturing_netlist_verified` 和未参与 PCB 的器件清单。获取新语义快照可能触发原生保存全部文档，须先核对并获准保存范围。转换与复核本身不生成网表。保存重开后另行检查页面和网络。
+4. 如已收到 `source_acknowledged=true` 且源码回读需要检查，使用原调用方和原计划执行第 3 步。工具以原备份重建审核内容，逐项核查默认样式、隐藏关联层级和精确相等的整数坐标。确认 `state=verified`、`outside_envelopes=[]` 和当前指纹后方可另行保存。图像或网表缓存无法单独证明编辑器已刷新。
+5. 对非文件夹单页，先核对 `schematic_save_scope`，获准保存后持有租约调用 `schematic_save_reopen_verify`，选择 `verification="project_export"`，使用当前几何指纹。确认回执中 `editor_roundtrip_verified` 和 `project_export_verified` 都为真。将本次保存任务的 `save_job_id` 加入第 3 步的 `spec`，复核同一窗口的保存前备份和重开后的原生对象。该回执仅证明编辑器往返与项目导出一致，磁盘和远端同步状态仍待独立确认。
 
 **放置后的首次保存**　`component_place` 成功后读取新指纹。将原放置任务编号作为 `placement_job_id` 传给 `schematic_save_reopen_verify`。保持调用方、窗口、工程和图页一致，检查重开后的器件与引脚、网络校验结果，并单独复核图面告警。请分开使用放置回执和文字修改回执。
 

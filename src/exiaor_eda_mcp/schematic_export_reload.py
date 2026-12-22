@@ -113,6 +113,30 @@ def _stored_layer(a, saved):
     return fingerprint(a) == fingerprint(saved)
 
 
+def _default_style(a, b, native, old, page):
+    """A source handoff omits false strikeout. Require the same stored layer and native owner."""
+    owner, key = a.get('parentId'), a.get('key')
+    part = native.get(owner, {})
+    ref, subpart = part.get('Component') or {}, part.get('SubPartName')
+    live = old.get(('COMPONENT', owner), {})
+    stored = page.get('COMPONENT', {}).get(owner, {})
+    if ('strikeout' in a or b.get('strikeout') is not False or b.get('zIndex') != a.get('zIndex')
+            or not subpart or live.get('partId') != subpart or stored.get('partId') != subpart
+            or not _device_cache(live, ref) or not _device_cache(stored, ref)):
+        return False
+    kind = part.get('ComponentType')
+    if kind == 'part':
+        return (key in {'Device', 'Symbol', 'Designator', 'Name', 'Unique ID', 'Footprint',
+                        'Convert to PCB', 'Add into BOM'}
+                and bool(re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', part.get('UniqueId') or '')))
+    if (kind, ref.get('name')) not in {('netflag', 'Ground-GND'), ('netport', 'Netport-IN')}:
+        return False
+    values = {'Name': part.get('Net'), 'Symbol': (part.get('Symbol') or {}).get('uuid'), 'Relevance': '[]'}
+    if kind == 'netflag' and part.get('Net') == 'GND':
+        values['Global Net Name'] = 'GND'
+    return bool(values.get(key)) and a.get('value') == values[key]
+
+
 def verify(saved, current, page, components, placements=()):
     """Compare both snapshots to one independent export. Never edit caller data."""
     expected = projection(saved['source'], page, components)
@@ -165,7 +189,7 @@ def verify(saved, current, page, components, placements=()):
             if owner not in checked:
                 _placed(fields[owner], native[owner], new['COMPONENT', owner], page['COMPONENT'][owner])
                 checked.add(owner)
-        else:
+        elif not _default_style(a, b, native, old, page):
             raise ValueError('Attribute changed outside the verified placement')
         record['properties'] = a
         changes.append(dict(primitive_id=aid, parent_id=owner, key=key, old_z=before, new_z=after))

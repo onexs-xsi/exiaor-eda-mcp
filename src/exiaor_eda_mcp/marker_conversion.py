@@ -183,11 +183,9 @@ def _render(rows, templates, tasks, removed, seed):
     return _text(output)
 
 
-def build(page, parts, pins, wires, boxes):
-    before = model(page, parts, pins, wires)
+def _inputs(page, before):
     native, names = before['native'], before['effective']
-    _check(set(boxes) == set(layout.measure_ids(page, parts)), 'Incomplete measured obstacles')
-    source, caches = _hydrate(page['source'], parts, ())
+    source, caches = _hydrate(page['source'], list(native.values()), ())
     _check(not any(row['hydrated'] for row in caches), 'Resolve missing device caches before conversion')
     rows = source_records(source)
     displays = wire_net_display_violations(source)
@@ -227,6 +225,14 @@ def build(page, parts, pins, wires, boxes):
             anchor = [part['X'], part['Y']]
         tasks.append(dict(wire=wire, net=name, kind=kind, replace=existing, preferred=anchor))
     _check(len(tasks) <= 100 and len(labels) <= 100, 'At most 100 marker changes per page')
+    return rows, groups, removed, labels, displays, tasks, retained
+
+
+def build(page, parts, pins, wires, boxes):
+    before = model(page, parts, pins, wires)
+    native, names = before['native'], before['effective']
+    _check(set(boxes) == set(layout.measure_ids(page, parts)), 'Incomplete measured obstacles')
+    rows, groups, removed, labels, displays, tasks, retained = _inputs(page, before)
     failed = layout.arrange(page, before['geometry'], before['terms'], boxes, pins, tasks)
     summary = dict(named_wires=len(labels), ground_wires=sum(names[k] == 'GND' for k in labels),
                    visible_labels=len(displays), labels_removed=sum(labels.values()), markers_preserved=len(retained),
