@@ -63,6 +63,51 @@ def verify_saved_layers(edited, saved, page, components, wires):
                 attributes=changes, export_digest=expected['exported_page_digest'], objects=expected['objects'])
 
 
+def verify_saved_placement(edited, saved, page, components, placements):
+    """V4 assigns layer 1 to hidden IDs of new parts. Require the complete receipt.
+
+    Callers also verify native bindings, pins and wires against the project export.
+    The saved source must reconstruct the exact reviewed fingerprint.
+    """
+    expected = projection(edited['source'], page, components)
+    if (saved['document'] != edited['document'] or content_fingerprint(saved) != saved['fingerprint']
+            or content_fingerprint(edited) != edited['fingerprint']
+            or projection(saved['source'], page, components) != expected):
+        raise ValueError('Saved placement does not match the reviewed export')
+    native = {c['PrimitiveId']: c for c in components}
+    pending = set(placements)
+    if not pending or len(pending) != len(placements) or not pending <= native.keys():
+        raise ValueError('Missing or ambiguous placement receipt')
+    old = {r['key']: r['properties'] for r in source_records(edited['source'])}
+    clean = parse_source(saved['source'], edited['document'], 'sch')
+    changes = []
+    for record in clean['records']:
+        kind, aid = record['type'], record.get('id')
+        if kind == 'DOCHEAD':
+            continue
+        a, b = old.get((kind, aid)), record['properties']
+        if fingerprint(a) == fingerprint(b):
+            continue
+        owner = b.get('parentId')
+        part = native.get(owner, {})
+        if (kind != 'ATTR' or owner not in pending or b.get('key') != 'Unique ID'
+                or part.get('ComponentType') != 'part' or not (part.get('Component') or {}).get('libraryUuid')
+                or not re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', part.get('UniqueId') or '')
+                or b.get('value') != part['UniqueId'] or type(b.get('zIndex')) is not int or b['zIndex'] != 1
+                or any(b.get(k, False) is not None for k in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible'))
+                or fingerprint(dict(b, zIndex=None)) != fingerprint(a)
+                or fingerprint(page['ATTR'].get(aid)) != fingerprint(a)):
+            raise ValueError('Unverified placement attribute or object change during save')
+        pending.remove(owner)
+        record['properties'] = a
+        changes.append(dict(primitive_id=aid, parent_id=owner, key='Unique ID', old_z=None, new_z=1))
+    if pending or content_fingerprint(clean) != edited['fingerprint']:
+        raise ValueError('Incomplete placement layers or other source change during save')
+    return dict(reviewed_fingerprint=edited['fingerprint'], saved_fingerprint=saved['fingerprint'],
+                attributes=changes, verified_placements=sorted(placements),
+                export_digest=expected['exported_page_digest'], objects=expected['objects'])
+
+
 def _layers(fields, side):
     layers = defaultdict(set)
     for key, pair in fields.items():
@@ -98,12 +143,13 @@ def _placed(fields, component, live, stored):
         observed.add(z)
 
 
-def _stored_layer(a, saved):
+def _stored_layer(a, saved, *, placement=False):
     if 'zIndex' not in saved:
         return False
     if saved['zIndex'] is None:
         # Only hidden placement IDs and NET labels use a null exported layer.
-        uid = (a.get('key') == 'Unique ID' and a.get('zIndex') == -5
+        uid = (a.get('key') == 'Unique ID' and (a.get('zIndex') == -5 or placement and a.get('zIndex') == 1)
+               and bool(re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', a.get('value') or ''))
                and all(k in a and a[k] is None for k in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible')))
         if not uid and a.get('key') != 'NET':
             return False
@@ -177,7 +223,7 @@ def verify(saved, current, page, components, placements=()):
             del base['strikeout']
         if (type(before) is not int or not -5 <= before <= 100000 or type(after) is not int
                 or not 1 <= after <= 100000 or fingerprint({**base, 'zIndex': before}) != fingerprint(a)
-                or not _stored_layer(a, page['ATTR'][aid])):
+                or not _stored_layer(a, page['ATTR'][aid], placement=owner in placed)):
             raise ValueError('Unconfirmed attribute change in project export')
         if key == 'NET':
             if (('WIRE', owner) not in old or owner not in page.get('WIRE', {})

@@ -27,8 +27,18 @@ def _export_review_allowed(job, parameters):
     if not eligible:
         return False
     if progress.get('stage') == 'checking_saved_source':
-        return (not placement and parameters.get('exclusive_editor_control') is True
-                and set(progress) == {'stage', 'save_acknowledged', 'backup_id'})
+        fields = {'stage', 'save_acknowledged', 'backup_id'}
+        if parameters.get('exclusive_editor_control') is not True:
+            return False
+        if placement:
+            fields.update({'placement_job_id', 'edit_backup_id', 'placement_uid_layers_reconciled',
+                           'placement_ids', 'placement_receipt_verified', 'placement_layout_review_required'})
+            if (progress.get('placement_job_id') != placement or progress.get('placement_receipt_verified') is not True
+                    or not progress.get('placement_ids') or not progress.get('edit_backup_id')
+                    or progress.get('placement_uid_layers_reconciled') is not False
+                    or type(progress.get('placement_layout_review_required')) is not bool):
+                return False
+        return set(progress) == fields
     return bool(progress.get('stage') == 'reading_reopened_page'
             and all(progress.get(k) is True for k in ('saved_export_checked',
                                                      'close_acknowledged', 'closed', 'reopen_acknowledged'))
@@ -59,7 +69,7 @@ async def _review_export(w, p, job, parameters, current):
     if parameters.get('placement_job_id'):
         placement = schematic_placement_receipt.validate(
             w.service, dict(target, placement_job_id=parameters['placement_job_id']), saved, parts)
-        if placement['placement_ids'] != progress.get('placement_ids'):
+        if any(progress.get(k) != v for k, v in placement.items()):
             raise ValueError('Placement evidence differs from the saved job')
     index = await evidence.location(w, target)
     group = await w.api(target, 'dmt_Schematic.getCurrentSchematicInfo')
@@ -72,23 +82,32 @@ async def _review_export(w, p, job, parameters, current):
     pins, wires = await schematic_live_inventory.sample(w, target, parts)
     before_close = progress['stage'] == 'checking_saved_source'
     baseline = saved
+
+    def verify_save(snapshot):
+        if placement:
+            return schematic_export_reload.verify_saved_placement(saved, snapshot, page, parts, placement['placement_ids'])
+        return schematic_export_reload.verify_saved_layers(saved, snapshot, page, parts, wires)
+
     if before_close:
-        proof = schematic_export_reload.verify_saved_layers(saved, current, page, parts, wires)
+        proof = verify_save(current)
     else:
         if 'saved_source_id' in progress:
             baseline = w.store.get(progress['saved_source_id'])
             if baseline['fingerprint'] != progress['saved_fingerprint']:
                 raise ValueError('Saved source no longer matches the job')
-            schematic_export_reload.verify_saved_layers(saved, baseline, page, parts, wires)
+            verify_save(baseline)
         proof = schematic_export_reload.verify(baseline, current, page, parts, placement.get('placement_ids', ()))
     if progress.get('saved_export_digest', proof['export_digest']) != proof['export_digest']:
         raise ValueError('Project export no longer matches the recorded export')
 
-    def bindings(snapshot):
+    def bindings(snapshot, pins=pins, wires=wires):
         return embedded_devices.verify_bindings(docs, doc, snapshot['source'], parts, pins, wires,
                                                 track_all=True, export=True)
 
     checked = bindings(current)
+    if placement and (checked != bindings(current, *await schematic_live_inventory.sample(w, target, parts))
+                      or index != await evidence.location(w, target)):
+        raise ValueError('Unstable pins, wires or project during placement review')
     if (checked != bindings(saved) or (baseline is not saved and checked != bindings(baseline))
             or component_digest(await w.api(target, 'sch_PrimitiveComponent.getAll')) != digest
             or (await w.capture(target))['fingerprint'] != current['fingerprint']):
@@ -100,6 +119,8 @@ async def _review_export(w, p, job, parameters, current):
                 reopen_verified=not before_close, saved_fingerprint=None if before_close else baseline['fingerprint'],
                 exported_page_digest=proof['export_digest'], objects=proof['objects'],
                 verified_placements=len(proof.get('verified_placements', ())), attributes_checked=len(proof['attributes']),
+                placement_layout_review_required=placement.get('placement_layout_review_required', False),
+                uid_layer_defaults=sum(row['key'] == 'Unique ID' for row in proof['attributes']),
                 net_layer_defaults=sum(row['key'] == 'NET' for row in proof['attributes']),
                 relevance_layer_defaults=sum(row['key'] == 'Relevance' for row in proof['attributes']),
                 wire_count=checked['wire_count'], pin_count=checked['pin_count'],

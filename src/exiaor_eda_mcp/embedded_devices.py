@@ -302,8 +302,16 @@ async def measure(w, p, source, components, *, renames=None, track_all=True, pla
     return {**proof, 'project_digest': fingerprint([str(index), group['uuid'], doc])}, pin_rows, wires
 
 
+class ProofMismatch(ValueError):
+    """A complete native read disagreed with the original verified evidence."""
+
+
 async def recheck(w, p, source, expected, components=None):
     if components is None:
         components = await w.api(p, 'sch_PrimitiveComponent.getAll')
     actual = await capture(w, p, source, components, track_all=expected.get('all_parts_verified') is True)
-    _require(actual == expected, 'component, pin, wire or project changed')
+    if actual != expected:
+        changed = sorted(k for k in expected.keys() | (actual or {}).keys()
+                         if not actual or k not in actual or k not in expected or actual[k] != expected[k])
+        raise ProofMismatch('Embedded device verification failed: component, pin, wire or project changed'
+                            f' ({", ".join(changed)})')

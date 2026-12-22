@@ -62,6 +62,41 @@ def _verified_patch(service, p):
     return result
 
 
+async def _read_saved_placement(w, p, group, edited, native, ids, embedded, capture_page):
+    """Reconcile a delayed V4 layer update without ever repeating a save.
+
+    A complete but transient native mismatch needs two subsequent matching
+    proofs. Invalid bindings, changed identities and read errors stop immediately.
+    """
+    from . import schematic_export_reload
+    saved = await capture_page()
+    stable = 0
+    required = 1
+    for attempt in range(3):
+        defaults = None
+        if saved['fingerprint'] != edited['fingerprint']:
+            page = await schematic_project_evidence.page(w, p, group)
+            defaults = await asyncio.to_thread(
+                schematic_export_reload.verify_saved_placement, edited, saved, page, native, ids)
+        try:
+            await embedded_devices.recheck(w, p, saved['source'], embedded)
+        except embedded_devices.ProofMismatch:
+            if attempt:
+                raise
+            required = 2
+        else:
+            stable += 1
+        latest = await capture_page()
+        if latest['fingerprint'] != saved['fingerprint']:
+            if defaults or attempt:
+                raise ValueError('Unstable placement source after save')
+            stable = 0
+        elif stable >= required:
+            return saved, defaults
+        saved = latest
+    raise ValueError('Could not verify stable placement evidence after save')
+
+
 async def verify(service, p, *, mutation=None):
     if mutation not in (None, 'annotation', 'transform', 'graphics', 'wires', 'remove'):
         raise ValueError('Unknown schematic edit')
@@ -230,18 +265,22 @@ async def verify(service, p, *, mutation=None):
     checkpoint('checking_saved_source')
     reviewed_fingerprint = expected
     save_defaults = None
-    saved = await capture_page()
-    if saved['fingerprint'] != expected:
-        if (not export or scope or mutation or receipts or not embedded
-                or embedded.get('all_parts_verified') is not True):
-            raise ValueError('The edited schematic fingerprint changed')
-        from . import schematic_export_reload
-        page = await schematic_project_evidence.page(w, p, group)
-        wires = await w.api(p, 'sch_PrimitiveWire.getAll')
-        save_defaults = await asyncio.to_thread(
-            schematic_export_reload.verify_saved_layers, edited, saved, page, native, wires)
-    if embedded:
-        await embedded_devices.recheck(w, p, saved['source'], embedded)
+    if export and placement and embedded and embedded.get('all_parts_verified') is True:
+        saved, save_defaults = await _read_saved_placement(
+            w, p, group, edited, native, placement['placement_ids'], embedded, capture_page)
+    else:
+        saved = await capture_page()
+        if saved['fingerprint'] != expected:
+            if (not export or scope or mutation or receipts or not embedded
+                    or embedded.get('all_parts_verified') is not True):
+                raise ValueError('The edited schematic fingerprint changed')
+            from . import schematic_export_reload
+            page = await schematic_project_evidence.page(w, p, group)
+            wires = await w.api(p, 'sch_PrimitiveWire.getAll')
+            save_defaults = await asyncio.to_thread(
+                schematic_export_reload.verify_saved_layers, edited, saved, page, native, wires)
+        if embedded:
+            await embedded_devices.recheck(w, p, saved['source'], embedded)
 
     async def verify_saved_objects():
         if replacement:
@@ -258,7 +297,7 @@ async def verify(service, p, *, mutation=None):
         exported = await schematic_project_evidence.compare_export(w, p, group, saved['source'], native)
         if save_defaults:
             if exported['exported_page_digest'] != save_defaults['export_digest']:
-                raise ValueError('Project export changed while verifying saved wire layers')
+                raise ValueError('Project export changed while verifying saved attribute layers')
             # Keep the reviewed backup immutable. Bind every subsequent read and
             # the final pre-close guard to the exact observed post-save source.
             expected = fingerprints[doc] = saved['fingerprint']

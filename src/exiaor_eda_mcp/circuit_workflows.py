@@ -352,6 +352,32 @@ def resolve_wires(wires, parts):
     return resolved
 
 
+def _protect_existing_wires(records, routes, flags):
+    """Incremental existing-part wiring must not merge with earlier owners."""
+    segments = []
+    for row in records:
+        if row['type'] == 'LINE':
+            line = row['properties']
+            if line.get('lineGroup'):
+                segments.append(LineString([(line['startX'], -line['startY']), (line['endX'], -line['endY'])]))
+    shapes = [LineString(route['points']) for route in routes] + [Point(f['x'], f['y']) for f in flags]
+    if any(shape.distance(line) < .01 for shape in shapes for line in segments):
+        raise ValueError('New wiring touches a previous wire. Use a separate route and a named marker')
+    return {row['id'] for row in records if row['type'] == 'WIRE'}
+
+
+def _check_existing_records(before, after):
+    """Never approve a changed original part, identity attribute, or wire."""
+    from .store import fingerprint
+
+    def protected(snapshot):
+        return {row['key']: fingerprint(row['properties']) for row in source_records(snapshot['source'])
+                if row['key'][0] in ('COMPONENT', 'WIRE', 'LINE', 'ATTR')}
+
+    if not protected(before).items() <= protected(after).items():
+        raise ValueError('Existing part, attribute or wire changed during wiring. Review the backup')
+
+
 def wire_name_groups(records, routes, scoped_ids=None, effective_nets=None):
     """Use current native owners: touching creates can merge IDs and retain ATTRs."""
     wires={r['id']: {'attributes':[], 'segments':[]} for r in records if r['type']=='WIRE'}
@@ -861,6 +887,9 @@ class CircuitWorkflows:
                 await self.check_target(p)
                 if item.get('existing_id'):
                     obj=await self.api(p,'sch_PrimitiveComponent.get',[item['existing_id']])
+                    if (obj.get('PrimitiveId') != item['existing_id'] or obj.get('Designator') != item['ref']
+                            or not isinstance(obj.get('UniqueId'), str) or not obj['UniqueId'].strip()):
+                        raise ValueError(f'Existing device identity is missing or changed: {item["ref"]}')
                     if any(not (close_angle if k == 'Rotation' else close_coordinate)(obj.get(k),item.get(k.lower(),obj.get(k))) for k in ['X','Y','Rotation']):
                         raise ValueError('Existing device position is fixed in circuit assembly; use verified layout first')
                 else:
@@ -875,16 +904,15 @@ class CircuitWorkflows:
                     obj = await set_created_part_rotation(self, p, obj, item.get('rotation', 0))
                 if obj.get('SupplierId') != item['supplierId']:
                     raise ValueError(f'Supplier identity mismatch for {item["ref"]}')
-                attrs=await self.api(p,'sch_PrimitiveAttribute.getAll',[cid])
-                attrs_by_key={a['Key']:a for a in attrs}
-                changes={'Designator':item['ref'],'Unique ID':obj.get('UniqueId') or 'exiaor_eda_mcp_'+uuid4().hex}
-                # Keep the official Name expression; free text belongs in annotations.
-                for key,value in changes.items():
-                    if key not in attrs_by_key: raise ValueError(f'{item["ref"]} lacks {key} attribute')
-                    await self.api(p,'sch_PrimitiveAttribute.modify',[attrs_by_key[key]['PrimitiveId'],{'value':value}])
                 if not item.get('existing_id'):
+                    attrs=await self.api(p,'sch_PrimitiveAttribute.getAll',[cid])
+                    attrs_by_key={a['Key']:a for a in attrs}
+                    changes={'Designator':item['ref'],'Unique ID':obj.get('UniqueId') or 'exiaor_eda_mcp_'+uuid4().hex}
+                    for key,value in changes.items():
+                        if key not in attrs_by_key: raise ValueError(f'{item["ref"]} lacks {key} attribute')
+                        await self.api(p,'sch_PrimitiveAttribute.modify',[attrs_by_key[key]['PrimitiveId'],{'value':value}])
                     await self.schematic_component_fonts(p,cid)
-                obj=await self.api(p,'sch_PrimitiveComponent.get',[cid])
+                    obj=await self.api(p,'sch_PrimitiveComponent.get',[cid])
                 pins=await self.api(p,'sch_PrimitiveComponent.getAllPinsByPrimitiveId',[cid])
                 bbox=await self.api(p,'sch_Primitive.getPrimitivesBBox',[[cid]])
                 actual={str(pin['PinNumber']) for pin in pins}
@@ -893,6 +921,8 @@ class CircuitWorkflows:
                 attrs=await self.api(p,'sch_PrimitiveAttribute.getAll',[cid])
                 parts[item['ref']]={'id':cid,'runtime':obj,'pins':pins,'bbox':bbox,'attributes':attrs,'intent':item['pins']}
             after=await self.capture(p)
+            if all(item.get('existing_id') for item in spec['parts']) and after['fingerprint'] != before['fingerprint']:
+                raise ValueError('Page changed while measuring existing parts')
             assembly={**backup,'document':after['document'],'fingerprint':after['fingerprint'],'parts':parts,'spec':spec,'plan_id':p['plan_id']}
             key=self.store.save('circuit-assembly',assembly)
             return {'state':'parts_ready','assembly_id':key,**backup,'fingerprint':after['fingerprint'],
@@ -951,6 +981,11 @@ class CircuitWorkflows:
                 raise ValueError('Invalid electrical intent')
             part['intent']=intent
         routes=resolve_wires(p['wires'],assembly['parts'])
+        protected = set()
+        items = assembly['spec'].get('parts', [])
+        existing_only = not resume and bool(items) and all(item.get('existing_id') for item in items)
+        if existing_only:
+            protected = _protect_existing_wires(before['records'], routes, p.get('flags', []))
         wiring_review=validate_local_wiring(routes, assembly['parts'], assembly['spec'].get('wiring_policy'))
         layout_policy=normalize_wiring_policy(assembly['spec'].get('wiring_policy'))
         layout_hints=(local_layout_hints(assembly['parts'], assembly['spec'].get('wiring_policy'))
@@ -985,6 +1020,8 @@ class CircuitWorkflows:
                 obj=await self.api(p,'sch_PrimitiveWire.create',[[v for xy in route['points'] for v in xy],route['net']])
                 if not obj or obj.get('Net')!=route['net']: raise RuntimeError('Wire creation/explicit net failed')
                 report['wires'].append(obj['PrimitiveId'])
+                if obj['PrimitiveId'] in protected:
+                    raise ValueError('Host reused an existing wire. Inspect backup before further edits')
                 label=route.get('label')
                 attrs=await self.api(p,'sch_PrimitiveAttribute.getAll',[obj['PrimitiveId']])
                 # V3 serializes this attribute as NET, but exposes Key='Name' in the API.
@@ -1029,6 +1066,10 @@ class CircuitWorkflows:
                 if not obj: raise RuntimeError('Functional block annotation failed')
                 report['texts'].append(obj['PrimitiveId'])
             after=await self.capture(p)
+            if existing_only:
+                _check_existing_records(before, after)
+                report['scoped_wire_ids'] = sorted(r['id'] for r in after['records']
+                                                   if r['type'] == 'WIRE' and r['id'] not in protected)
             audit=await self.circuit_network_expression_audit(p,after,policy)
             if not audit['passed'] and policy=='ports_only':
                 after,audit,repair=await self.circuit_repair_merged_wire_displays(p,report,after,audit)

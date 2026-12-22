@@ -310,7 +310,7 @@ async def test_circuit_parts_normalize_only_new_instances_and_retain_partial_ids
     workflow.schematic_component_fonts=AsyncMock(side_effect=RuntimeError('font readback failed') if fail_font else None)
     async def api(p,path,args=None):
         if path in ('sch_PrimitiveComponent.create','sch_PrimitiveComponent.get'):
-            return {'PrimitiveId':'c','SupplierId':'C1','X':0,'Y':0,'Rotation':0,'UniqueId':'uid'}
+            return {'PrimitiveId':'c','SupplierId':'C1','Designator':'R1','X':0,'Y':0,'Rotation':0,'UniqueId':'uid'}
         if path=='sch_PrimitiveAttribute.getAll':return [{'PrimitiveId':'d','Key':'Designator'},{'PrimitiveId':'u','Key':'Unique ID'}]
         if path=='sch_PrimitiveAttribute.modify':return {'PrimitiveId':args[0]}
         if path=='sch_PrimitiveComponent.getAllPinsByPrimitiveId':return []
@@ -319,7 +319,9 @@ async def test_circuit_parts_normalize_only_new_instances_and_retain_partial_ids
     workflow.api=AsyncMock(side_effect=api)
     result=await workflow.circuit_apply({'plan_id':'plan'})
     assert result['state']==('partial' if fail_font else 'parts_ready'),result
-    if existing:workflow.schematic_component_fonts.assert_not_awaited()
+    if existing:
+        workflow.schematic_component_fonts.assert_not_awaited()
+        assert all('.get' in call.args[1] for call in workflow.api.await_args_list)
     else:workflow.schematic_component_fonts.assert_awaited_once()
     stored=workflow.store.saved['circuit-partial' if fail_font else 'circuit-assembly']
     assert stored['parts']['R1']['id']=='c'
