@@ -125,3 +125,18 @@ def test_standalone_point_wire_requires_independent_geometry_and_stays_read_only
         schematic_wires.contacts(page, terms)
     with pytest.raises(ValueError, match='nonzero'):
         schematic_pose._wire_model(page, wires)
+
+
+@pytest.mark.asyncio
+async def test_marker_model_preserves_point_owner_and_native_geometry():
+    from exiaor_eda_mcp import marker_contacts
+    from exiaor_eda_mcp.text_patch import source_records
+    parts, pins, wires, props, attrs = data()
+    raw = source(props, attrs).replace('"endX": 30', '"endX": 10')
+    host = SimpleNamespace(api=AsyncMock(return_value=wires), api_reads=AsyncMock(return_value=list(pins.values())))
+    with pytest.raises(ValueError, match='disagrees'):
+        await marker_contacts.read(host, {}, raw, source_records(raw), parts)
+    wires[0]['Line'][2] = 10
+    result = await marker_contacts.read(host, {}, raw, source_records(raw), parts)
+    point, = result['segments']
+    assert point['shape'].geom_type == 'Point' and point['wire'] == 'w'

@@ -16,13 +16,14 @@ async def read(w, p, source, rows, parts):
         raise ValueError('Cannot establish marker contacts on this page')
     owners = [row['PrimitiveId'] for row in parts]
     wires = await w.api(p, 'sch_PrimitiveWire.getAll') if any(r['key'][0] == 'WIRE' for r in rows) else []
-    _wire_model(page, wires)
+    _wire_model(page, wires, allow_points=True)
     wire_names(rows, {row['PrimitiveId']: row for row in wires})
     pins = await w.api_reads(p, [('sch_PrimitiveComponent.getAllPinsByPrimitiveId', [pid]) for pid in owners]) if owners else []
     if any(not values and item.get('ComponentType') != 'sheet' for item, values in zip(parts, pins, strict=True)):
         raise ValueError('Incomplete pin coverage before evaluating marker contacts')
     terms = terminals(parts, dict(zip(owners, pins, strict=True)))
-    return dict(terms=terms, pins=dict(zip(owners, pins, strict=True)), wires={r['PrimitiveId']: r for r in wires}, segments=_segments(page))
+    return dict(terms=terms, pins=dict(zip(owners, pins, strict=True)), wires={r['PrimitiveId']: r for r in wires},
+                segments=_segments(page, allow_points=True))
 
 
 def check(model, prepared, placements):
@@ -33,6 +34,8 @@ def check(model, prepared, placements):
         if any(shape.intersects(other) for other in occupied):
             raise ValueError('The requested markers or connecting leads intersect each other')
         occupied.append(shape)
+        if any(s['shape'].geom_type == 'Point' and shape.intersects(s['shape']) for s in model['segments']):
+            raise ValueError('A new marker or lead cannot contact an existing standalone wire point')
         wire_ids = {s['wire'] for s in model['segments'] if shape.intersects(s['shape'])}
         touched = {key: value for key, value in model['terms'].items() if shape.covers(Point(value['point']))}
         if lead:

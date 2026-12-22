@@ -10,7 +10,7 @@ from .store import fingerprint
 from .text_patch import source_records
 
 
-def verify_saved_layers(edited, saved, page, components, wires):
+def verify_saved_layers(edited, saved, page, components, wires, *, anchored=()):
     """V4 materializes a pair of null wire layers on save, before any reload."""
     from .schematic_live_inventory import wire_names
     from .schematic_pose import _wire_model
@@ -48,7 +48,8 @@ def verify_saved_layers(edited, saved, page, components, wires):
                     for f in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible'))):
                 raise ValueError('Expected an empty hidden wire linkage')
         elif (z != counts[owner] + 1 or not isinstance(a.get('value'), str) or not a['value'].strip()
-              or a.get('keyVisible') is not False or a.get('valueVisible') is not True
+              or a.get('keyVisible') is not False
+              or not (a.get('valueVisible') is True or a.get('valueVisible') is False and aid in anchored)
               or any(type(a.get(f)) not in (int, float) or not math.isfinite(a[f]) for f in ('x', 'y'))):
             raise ValueError('Unexpected wire label layer or position during save')
         pairs[owner].add(key)
@@ -63,8 +64,29 @@ def verify_saved_layers(edited, saved, page, components, wires):
                 attributes=changes, export_digest=expected['exported_page_digest'], objects=expected['objects'])
 
 
+def _negative_template(old, owner, part, fields, page):
+    """Identify the V4 library template where the hidden ID precedes layers -4..-1."""
+    expected = {'Add into BOM': (-4, part.get('AddIntoBom')), 'Convert to PCB': (-3, part.get('AddIntoPcb')),
+                'Device': (-2, (part.get('Component') or {}).get('uuid')), 'Footprint': (-1, None)}
+    if not (part.get('SubPartName') and old.get(('COMPONENT', owner), {}).get('partId') == part['SubPartName']):
+        return False
+    for key, (layer, value) in expected.items():
+        if len(fields[key]) != 1:
+            return False
+        aid, row = fields[key][0]
+        if (type(row.get('zIndex')) is not int or row['zIndex'] != layer
+                or not _stored_layer(row, page['ATTR'].get(aid, {}))):
+            return False
+        if key in ('Add into BOM', 'Convert to PCB'):
+            if type(value) is not bool or row.get('value') != ('yes' if value else 'no'):
+                return False
+        elif key == 'Device' and (not value or row.get('value') != value):
+            return False
+    return True
+
+
 def verify_saved_placement(edited, saved, page, components, placements):
-    """V4 assigns layer 1 to hidden IDs of new parts. Require the complete receipt.
+    """V4 assigns layer 1 or the library template's -5 to hidden placement IDs.
 
     Callers also verify native bindings, pins and wires against the project export.
     The saved source must reconstruct the exact reviewed fingerprint.
@@ -79,6 +101,10 @@ def verify_saved_placement(edited, saved, page, components, placements):
     if not pending or len(pending) != len(placements) or not pending <= native.keys():
         raise ValueError('Missing or ambiguous placement receipt')
     old = {r['key']: r['properties'] for r in source_records(edited['source'])}
+    by_owner = defaultdict(lambda: defaultdict(list))
+    for (kind, field_id), attr in old.items():
+        if kind == 'ATTR' and attr.get('parentId') in pending:
+            by_owner[attr['parentId']][attr.get('key')].append((field_id, attr))
     clean = parse_source(saved['source'], edited['document'], 'sch')
     changes = []
     for record in clean['records']:
@@ -90,17 +116,20 @@ def verify_saved_placement(edited, saved, page, components, placements):
             continue
         owner = b.get('parentId')
         part = native.get(owner, {})
+        z = b.get('zIndex')
         if (kind != 'ATTR' or owner not in pending or b.get('key') != 'Unique ID'
+                or len(by_owner[owner]['Unique ID']) != 1
                 or part.get('ComponentType') != 'part' or not (part.get('Component') or {}).get('libraryUuid')
                 or not re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', part.get('UniqueId') or '')
-                or b.get('value') != part['UniqueId'] or type(b.get('zIndex')) is not int or b['zIndex'] != 1
+                or b.get('value') != part['UniqueId'] or type(z) is not int
+                or not (z == 1 or z == -5 and _negative_template(old, owner, part, by_owner[owner], page))
                 or any(b.get(k, False) is not None for k in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible'))
                 or fingerprint(dict(b, zIndex=None)) != fingerprint(a)
                 or fingerprint(page['ATTR'].get(aid)) != fingerprint(a)):
-            raise ValueError('Unverified placement attribute or object change during save')
+            raise ValueError(f'Unverified placement attribute or object change during save ({kind} {aid})')
         pending.remove(owner)
         record['properties'] = a
-        changes.append(dict(primitive_id=aid, parent_id=owner, key='Unique ID', old_z=None, new_z=1))
+        changes.append(dict(primitive_id=aid, parent_id=owner, key='Unique ID', old_z=None, new_z=z))
     if pending or content_fingerprint(clean) != edited['fingerprint']:
         raise ValueError('Incomplete placement layers or other source change during save')
     return dict(reviewed_fingerprint=edited['fingerprint'], saved_fingerprint=saved['fingerprint'],
@@ -183,7 +212,7 @@ def _default_style(a, b, native, old, page):
     return bool(values.get(key)) and a.get('value') == values[key]
 
 
-def verify(saved, current, page, components, placements=()):
+def verify(saved, current, page, components, placements=(), *, anchored=()):
     """Compare both snapshots to one independent export. Never edit caller data."""
     expected = projection(saved['source'], page, components)
     if projection(current['source'], page, components) != expected:
@@ -228,7 +257,8 @@ def verify(saved, current, page, components, placements=()):
         if key == 'NET':
             if (('WIRE', owner) not in old or owner not in page.get('WIRE', {})
                     or nets[owner] != [aid] or not isinstance(a.get('value'), str)
-                    or a.get('keyVisible') is not False or a.get('valueVisible') is not True
+                    or a.get('keyVisible') is not False
+                    or not (a.get('valueVisible') is True or a.get('valueVisible') is False and aid in anchored)
                     or before < 1 or (before != after and after != 1)):
                 raise ValueError('Unverified network label layer on reload')
         elif owner in placed:

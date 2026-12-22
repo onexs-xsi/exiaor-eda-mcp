@@ -16,6 +16,18 @@ def review(m, pos, net='GND', lead=None):
     return M.check(m, [(net,None,None,*pos,0,lead,'port','BI')], [dict(component_id='a', pin_number=1)])
 
 
+def test_standalone_points_block_only_intersecting_marker_requests():
+    from shapely.geometry import Point
+    m = model()
+    m['segments'].append(dict(wire='two', shape=Point(5,0)))
+    m['wires']['two'] = dict(PrimitiveId='two', Net='GND', Line=[5,0,5,0])
+    assert review(m, [0,10], lead=[0,0,0,10])
+    with pytest.raises(ValueError, match='standalone wire point'):
+        review(m, [5,0])
+    with pytest.raises(ValueError, match='standalone wire point'):
+        review(m, [10,0], lead=[0,0,10,0])
+
+
 @pytest.mark.parametrize('fault',['wire','net','overlap','pin','coincident','slope','nc'])
 def test_conflicting_marker_contacts_stop_before_dispatch(fault):
     m = model()

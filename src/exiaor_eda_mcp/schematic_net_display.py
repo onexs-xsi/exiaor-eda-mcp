@@ -19,15 +19,16 @@ def anchored(source, components, pins, wires):
     from .schematic_pose import _wire_model
     page = parse_source(source, {}, 'sch')
     terms = terminals(components, pins)
-    _wire_model(page, wires)
-    geometry = contacts(page, terms)
+    _wire_model(page, wires, allow_points=True)
+    geometry = contacts(page, terms, allow_points=True)
     names = {wire['PrimitiveId']: wire.get('Net') for wire in wires}
     confirmed = []
     for key, label in labels.items():
         wire = label.get('parentId')
         markers = [terms[tid] for tid in geometry['pins'].get(wire, [])
                    if terms[tid]['component_type'] in ('netflag', 'netport')]
-        if (len(markers) == 1 and markers[0]['no_connect'] is False and label.get('keyVisible') is False
+        if (any(line[:2] != line[2:] for line in geometry['lines'].get(wire, ()))
+                and len(markers) == 1 and markers[0]['no_connect'] is False and label.get('keyVisible') is False
                 and label['value'] == names.get(wire) == markers[0]['marker_net']):
             confirmed.append(key)
     return sorted(confirmed)

@@ -359,7 +359,8 @@ def _protect_existing_wires(records, routes, flags):
         if row['type'] == 'LINE':
             line = row['properties']
             if line.get('lineGroup'):
-                segments.append(LineString([(line['startX'], -line['startY']), (line['endX'], -line['endY'])]))
+                a, b = (line['startX'], -line['startY']), (line['endX'], -line['endY'])
+                segments.append(Point(a) if a == b else LineString([a, b]))
     shapes = [LineString(route['points']) for route in routes] + [Point(f['x'], f['y']) for f in flags]
     if any(shape.distance(line) < .01 for shape in shapes for line in segments):
         raise ValueError('New wiring touches a previous wire. Use a separate route and a named marker')

@@ -277,8 +277,10 @@ async def verify(service, p, *, mutation=None):
             from . import schematic_export_reload
             page = await schematic_project_evidence.page(w, p, group)
             wires = await w.api(p, 'sch_PrimitiveWire.getAll')
+            anchored = embedded.get('anchored_hidden_net_ids', ())
             save_defaults = await asyncio.to_thread(
-                schematic_export_reload.verify_saved_layers, edited, saved, page, native, wires)
+                schematic_export_reload.verify_saved_layers, edited, saved, page, native, wires,
+                **({'anchored': anchored} if anchored else {}))
         if embedded:
             await embedded_devices.recheck(w, p, saved['source'], embedded)
 
@@ -314,8 +316,13 @@ async def verify(service, p, *, mutation=None):
         if export:
             from . import schematic_export_reload
             page = await schematic_project_evidence.page(w, p, group)
-            verified = await asyncio.to_thread(schematic_export_reload.verify, saved, current, page, native,
-                                               placement['placement_ids'] if placement else ())
+            ids = set(placement['placement_ids'] if placement else ())
+            if not scope and not mutation and not replacement and not edit:
+                from .schematic_placement_receipt import pending_reload_ids
+                ids.update(pending_reload_ids(service, p, saved, native))
+            verified = await asyncio.to_thread(
+                schematic_export_reload.verify, saved, current, page, native, ids,
+                anchored=(embedded or {}).get('anchored_hidden_net_ids', ()))
             if verified['export_digest'] != exported['exported_page_digest']:
                 raise ValueError('Project export changed while verifying first-reload attributes')
             return verified

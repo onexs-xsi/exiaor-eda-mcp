@@ -34,6 +34,55 @@ def test_verified_receipt_preserves_layout_advisory():
     assert not validate(service, p, edited, native)['placement_layout_review_required']
 
 
+@pytest.mark.parametrize('fault', [None, 'positive', 'client', 'window', 'prior', 'receipt', 'missing',
+                                   'value', 'visible', 'before_save', 'closed', 'reused', 'unknown_layer'])
+def test_only_acknowledged_same_window_placements_can_prove_later_reload(fault):
+    from contextlib import closing
+    import sqlite3
+    import json
+    from exiaor_eda_mcp.document_source import content_fingerprint
+    from exiaor_eda_mcp.schematic_placement_receipt import pending_reload_ids
+
+    service, p, edited, native, status, before = fixture()
+    uid = 'exiaor_eda_mcp_' + 'e'*32
+    native[1]['UniqueId'] = status['result']['created'][0]['UniqueId'] = uid
+    row = dict(type='ATTR', id='a', properties=dict(key='Unique ID', parentId='r', value=uid,
+               zIndex=None, x=None, y=None, rotation=None, keyVisible=None, valueVisible=None))
+    edited.update(attr=[row], records=[row], component=[dict(id='c'),dict(id='r')])
+    edited['fingerprint'] = status['result']['after_fingerprint'] = content_fingerprint(edited)
+    progress = dict(validate(service, p, edited, native), backup_id='save', stage='checking_saved_source',
+                    save_acknowledged=True)
+    target = dict(session='s', project_id='p', document_id='page')
+    params = dict(target, verification='project_export', exclusive_editor_control=True,
+                  placement_job_id='a'*32, expected_fingerprint=edited['fingerprint'])
+    failed = dict(target, state='failed', operation='schematic.save_reopen_verify', owner={'id':'client'},
+                  progress=progress, save_window_digest=window_key(service,p), input_artifact_id='inputs',
+                  backup_id='save')
+    saved = deepcopy(edited)
+    attr = saved['records'][0]['properties']
+    attr['zIndex'] = 1 if fault == 'positive' else -5
+    native.append(dict(PrimitiveId='newer'))
+    if fault == 'value': attr['value'] = 'different'
+    if fault == 'visible': attr['valueVisible'] = True
+    if fault == 'client': p['_client']['id'] = 'other'
+    if fault == 'window': service.extensions['s']['instance_id'] = 'other'
+    if fault == 'prior': edited['fingerprint'] = 'stale'
+    if fault == 'receipt': progress['placement_ids'] = ['c']
+    if fault == 'before_save': progress['save_acknowledged'] = False
+    if fault == 'closed': progress['closed'] = True
+    if fault == 'reused': native[1]['UniqueId'] = 'other'
+    if fault == 'unknown_layer': attr['zIndex'] = -4
+    items = dict(inputs=dict(parameters=params), save=edited, original=before)
+    if fault == 'missing': del items['save']
+    with closing(sqlite3.connect(':memory:')) as db:
+        db.execute('CREATE TABLE jobs(state TEXT, value TEXT)')
+        db.execute('INSERT INTO jobs VALUES (?,?)', ('failed', json.dumps(failed)))
+        service.store = SimpleNamespace(db=db, get=items.__getitem__)
+        p.pop('placement_job_id')
+        found = pending_reload_ids(service, p, saved, native)
+        assert found == (['r'] if fault in (None, 'positive') else [])
+
+
 @pytest.mark.parametrize('fault', [None, 'layer', 'visible', 'rotation', 'other_edit', 'uid', 'missing'])
 def test_new_hidden_uid_placeholder_requires_exact_original_page(fault):
     from exiaor_eda_mcp.document_source import content_fingerprint

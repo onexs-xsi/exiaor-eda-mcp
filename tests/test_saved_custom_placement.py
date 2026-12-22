@@ -131,6 +131,70 @@ def test_old_identity_and_network_preserved_during_incremental_wiring():
         _check_existing_records(source(data), source(after))
 
 
+@pytest.mark.parametrize('fault', [None, 'device', 'mixed', 'wrong_layer', 'stored', 'bom', 'pcb', 'subpart',
+                                   'missing', 'wrong_uid', 'new_identity', 'duplicate', 'unrelated'])
+def test_library_hidden_id_requires_its_exact_template_and_export(fault):
+    data, _, native, ids = fixture()
+    for part in native:
+        pid = part['PrimitiveId']
+        part.update(AddIntoBom=True, AddIntoPcb=True, SubPartName='custom', SupplierId='C1')
+        part['Component']['uuid'] = 'a'*16
+        if fault == 'mixed' and pid == 'j0':
+            continue
+        for key, layer, value in [('Add into BOM', -4, 'yes'), ('Convert to PCB', -3, 'yes'),
+                                  ('Device', -2, 'a'*16), ('Footprint', -1, None)]:
+            data['ATTR'][pid+key] = dict(parentId=pid, key=key, value=value, zIndex=layer)
+    if fault == 'device': native[0]['Component']['uuid'] = 'b'*16
+    if fault == 'bom': native[0]['AddIntoBom'] = False
+    if fault == 'pcb': native[1]['AddIntoPcb'] = False
+    if fault == 'missing': del data['ATTR']['j1Footprint']
+    if fault == 'subpart': native[2]['SubPartName'] = 'different'
+    if fault == 'duplicate': data['ATTR']['duplicate'] = deepcopy(data['ATTR']['j1Device'])
+    saved, page = deepcopy(data), deepcopy(data)
+    for pid in ids:
+        saved['ATTR'][pid]['zIndex'] = 1 if fault == 'mixed' and pid == 'j0' else -5
+    if fault == 'wrong_layer': saved['ATTR']['j0']['zIndex'] = -4
+    if fault == 'stored': page['ATTR']['j0Device']['zIndex'] = -1
+    if fault == 'new_identity': saved['ATTR']['j1']['value'] = native[0]['UniqueId']
+    if fault == 'wrong_uid': native[1]['UniqueId'] = native[0]['UniqueId']
+    if fault == 'unrelated': saved['ATTR']['old']['zIndex'] = -5
+    args = source(data), source(saved), page, native, ids
+    if fault not in (None, 'mixed'):
+        with pytest.raises(ValueError):
+            reload.verify_saved_placement(*args)
+    else:
+        proof = reload.verify_saved_placement(*args)
+        assert sum(a['new_z'] == -5 for a in proof['attributes']) == (2 if fault else 3)
+
+
+@pytest.mark.parametrize('fault', [None, 'unverified', 'wrong_id', 'renamed', 'visibility', 'geometry'])
+def test_hidden_net_layer_requires_measured_marker_on_both_reads(fault):
+    net = dict(parentId='w', key='NET', value='KEY', x=10, y=-10, zIndex=None, keyVisible=False, valueVisible=False)
+    link = dict(parentId='w', key='Relevance', value='[]', zIndex=None, x=None, y=None, rotation=None,
+                keyVisible=None, valueVisible=None)
+    prior = dict(WIRE={'w':{}}, ATTR={'n':net, 'r':link},
+                 LINE={'l':dict(lineGroup='w', startX=10, startY=-10, endX=20, endY=-10)})
+    saved = deepcopy(prior)
+    saved['ATTR']['n']['zIndex'] = 2
+    saved['ATTR']['r']['zIndex'] = 0
+    wires = [dict(PrimitiveId='w', Net='KEY', Line=[10,10,20,10])]
+    anchored = [] if fault == 'unverified' else ['other'] if fault == 'wrong_id' else ['n']
+    if fault == 'renamed': wires[0]['Net'] = 'other'
+    if fault == 'geometry': wires[0]['Line'][2] = 25
+    if fault == 'visibility': saved['ATTR']['n']['valueVisible'] = True
+    args = source(prior), source(saved), prior, [], wires
+    if fault:
+        with pytest.raises(ValueError):
+            reload.verify_saved_layers(*args, anchored=anchored)
+        return
+    assert len(reload.verify_saved_layers(*args, anchored=anchored)['attributes']) == 2
+    reopened = deepcopy(saved)
+    reopened['ATTR']['n']['zIndex'] = 1
+    assert reload.verify(source(saved), source(reopened), prior, [], anchored=anchored)['objects'] == 4
+    with pytest.raises(ValueError):
+        reload.verify(source(saved), source(reopened), prior, [])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('uid', ['keep-me', '', None])
 async def test_existing_part_never_rewrites_identity(uid):

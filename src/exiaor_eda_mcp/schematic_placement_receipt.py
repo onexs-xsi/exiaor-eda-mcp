@@ -1,9 +1,74 @@
 """Authenticate a newly placed set before the local project has its records."""
+import json
 import re
 
 from .document_source import content_fingerprint
 from .schematic_persistence_review import window_key
 from .schematic_reopen import component_digest
+
+
+def pending_reload_ids(service, p, saved, native):
+    """Find unreloaded instances after an earlier acknowledged placement save.
+
+    These IDs authorize only first-reload presentation checks. They never
+    authorize absent components in an export, edits, or a new placement.
+    """
+    from .schematic_persistence_review import _export_review_allowed
+    from .store import fingerprint
+
+    window = window_key(service, p)
+    owner = p.get('_client', {}).get('id')
+    if not window or not owner or not getattr(service.store, 'db', None):
+        return []
+    rows = service.store.db.execute(
+        """SELECT value FROM jobs WHERE state='failed'
+           AND json_extract(value,'$.operation')='schematic.save_reopen_verify'
+           AND json_extract(value,'$.save_window_digest')=?
+           AND json_extract(value,'$.owner.id')=?
+           AND json_extract(value,'$.progress.stage')='checking_saved_source'
+           AND json_extract(value,'$.progress.placement_receipt_verified')=1
+           ORDER BY rowid DESC LIMIT 32""", (window, owner)).fetchall()
+    if not rows:
+        return []
+    current = {c['PrimitiveId']: c for c in native}
+    uid_fields = {r['id']: r['properties'] for r in saved['records'] if r['type'] == 'ATTR'
+                  and r['properties'].get('key') == 'Unique ID'}
+    confirmed = set()
+    for (raw,) in rows:
+        job = json.loads(raw)
+        progress = job['progress']
+        if any(job.get(k) != p[k] for k in ('session', 'project_id', 'document_id')):
+            continue
+        try:
+            params = service.store.get(job['input_artifact_id'])['parameters']
+            if not params.get('placement_job_id') or not _export_review_allowed(job, params):
+                continue
+            prior = service.store.get(job['backup_id'])
+            if (prior['document'] != saved['document'] or prior['fingerprint'] != params['expected_fingerprint']
+                    or content_fingerprint(prior) != prior['fingerprint']):
+                continue
+            # Validate the receipt against its original page membership. A later
+            # job may have added other devices, markers, wires and NC records.
+            original = [current[c['id']] for c in prior['component']]
+            info = validate(service, dict(p, placement_job_id=params['placement_job_id']), prior, original)
+            if any(progress.get(k) != v for k, v in info.items()):
+                continue
+            ids = set(info['placement_ids'])
+            for row in prior['attr']:
+                attr = row['properties']
+                pid = attr.get('parentId')
+                if attr.get('key') != 'Unique ID' or pid not in ids:
+                    continue
+                active = uid_fields.get(row['id'], {})
+                if (type(active.get('zIndex')) is int and active['zIndex'] in (-5, 1)
+                        and active.get('value') == current[pid].get('UniqueId')
+                        and fingerprint(dict(active, zIndex=None)) == fingerprint(attr)
+                        and all(attr.get(k, False) is None for k in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible'))):
+                    confirmed.add(pid)
+        except (KeyError, ValueError, TypeError):
+            # Missing or stale historical evidence gives no new permission.
+            continue
+    return sorted(confirmed)
 
 
 def _placement_layers(edited, created, original):

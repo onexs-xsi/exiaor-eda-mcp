@@ -80,13 +80,16 @@ async def _review_export(w, p, job, parameters, current):
     docs = await evidence.documents(w, target, index, group['uuid'])
     page = docs['SCH_PAGE'][doc]
     pins, wires = await schematic_live_inventory.sample(w, target, parts)
+    from . import schematic_net_display
+    anchored = schematic_net_display.anchored(current['source'], parts, pins, wires) if any(
+        c.get('ComponentType') in embedded_devices.MARKERS for c in parts) else ()
     before_close = progress['stage'] == 'checking_saved_source'
     baseline = saved
 
     def verify_save(snapshot):
         if placement:
             return schematic_export_reload.verify_saved_placement(saved, snapshot, page, parts, placement['placement_ids'])
-        return schematic_export_reload.verify_saved_layers(saved, snapshot, page, parts, wires)
+        return schematic_export_reload.verify_saved_layers(saved, snapshot, page, parts, wires, anchored=anchored)
 
     if before_close:
         proof = verify_save(current)
@@ -96,7 +99,9 @@ async def _review_export(w, p, job, parameters, current):
             if baseline['fingerprint'] != progress['saved_fingerprint']:
                 raise ValueError('Saved source no longer matches the job')
             verify_save(baseline)
-        proof = schematic_export_reload.verify(baseline, current, page, parts, placement.get('placement_ids', ()))
+        ids = set(placement.get('placement_ids', ()))
+        ids.update(schematic_placement_receipt.pending_reload_ids(w.service, target, baseline, parts))
+        proof = schematic_export_reload.verify(baseline, current, page, parts, ids, anchored=anchored)
     if progress.get('saved_export_digest', proof['export_digest']) != proof['export_digest']:
         raise ValueError('Project export no longer matches the recorded export')
 
@@ -121,6 +126,7 @@ async def _review_export(w, p, job, parameters, current):
                 verified_placements=len(proof.get('verified_placements', ())), attributes_checked=len(proof['attributes']),
                 placement_layout_review_required=placement.get('placement_layout_review_required', False),
                 uid_layer_defaults=sum(row['key'] == 'Unique ID' for row in proof['attributes']),
+                negative_uid_layers=sum(row['key'] == 'Unique ID' and row['new_z'] == -5 for row in proof['attributes']),
                 net_layer_defaults=sum(row['key'] == 'NET' for row in proof['attributes']),
                 relevance_layer_defaults=sum(row['key'] == 'Relevance' for row in proof['attributes']),
                 wire_count=checked['wire_count'], pin_count=checked['pin_count'],
