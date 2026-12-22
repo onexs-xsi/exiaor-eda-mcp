@@ -223,6 +223,7 @@ def test_final_manifest_change_or_revocation_blocks_publish(project,monkeypatch,
 
 async def test_placement_reads_sibling_designators_without_activating_tabs(project,tmp_path):
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
     from exiaor_eda_mcp.placement_workflows import _designators
     from exiaor_eda_mcp.jlc_hidden import PrivateWindow
 
@@ -231,9 +232,10 @@ async def test_placement_reads_sibling_designators_without_activating_tabs(proje
     data,_=delivery.prepare(src,files,changes,'test')
     assets.write(files,tmp_path/'scratch')
     window=PrivateWindow('session',23,tmp_path/'scratch'/src.name)
-    w=SimpleNamespace(service=SimpleNamespace(cli_host=SimpleNamespace(_private_window=window)))
+    w=SimpleNamespace(service=SimpleNamespace(cli_host=SimpleNamespace(_private_window=window)),
+                      api=AsyncMock(return_value=[dict(Designator='TP3')]))
     target=dict(document_id=data['config']['defaultSheet'],session='session',components=[dict(designator='R10')])
-    assert await _designators(w,target)=={'TP1','TP2'}
+    assert await _designators(w,target)==({'TP1','TP2','TP3'},None)
     for fields in (dict(session='other'),dict(document_id='unknown'),
                    dict(components=[dict(designator='tp2')]),
                    dict(components=[dict(designator='R3'),dict(designator='r3')])):

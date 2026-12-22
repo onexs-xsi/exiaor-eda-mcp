@@ -56,8 +56,8 @@ async def test_component_place_preserves_uncertain_create_id_and_persistent_audi
     store = Store(tmp_path)
     workflow = Workflows(SimpleNamespace(store=store))
     workflow.inspect_device = AsyncMock(return_value={'property': {}})
-    workflow.netlist = AsyncMock(return_value={'components': {}})
-    workflow.backup = AsyncMock(return_value={'backup_id': 'backup'})
+    workflow.placement_inventory = AsyncMock(return_value=(set(), 'before'))
+    workflow.backup = AsyncMock(return_value={'backup_id': 'backup', 'fingerprint': 'before'})
     workflow.check_target = AsyncMock()
     workflow.finish_visual_write = AsyncMock()
     calls = []

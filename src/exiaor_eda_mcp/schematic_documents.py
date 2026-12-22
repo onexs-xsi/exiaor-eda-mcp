@@ -313,8 +313,8 @@ async def _netlist_save_scope(w, p, page_ids):
 async def _netlist_components(w, p, page_ids, *, backup=False, allow_activation=True):
     """Prove all ordinary part identities from complete native page reads.
 
-    Current sch.js Ed/Iy/pA includes ordinary `part` regardless of Convert to
-    PCB (Xb returns true for it). Non-electrical parts depend on host settings,
+    Keep every part for annotation, even when V4 excludes it from the
+    manufacturing file. Non-electrical parts depend on host settings,
     hierarchy expands other schematics, and multipart IDs require grouping;
     these are deliberately refused until their exact scope can be proved.
     """
@@ -337,6 +337,7 @@ async def _netlist_components(w, p, page_ids, *, backup=False, allow_activation=
             if (len(rows) > 10000 or any(not isinstance(v, str) or not v for v in source_ids)
                     or len(set(source_ids)) != len(source_ids)):
                 raise ValueError('Native netlist source component identities are incomplete or duplicate')
+            attributes = {row['id']: row.get('attributes', {}) for row in rows}
             parts = await w.api(target, 'sch_PrimitiveComponent.getAll')
             if not isinstance(parts, list) or len(parts) > 10000:
                 raise ValueError('Native netlist components are unavailable or exceed their bound')
@@ -359,8 +360,14 @@ async def _netlist_components(w, p, page_ids, *, backup=False, allow_activation=
                     raise ValueError('Native netlist identity needs annotation; generation was refused before writing')
                 if uid in expected or ref in refs:
                     raise ValueError('Duplicate or multipart native netlist component identity is unverified')
+                attrs = attributes.get(primitive, {})
+                if (not isinstance(attrs, dict) or attrs.get('Designator') not in (None, '', ref)
+                        or attrs.get('Unique ID') not in (None, '', uid)):
+                    raise ValueError('Native netlist component identity differs from the page source')
                 refs.add(ref)
                 expected[uid] = {'document_id': identifier, 'primitive_id': primitive, 'designator': ref}
+                if part.get('AddIntoPcb') is False and attrs.get('Convert to PCB') == 'no':
+                    expected[uid]['excluded_from_pcb'] = True
             if primitive_ids != set(source_ids):
                 raise ValueError('Native netlist API component identities differ from the complete page source')
             if backup:
@@ -380,11 +387,14 @@ def _verify_netlist_scope(raw, project, expected):
             or data.get('projectId') != project or not isinstance(data.get('components'), dict)):
         raise ValueError('Native netlist format or project scope is inconsistent')
     components = data['components']
-    if set(components) != set(expected):
+    # Accept only a complete inventory or the exact PCB projection. Never
+    # infer an exclusion from a missing UID, a BOM flag or a partial subset.
+    excluded = {uid for uid, part in expected.items() if part.get('excluded_from_pcb') is True}
+    if set(components) not in (set(expected), set(expected) - excluded):
         raise ValueError('Native netlist component scope differs from the selected schematic')
     pins = 0
-    for uid, identity in expected.items():
-        part = components[uid]
+    for uid, part in components.items():
+        identity = expected[uid]
         if not isinstance(part, dict) or not isinstance(part.get('props'), dict):
             raise ValueError('Native netlist component properties are unreadable')
         props = part['props']
@@ -400,8 +410,10 @@ def _verify_netlist_scope(raw, project, expected):
                     or not isinstance(pin.get('props'), dict)):
                 raise ValueError('Native netlist pin identity or structure is inconsistent')
             pins += 1
-    return {'included_components': len(expected), 'exported_pins': pins, 'component_identities_match': True,
-            'components': expected, 'native_version': data['version'], 'native_project_id': project}
+    return {'included_components': len(components), 'exported_pins': pins, 'component_identities_match': True,
+            'components': {uid: expected[uid] for uid in components},
+            'omitted_non_pcb': {uid: expected[uid] for uid in expected if uid not in components},
+            'native_version': data['version'], 'native_project_id': project}
 
 
 async def export_schematic(w, p, *, allow_activation=True, netlist_call=None, observe_dispatch=None):

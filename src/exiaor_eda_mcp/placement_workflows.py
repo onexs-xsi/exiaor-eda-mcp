@@ -29,12 +29,40 @@ async def _designators(workflow, target):
             if not isinstance(ref, str) or not ref or ref.casefold() in reserved:
                 raise ValueError('Private placement requires distinct explicit designators')
             reserved.add(ref.casefold())
-        return set(refs)
-    project_netlist = await workflow.netlist(target)
-    return {part.get('props', {}).get('Designator') for part in project_netlist.get('components', {}).values()}
+        # Private copies may have unsaved changes beyond the disk index.
+        existing = await workflow.api(target, 'sch_PrimitiveComponent.getAll', [{'$undefined': True}, True])
+        return set(refs) | {c['Designator'] for c in existing or [] if c.get('Designator')}, None
+    return await workflow.placement_inventory(target)
 
 
 class PlacementWorkflows:
+    async def placement_inventory(self, p):
+        """Reserve all schematic parts, including those omitted from manufacturing."""
+        from .schematic_documents import _metadata, _netlist_components, _sources
+
+        await self.check_target(p)
+        current = await self.api(p, 'dmt_Schematic.getCurrentSchematicInfo')
+        if (not isinstance(current, dict) or not isinstance(current.get('uuid'), str) or not current['uuid']
+                or current.get('parentProjectUuid') != p['project_id']
+                or p.get('schematic_id') not in (None, current['uuid'])):
+            raise ValueError('Placement schematic identity is inconsistent')
+        target = {**p, 'schematic_id': current['uuid'], 'kind': 'sch'}
+        scope = await _metadata(self, target)
+        ids = [page['uuid'] for page in scope['detail']['page']]
+        if (not isinstance(current.get('page'), list)
+                or [page.get('uuid') for page in current['page']] != ids):
+            raise ValueError('Placement schematic page scope is inconsistent')
+        # The manufacturing getter can annotate and Save All. Only use the
+        # bounded source/API identity proof, never the generated file, here.
+        proof = await _netlist_components(self, target, ids, allow_activation=len(ids) > 1)
+        if len(ids) > 1 and (await _sources(self, target, ids))['pages'] != proof['sources']:
+            raise ValueError('Schematic source changed during placement preflight')
+        await self.check_target(target)
+        if await _metadata(self, target) != scope:
+            raise ValueError('Schematic scope changed during placement preflight')
+        refs = {part['designator'] for part in proof['components'].values()}
+        return refs, proof['sources'][p['document_id']]
+
     async def component_place(self, p):
         components = p.get('components', [])
         if not isinstance(components, list) or not components or len(components) > 100:
@@ -94,14 +122,20 @@ class PlacementWorkflows:
                     raise ValueError(f'Library {key} must be boolean, yes/no, or absent')
             library_flags[identity] = defaults
             checked.add(identity)
-        project_designators = await _designators(self, p)
-        existing = await self.api(p, 'sch_PrimitiveComponent.getAll', [{'$undefined': True}, True])
-        designators = project_designators | {c.get('Designator') for c in existing or [] if c.get('Designator')}
-        requested = [item['designator'] for item, *_ in prepared if item.get('designator')]
-        if len(requested) != len(set(requested)) or any(
-                not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', name) or name in designators for name in requested):
-            raise ValueError('Requested designator is invalid, duplicated or already used in the project')
+        refs, source_fingerprint = await _designators(self, p)
+        designators = {ref.casefold() for ref in refs}
+        if len(designators) != len(refs):
+            raise ValueError('Existing designators differ only by case')
+        for item, *_ in prepared:
+            name = item.get('designator')
+            if name is not None:
+                if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', name)
+                        or name.casefold() in designators):
+                    raise ValueError('Requested designator is invalid, duplicated or already used in the project')
+                designators.add(name.casefold())
         backup = await self.backup(p)
+        if source_fingerprint is not None and backup.get('fingerprint') != source_fingerprint:
+            raise ValueError('Target page changed between placement preflight and backup')
         if p.get('_job_id'):
             from .schematic_persistence_review import window_key
             self.service.jobs.update(p['_job_id'], backup=backup,
@@ -133,17 +167,14 @@ class PlacementWorkflows:
                     verify_flags(updated, expected_flags)
                     obj = updated
                 designator = item.get('designator')
-                if designator:
-                    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', designator) or designator in designators:
-                        raise ValueError('Requested designator is invalid or already used')
-                else:
+                if not designator:
                     match = re.match(r'[A-Za-z]+', obj.get('Designator') or 'U')
                     prefix = match[0] if match else 'U'
                     number = 1
-                    while f'{prefix}{number}' in designators:
+                    while f'{prefix}{number}'.casefold() in designators:
                         number += 1
                     designator = f'{prefix}{number}'
-                designators.add(designator)
+                    designators.add(designator.casefold())
                 unique_id = 'exiaor_eda_mcp_' + uuid4().hex
                 attributes = await self.api(p, 'sch_PrimitiveAttribute.getAll', [obj['PrimitiveId']])
                 by_key = {a.get('Key'): a for a in attributes if a.get('PrimitiveId')}

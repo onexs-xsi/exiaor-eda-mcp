@@ -76,8 +76,9 @@ def setup(properties):
     workflow = Workflows(SimpleNamespace(store=None))
     workflow.api = native.api
     workflow.inspect_device = native.inspect
-    workflow.netlist = AsyncMock(return_value={'components': {}})
-    workflow.backup = AsyncMock(return_value={'backup_id': 'isolated-backup'})
+    workflow.netlist = AsyncMock(side_effect=AssertionError('Placement must not generate a netlist'))
+    workflow.placement_inventory = AsyncMock(return_value=(set(), 'before'))
+    workflow.backup = AsyncMock(return_value={'backup_id': 'isolated-backup', 'fingerprint': 'before'})
     workflow.check_target = AsyncMock()
     workflow.finish_visual_write = AsyncMock(return_value={'state': 'clear'})
     workflow.capture = AsyncMock(return_value={'fingerprint': 'after'})
@@ -87,7 +88,7 @@ def setup(properties):
 @pytest.mark.asyncio
 async def test_project_wide_designator_collision_is_rejected_before_backup():
     workflow, native = setup({'addIntoBom': 'yes'})
-    workflow.netlist.return_value = {'components': {'other-page': {'props': {'Designator': 'C832'}}}}
+    workflow.placement_inventory.return_value = ({'C832'}, 'before')
     with pytest.raises(ValueError, match='used in the project'):
         await workflow.component_place({'components': [descriptor(designator='C832')]})
     workflow.backup.assert_not_awaited()
@@ -96,6 +97,24 @@ async def test_project_wide_designator_collision_is_rejected_before_backup():
 
 def descriptor(**overrides):
     return {'uuid': 'device', 'libraryUuid': 'library', 'x': 10, 'y': 20, **overrides}
+
+
+@pytest.mark.asyncio
+async def test_auto_annotation_reserves_later_explicit_and_case_insensitive_names():
+    workflow, native = setup({})
+    workflow.placement_inventory.return_value = ({'u2'}, 'before')
+    result = await workflow.component_place({'components': [descriptor(), descriptor(x=50, designator='U1')]})
+    assert [part['Designator'] for part in result['created']] == ['U3', 'U1']
+    workflow.netlist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_placement_refuses_page_changed_at_backup():
+    workflow, native = setup({})
+    workflow.backup.return_value['fingerprint'] = 'changed'
+    with pytest.raises(ValueError, match='changed'):
+        await workflow.component_place({'components': [descriptor()]})
+    assert not native.instances
 
 
 @pytest.mark.asyncio

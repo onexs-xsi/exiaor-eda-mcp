@@ -120,7 +120,9 @@ class Host:
             return '\n'.join(json.dumps(row) for row in [
                 {'type': 'DOCHEAD', 'uuid': self.active, 'docType': 1},
                 *[{'type': 'COMPONENT', 'id': part['PrimitiveId'], 'designator': part.get('Designator')}
-                  for part in self.components()]])
+                  for part in self.components()],
+                *[{'type': 'ATTR', 'parentId': part['PrimitiveId'], 'key': key, 'value': value}
+                  for part in self.components() for key, value in part.get('source_attributes', {}).items()]])
         if path == 'sch_PrimitiveComponent.getAll':
             return deepcopy(self.components())
         if path == 'sch_PrimitiveComponent.getAllPrimitiveId':
@@ -463,6 +465,80 @@ def native_netlist(components=None, **patch):
         'uid-page': {'props': {'Unique ID': 'uid-page', 'Designator': 'R1'}, 'pinInfoMap': {
             '1': {'name': 'A', 'number': '1', 'net': 'SIGNAL', 'pinClass': '',
                   'pinDifferentialPairClass': '', 'props': {}}}}}, **patch}).encode()
+
+
+def with_non_pcb_part(host):
+    part = dict(ComponentType='part', PrimitiveId='cap', UniqueId='uid-cap', Designator='C3',
+                AddIntoPcb=False, AddIntoBom=False,
+                source_attributes={'Designator': 'C3', 'Unique ID': 'uid-cap', 'Convert to PCB': 'no'})
+    host.parts['page'] = [*host.components(), part]
+    host.boards.append({'schematic': {'uuid': 'other', 'parentProjectUuid': 'project', 'page': [page('other')]}})
+    return part
+
+
+@pytest.mark.asyncio
+async def test_netlist_accepts_and_audits_exact_non_pcb_omission(host):
+    with_non_pcb_part(host)
+    host.file = host.file_payload('selected.enet', native_netlist())
+    result = await documents().export_schematic(Workflows(host), {
+        **TARGET, 'artifact_type': 'netlist', 'format': 'JLCEDA', 'scope': 'schematic'})
+    proof = result['scope']['netlist_verification']
+    assert proof['included_components'] == 1 and set(proof['components']) == {'uid-page'}
+    assert proof['omitted_non_pcb']['uid-cap']['designator'] == 'C3'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('defect', ['bom_only', 'source_absent', 'source_yes', 'uid', 'extra', 'partial'])
+async def test_netlist_refuses_unproven_or_partial_non_pcb_omissions(host, defect):
+    part = with_non_pcb_part(host)
+    data = json.loads(native_netlist())['components']
+    if defect == 'bom_only': part['AddIntoPcb'] = True
+    if defect == 'source_absent': part['source_attributes'].pop('Convert to PCB')
+    if defect == 'source_yes': part['source_attributes']['Convert to PCB'] = 'yes'
+    if defect == 'uid': part['source_attributes']['Unique ID'] = 'wrong'
+    if defect == 'extra': data['foreign'] = deepcopy(data['uid-page'])
+    if defect == 'partial':
+        host.parts['page'][0].update(AddIntoPcb=False, source_attributes={'Convert to PCB': 'no'})
+    host.file = host.file_payload('selected.enet', native_netlist(data))
+    with pytest.raises(ValueError, match='component'):
+        await documents().export_schematic(Workflows(host), {
+            **TARGET, 'artifact_type': 'netlist', 'format': 'JLCEDA', 'scope': 'schematic'})
+    assert not list(host.settings.directory.rglob('*.enet'))
+
+
+@pytest.mark.asyncio
+async def test_placement_uses_complete_inventory_without_manufacturing_or_tab_changes(host):
+    from test_component_placement_flags import descriptor, setup
+    from unittest.mock import AsyncMock
+    with_non_pcb_part(host)
+    host.activate_target = AsyncMock(side_effect=AssertionError('Single-page placement cannot switch tabs'))
+    reader = Workflows(host)
+    workflow, native = setup({})
+    workflow.placement_inventory = reader.placement_inventory
+    workflow.backup = reader.backup
+    target = {key: value for key, value in TARGET.items() if key != 'schematic_id'}
+    with pytest.raises(ValueError, match='already used'):
+        await workflow.component_place({**target, 'components': [descriptor(designator='c3')]})
+    assert not native.instances
+    batch = [descriptor(designator=f'L{i}', x=i * 100) for i in range(1, 16)]
+    result = await workflow.component_place({**target, 'components': batch})
+    assert result['state'] == 'completed' and len(result['created']) == 15
+    assert [row['Designator'] for row in result['created']] == [row['designator'] for row in batch]
+    assert not any('ManufactureData' in path or path.endswith('Component.getAll') for path, _ in host.calls)
+    workflow.netlist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_placement_reads_every_page_in_selected_schematic_and_restores_target(host):
+    with_non_pcb_part(host)
+    host.boards[0]['schematic']['page'].append(page('second', 'P2'))
+    host.sources['second'] = 'R2'
+    refs, source = await Workflows(host).placement_inventory(TARGET)
+    assert refs == {'R1', 'C3', 'R2'} and source and host.active == 'page'
+    host.sources['second'] = 'C3'
+    with pytest.raises(ValueError, match='Duplicate'):
+        await Workflows(host).placement_inventory(TARGET)
+    assert host.active == 'page'
 
 
 @pytest.mark.asyncio

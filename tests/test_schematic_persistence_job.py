@@ -144,6 +144,82 @@ async def test_mcp_save_reopen_uses_a_persistent_job_and_returns_a_verifiable_ba
     assert service.call.writes == ['save', 'close', 'open']
 
 
+async def test_mcp_place_then_save_non_folder_with_existing_non_pcb_part(service, monkeypatch):
+    from unittest.mock import AsyncMock
+    from exiaor_eda_mcp import embedded_devices, schematic_project_evidence
+    from test_component_placement_flags import NativePlacement, descriptor
+
+    placement = NativePlacement({})
+    original = dict(PrimitiveId='c', ComponentType='part', UniqueId='original', Designator='C3',
+                    AddIntoPcb=False, AddIntoBom=False)
+    schematic = dict(uuid='sch', parentProjectUuid='project', page=[{'uuid': 'a'}])
+
+    class Project(Native):
+        async def __call__(self, session, action, p, **kwargs):
+            path, args = p.get('path', ''), p.get('args', [])
+            assert 'ManufactureData' not in path and 'Netlist' not in path
+            if self.service.coordinator.current()['operation'] == 'component.place':
+                assert self.service.coordinator.current()['document_id'] == 'a'
+                if action == 'documents.ready':
+                    return {'current': DOC}
+                if path == 'dmt_SelectControl.getCurrentDocumentInfo':
+                    return dict(uuid='a', parentProjectUuid='project', documentType=1, tabId='a@project')
+            if path == 'sch_SourceDocument.getPersistState':
+                return dict(ok=True, value={'isFolder': False})
+            if action == 'schematic.native' and p['mode'] == 'persist':
+                return dict(document=DOC, persistence=dict(state='not_applicable'))
+            if path == 'dmt_Board.getAllBoardsInfo':
+                return [dict(schematic=schematic)]
+            if path in ('dmt_Schematic.getCurrentSchematicInfo', 'dmt_Schematic.getSchematicInfo'):
+                return schematic
+            if path == 'sys_FileManager.getDocumentSource':
+                return SOURCE + ''.join(json.dumps(dict(type='COMPONENT', id=pid)) + '|'
+                                        for pid in placement.instances)
+            if path == 'sch_PrimitiveComponent.getAllPrimitiveId':
+                return ['c', *placement.instances]
+            if path == 'sch_PrimitiveComponent.get' and isinstance(args[0], list):
+                return [original if k == 'c' else placement.instances[k] for k in args[0]]
+            if path.startswith(('sch_Primitive', 'lib_Device.')):
+                result = await placement.api(p, path, args)
+                if path == 'sch_PrimitiveComponent.create':
+                    placement.instances[result['PrimitiveId']]['Component'] = dict(args[0])
+                return result
+            return await super().__call__(session, action, p, **kwargs)
+
+    service.call = Project(service)
+    service.workflows.inspect_device = placement.inspect
+    service.workflows.finish_visual_write = AsyncMock(return_value={'state': 'clear'})
+    capture = AsyncMock(return_value=dict(all_parts_verified=True, project_export_identity_verified=True))
+    monkeypatch.setattr(embedded_devices, 'capture', capture)
+    compare = AsyncMock(return_value=dict(objects=17, exported_page_digest='1'*64))
+    monkeypatch.setattr(schematic_project_evidence, 'compare_export', compare)
+
+    async def request(settings, op, parameters, **kwargs):
+        return await service.dispatch(op, {**parameters, '_client': OWNER})
+
+    server = create_server(service.settings, request_handler=request)
+    await service.coordinator.claim('host', 'project', 'a', OWNER, 300)
+
+    async def job(tool, **fields):
+        reply = await server.call_tool(tool, {**TARGET, **fields})
+        key = reply.structured_content['job_id']
+        await service.jobs.tasks[key]
+        status = service.jobs.status(key)
+        assert status['state'] == 'finished', status.get('error')
+        return key, status['result']
+
+    key, placed = await job('component_place', components=[
+        descriptor(x=i * 100, designator=f'L{i}') for i in range(1, 16)])
+    assert placed['state'] == 'completed' and len(placed['created']) == 15 and not service.call.writes
+    _, saved = await job('schematic_save_reopen_verify', placement_job_id=key, verification='project_export',
+                         expected_fingerprint=placed['after_fingerprint'], exclusive_editor_control=True)
+    assert saved['placement_receipt_verified'] and saved['placement_ids'] == sorted(placement.instances)
+    assert saved['editor_roundtrip_verified'] and saved['project_export_verified']
+    assert not saved['persistence_verified'] and compare.await_count == 2
+    assert capture.await_args_list[0].kwargs['placed'] == saved['placement_ids']
+    assert service.call.writes == ['save', 'close', 'open']
+
+
 @pytest.mark.parametrize('change', [
     dict(exclusive_editor_control=1), dict(exclusive_editor_control=False),
     dict(expected_fingerprint='wrong'), dict(project_id=''), dict(allow_project_save_all=True),
