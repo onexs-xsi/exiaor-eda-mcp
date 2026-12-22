@@ -271,6 +271,7 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 3. 调用同一个规划工具，使用 `spec={mode:"verify_named_wires", project_id, plan_id}` 只读复核。需要制造网表对照时，分别在规划及复核参数中传入对应图页、指纹的语义快照 `netlist_snapshot_id`，检查 `manufacturing_netlist_verified` 和未参与 PCB 的器件清单。获取新语义快照可能触发原生保存全部文档，须先核对并获准保存范围。转换与复核本身不生成网表。保存重开后另行检查页面和网络。
 4. 如已收到 `source_acknowledged=true` 且源码回读需要检查，使用原调用方和原计划执行第 3 步。工具以原备份重建审核内容，逐项核查默认样式、隐藏关联层级和精确相等的整数坐标。确认 `state=verified`、`outside_envelopes=[]` 和当前指纹后方可另行保存。图像或网表缓存无法单独证明编辑器已刷新。
 5. 对非文件夹单页，先核对 `schematic_save_scope`，获准保存后持有租约调用 `schematic_save_reopen_verify`，选择 `verification="project_export"`，使用当前几何指纹。确认回执中 `editor_roundtrip_verified` 和 `project_export_verified` 都为真。将本次保存任务的 `save_job_id` 加入第 3 步的 `spec`，复核同一窗口的保存前备份和重开后的原生对象。该回执仅证明编辑器往返与项目导出一致，磁盘和远端同步状态仍待独立确认。
+6. 旧版同网接点整理后，如果保存、关闭和重开均已确认，仅在 `checking_readback` 报 `ProofMismatch ... (wire_digest)`，请勿再次执行整理或保存。使用原客户端、原窗口和原计划，按第 3 步传入原 `save_job_id`。检查 `state=verified`、`editor_roundtrip_verified=true`、`outside_envelopes=[]` 以及 `recovered_save_review.current_export_verified=true`。工具会核对线段顺序、引脚和当前导出，原任务仍保留失败状态。旧回执没有记录保存前的原生导线摘要，无法还原其原始字节。
 
 **放置后的首次保存**　`component_place` 成功后读取新指纹。将原放置任务编号作为 `placement_job_id` 传给 `schematic_save_reopen_verify`。保持调用方、窗口、工程和图页一致，检查重开后的器件与引脚、网络校验结果，并单独复核图面告警。请分开使用放置回执和文字修改回执。
 

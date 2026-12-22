@@ -308,6 +308,8 @@ async def verify(service, p, *, mutation=None):
         progress['saved_export_checked'] = True
         progress['saved_export_digest'] = exported['exported_page_digest']
         progress['saved_component_digest'] = parts
+        if embedded and embedded.get('wire_digest'):
+            progress['saved_wire_digest'] = embedded['wire_digest']
     if scope:
         await schematic_save_scope.visit(w, p, siblings, checkpoint)
     owners = schematic_reopen_defaults.attribute_owners(native) if embedded else {}
@@ -348,7 +350,10 @@ async def verify(service, p, *, mutation=None):
             raise ValueError('Reopened components differ from the edited native model')
         if embedded:
             reopened = await check_source()
-            await embedded_devices.recheck(w, p, reopened['source'], embedded)
+            reordered = await embedded_devices.recheck(
+                w, p, reopened['source'], embedded, previous_source=saved['source'])
+            if reordered:
+                readback['verified_wire_permutations'] = reordered
         if scope:
             await schematic_save_scope.visit(w, p, siblings, checkpoint)
         await verify_saved_objects()

@@ -14,6 +14,22 @@ def window_key(service, p):
     return fingerprint([p['session'], peer['instance_id'], p['project_id'], p['document_id']])
 
 
+def _legacy_wire_failure(job, parameters):
+    """Acknowledge only the old, single-page, wire-only failure after a confirmed reopen."""
+    progress = job.get('progress', {})
+    flags = {'save_acknowledged', 'saved_export_checked', 'close_acknowledged', 'closed', 'reopen_acknowledged'}
+    return (progress.get('stage') == 'checking_readback'
+            and job.get('error') == ('ProofMismatch: Embedded device verification failed: '
+                                     'component, pin, wire or project changed (wire_digest)')
+            and set(parameters) == {'session', 'document_id', 'project_id', 'expected_fingerprint',
+                                    'verification', 'exclusive_editor_control'}
+            and parameters['exclusive_editor_control'] is True
+            and set(progress) == flags | {'stage', 'backup_id', 'saved_export_digest', 'saved_component_digest'}
+            and all(progress[k] is True for k in flags)
+            and all(isinstance(progress[k], str) and len(progress[k]) == 64
+                    for k in ('saved_export_digest', 'saved_component_digest')))
+
+
 def _export_review_allowed(job, parameters):
     progress = job.get('progress', {})
     placement = parameters.get('placement_job_id')
@@ -26,6 +42,8 @@ def _export_review_allowed(job, parameters):
             and progress.get('save_acknowledged') is True)
     if not eligible:
         return False
+    if progress.get('stage') == 'checking_readback':
+        return _legacy_wire_failure(job, parameters)
     if progress.get('stage') == 'checking_saved_source':
         fields = {'stage', 'save_acknowledged', 'backup_id'}
         if parameters.get('exclusive_editor_control') is not True:
@@ -48,7 +66,7 @@ def _export_review_allowed(job, parameters):
                      and progress.get('saved_component_digest'))))
 
 
-async def _review_export(w, p, job, parameters, current):
+async def _review_export(w, p, job, parameters, current, *, marker_sample=None):
     """Compare a fresh, in-memory export to both sources without replaying a job."""
     from . import embedded_devices, schematic_export_reload, schematic_live_inventory
     from . import schematic_placement_receipt, schematic_project_evidence as evidence
@@ -56,12 +74,22 @@ async def _review_export(w, p, job, parameters, current):
     from .schematic_reopen import component_digest
 
     progress = job['progress']
+    wire_order = progress['stage'] == 'checking_readback'
+    if wire_order and (not _export_review_allowed(job, parameters)
+                       or not job.get('save_window_digest')
+                       or job['save_window_digest'] != window_key(w.service, p)
+                       or not job.get('owner', {}).get('id')
+                       or job['owner']['id'] != p.get('_client', {}).get('id')
+                       or any(p[k] != job[k] for k in ('session', 'document_id', 'project_id'))):
+        raise ValueError('Wire review requires the original save receipt, caller and window')
     saved = w.store.get(job['backup_id'])
     if (saved['fingerprint'] != parameters['expected_fingerprint']
             or saved['fingerprint'] != content_fingerprint(saved) or saved['document'] != current['document']):
         raise ValueError('Save backup does not match the original reviewed page')
     target = dict(p, verification='project_export', kind='sch')
-    parts = await w.api(target, 'sch_PrimitiveComponent.getAll')
+    if marker_sample is not None and not wire_order:
+        raise ValueError('Marker samples require a wire-order review')
+    parts = marker_sample[0] if marker_sample is not None else await w.api(target, 'sch_PrimitiveComponent.getAll')
     digest = component_digest(parts)
     if progress.get('saved_component_digest', digest) != digest:
         raise ValueError('Native model changed since save')
@@ -79,7 +107,7 @@ async def _review_export(w, p, job, parameters, current):
         raise ValueError('Schematic owner changed after save')
     docs = await evidence.documents(w, target, index, group['uuid'])
     page = docs['SCH_PAGE'][doc]
-    pins, wires = await schematic_live_inventory.sample(w, target, parts)
+    pins, wires = marker_sample[1:] if marker_sample is not None else await schematic_live_inventory.sample(w, target, parts)
     from . import schematic_net_display
     anchored = schematic_net_display.anchored(current['source'], parts, pins, wires) if any(
         c.get('ComponentType') in embedded_devices.MARKERS for c in parts) else ()
@@ -91,7 +119,22 @@ async def _review_export(w, p, job, parameters, current):
             return schematic_export_reload.verify_saved_placement(saved, snapshot, page, parts, placement['placement_ids'])
         return schematic_export_reload.verify_saved_layers(saved, snapshot, page, parts, wires, anchored=anchored)
 
-    if before_close:
+    if wire_order:
+        from . import schematic_pose, schematic_wire_order
+        if (len(group['page']) != 1 or saved['fingerprint'] != current['fingerprint']
+                or current['fingerprint'] != content_fingerprint(current)):
+            raise ValueError('Single-page source changed after the recorded reopen')
+        groups, _ = schematic_wire_order.prior_order(saved['source'], current['source'], wires)
+        schematic_pose._wire_model(current, wires, allow_points=True)
+        schematic_live_inventory.verify(current['source'], doc, parts, pins, wires)
+        projected = evidence.projection(current['source'], page, parts)
+        if (projected != evidence.projection(saved['source'], page, parts)
+                or projected['net_visibility_differences']):
+            raise ValueError('Wire review requires matching export projections and visible labels')
+        proof = dict(objects=projected['objects'], export_digest=projected['exported_page_digest'],
+                     attributes=[], wire_order_review=dict(reordered_wire_ids=groups,
+                                                          original_native_wire_digest_available=False))
+    elif before_close:
         proof = verify_save(current)
     else:
         if 'saved_source_id' in progress:
@@ -111,9 +154,9 @@ async def _review_export(w, p, job, parameters, current):
                                                 track_all=True, export=True)
 
     checked = bindings(current)
-    if placement and (checked != bindings(current, *await schematic_live_inventory.sample(w, target, parts))
-                      or index != await evidence.location(w, target)):
-        raise ValueError('Unstable pins, wires or project during placement review')
+    if (placement or wire_order) and (checked != bindings(current, *await schematic_live_inventory.sample(w, target, parts))
+                                     or index != await evidence.location(w, target)):
+        raise ValueError('Unstable pins, wires or project during export review')
     if (checked != bindings(saved) or (baseline is not saved and checked != bindings(baseline))
             or component_digest(await w.api(target, 'sch_PrimitiveComponent.getAll')) != digest
             or (await w.capture(target))['fingerprint'] != current['fingerprint']):
@@ -126,6 +169,7 @@ async def _review_export(w, p, job, parameters, current):
                 exported_page_digest=proof['export_digest'], objects=proof['objects'],
                 verified_placements=len(proof.get('verified_placements', ())), attributes_checked=len(proof['attributes']),
                 verified_marker_templates=len(proof.get('verified_marker_templates', ())),
+                **({'wire_order_review': proof['wire_order_review']} if wire_order else {}),
                 **({'display_review': proof['display_review']} if proof.get('display_review') else {}),
                 placement_layout_review_required=placement.get('placement_layout_review_required', False),
                 uid_layer_defaults=sum(row['key'] == 'Unique ID' for row in proof['attributes']),

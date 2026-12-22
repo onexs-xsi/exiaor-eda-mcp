@@ -191,6 +191,29 @@ def _saved_input(w, p, saved, page, save_job_id):
     return original
 
 
+async def _review_reopened_wires(w, p, saved, page, status, receipt, *, marker_sample=None):
+    """Independently review an acknowledged legacy save. Never update its result."""
+    from . import schematic_persistence_review as review
+    identity = saved['identity']
+    if ('repair' not in saved['review'] or identity != _identity(w.service, p)
+            or status.get('save_window_digest') != identity['window']
+            or status.get('owner', {}).get('id') != identity['owner']
+            or any(status.get(k) != p[k] for k in ('session', 'project_id', 'document_id'))
+            or not status.get('input_artifact_id') or receipt.get('after_fingerprint') != page['fingerprint']):
+        raise ValueError('Require the original junction plan, save caller and reopened page')
+    params = w.store.get(status['input_artifact_id']).get('parameters', {})
+    if (not review._export_review_allowed(status, params)
+            or status['progress']['stage'] != 'checking_readback'
+            or params['expected_fingerprint'] != page['fingerprint']):
+        raise ValueError('No eligible acknowledged wire-order save receipt')
+    original = w.store.get(status['backup_id'], kind='document-backup')
+    proof = await review._review_export(w, p, status, params, page, marker_sample=marker_sample)
+    joined = {item['retain'] for item in saved['review']['joins']}
+    if not set(proof['wire_order_review']['reordered_wire_ids']) <= joined:
+        raise ValueError('Wire order changed outside the reviewed junctions')
+    return original, proof
+
+
 async def _readback(w, p, saved, plan_id, snapshot_id=None, save_job_id=None):
     if 'repair' in saved['review']:
         p = dict(p, _measure_out=True)
@@ -203,8 +226,17 @@ async def _readback(w, p, saved, plan_id, snapshot_id=None, save_job_id=None):
             raise ValueError('No acknowledged conversion with a backup for this plan')
         backup = w.store.get(receipt['backup_id'], kind='document-backup')
         snapshot = w.store.get(snapshot_id, kind='snapshot') if snapshot_id else None
-        prior = _saved_input(w, p, saved, measured[0], save_job_id) if save_job_id else None
+        prior = recovered = None
+        if save_job_id:
+            status = w.service.jobs.status(save_job_id)
+            if status.get('state') == 'failed':
+                prior, recovered = await _review_reopened_wires(
+                    w, p, saved, measured[0], status, receipt, marker_sample=measured[1:4])
+            else:
+                prior = _saved_input(w, p, saved, measured[0], save_job_id)
         result = await asyncio.to_thread(_verify, saved, measured, backup, snapshot, prior)
+        if recovered:
+            result.update(original_save_state='failed', recovered_save_review=recovered)
         result.update(conversion_job_id=receipt['job_id'], backup_id=receipt['backup_id'], save_job_id=save_job_id)
     except ValueError as exc:
         result = dict(state='needs_review', error=str(exc), after_fingerprint=measured[0]['fingerprint'],

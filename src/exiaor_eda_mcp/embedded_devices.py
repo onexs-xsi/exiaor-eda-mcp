@@ -307,12 +307,25 @@ class ProofMismatch(ValueError):
     """A complete native read disagreed with the original verified evidence."""
 
 
-async def recheck(w, p, source, expected, components=None):
+async def recheck(w, p, source, expected, components=None, *, previous_source=None):
     if components is None:
         components = await w.api(p, 'sch_PrimitiveComponent.getAll')
-    actual = await capture(w, p, source, components, track_all=expected.get('all_parts_verified') is True)
+    full = expected.get('all_parts_verified') is True
+    compare_order = previous_source is not None and full and 'wire_digest' in expected
+    if compare_order:
+        actual, _, wires = await measure(w, p, source, components, track_all=True)
+    else:
+        actual = await capture(w, p, source, components, track_all=full)
     if actual != expected:
         changed = sorted(k for k in expected.keys() | (actual or {}).keys()
                          if not actual or k not in actual or k not in expected or actual[k] != expected[k])
+        if compare_order and changed == ['wire_digest']:
+            from .schematic_wire_order import prior_order
+            try:
+                groups, digest = prior_order(previous_source, source, wires)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ProofMismatch('Reopened wire change is not a verified permutation') from exc
+            if digest == expected['wire_digest']:
+                return groups
         raise ProofMismatch('Embedded device verification failed: component, pin, wire or project changed'
                             f' ({", ".join(changed)})')
