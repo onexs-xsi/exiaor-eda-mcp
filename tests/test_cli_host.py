@@ -11,6 +11,7 @@ import pytest
 from exiaor_eda_mcp import cli_host
 from exiaor_eda_mcp.config import Settings
 from exiaor_eda_mcp.service import Service
+from cli_frames import pack, unpack
 
 
 @pytest.fixture
@@ -41,12 +42,15 @@ async def editor(tmp_path, monkeypatch):
             if fields['code'] == cli_host._CURRENT:
                 return dict(document=fake.document, **getattr(fake, 'observation', {}))
             assert fields['code'] == 'fixed adapter'
-            args = fields['args']
+            args = unpack(fields['args'])
             fake.calls.append(args)
             request = args['request']
-            return dict(id='wrong' if fake.corrupt else request['id'], scope=args['scope'],
-                        action=request['action'], document=fake.document, ok=not fake.error,
-                        error=fake.error, result=['id'])
+            reply = pack(id='wrong' if fake.corrupt else request['id'], scope=args['scope'],
+                         action=request['action'], document=fake.document, ok=not fake.error,
+                         error=fake.error, result=['id'])
+            if getattr(fake, 'bad_hash', False):
+                reply['sha256'] = '0' * 64
+            return reply
 
     monkeypatch.setattr(cli_host, 'EditorClient', Editor)
     try:
@@ -127,9 +131,22 @@ async def test_active_window_reuse_never_redirects_a_write(editor):
     assert not svc.extensions
 
 
-async def test_invalid_receipt_blocks_write_and_never_replays(editor):
+def test_large_unicode_frame_is_lossless_and_strict():
+    text = 'x' * 700000 + '顶部 Ω 🧰 \ufffd \\u90e8'
+    args = {'request': {'parameters': {'args': [text]}}}
+    assert unpack(cli_host._request_frame(args)) == args
+    reply = pack(result={'source': text})
+    assert cli_host._decode_reply(reply) == {'result': {'source': text}}
+    for bad in [dict(reply, base64=reply['base64'] + '!'), dict(reply, base64='wA=='),
+                dict(reply, sha256='0' * 64), {'result': text}]:
+        with pytest.raises(ValueError):
+            cli_host._decode_reply(bad)
+
+
+@pytest.mark.parametrize('fault', ['corrupt', 'bad_hash'])
+async def test_invalid_receipt_blocks_write_and_never_replays(editor, fault):
     svc, fake = editor
-    fake.corrupt = True
+    setattr(fake, fault, True)
     with pytest.raises(TimeoutError, match='not retried'):
         await svc.call('live', 'api.call', WRITE)
     assert svc.store.host_blocks()[0]['write_uncertain']

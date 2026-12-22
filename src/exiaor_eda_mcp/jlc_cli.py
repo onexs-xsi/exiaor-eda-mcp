@@ -5,6 +5,7 @@ All queries are fixed. Target identities travel as JSON data, never as source te
 """
 
 from contextlib import ExitStack
+import base64
 import ctypes
 from dataclasses import dataclass
 import hashlib
@@ -127,7 +128,12 @@ if (document_id) {
   if (!isPage(after) || after.uuid !== document_id || after.tabId !== active.tabId)
     return {...result, read_error:'focus_changed'};
   if (typeof source !== 'string' || !source || source.length > 4194304) throw Error('SOURCE_UNAVAILABLE');
-  result.source = source;
+  // Keep multibyte source characters intact across CLI output boundaries.
+  const bytes = new TextEncoder().encode(source);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  result.source_base64 = btoa(binary);
 }
 return result;
 """
@@ -484,9 +490,13 @@ def inspect_session(session_id: str, project_id: str | None = None, document_id:
             raise JlcCliError("当前工程与指定工程不一致，请重新选择窗口。", "project_mismatch")
         if not active:
             raise JlcCliError(message, state)
-        if document_id != active or not isinstance(data.get("source"), str):
+        if document_id != active or not isinstance(data.get("source_base64"), str):
             raise JlcCliError("活动图页或标签与指定目标不一致，未自动切换。", "page_mismatch")
-        result["evidence"] = _evidence(data["source"], project_id, document_id)
+        try:
+            source = base64.b64decode(data["source_base64"], validate=True).decode("utf-8")
+        except ValueError:
+            raise JlcCliError(_BAD_REPLY) from None
+        result["evidence"] = _evidence(source, project_id, document_id)
     return result
 
 

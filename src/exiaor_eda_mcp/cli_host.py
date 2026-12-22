@@ -1,5 +1,6 @@
 """Authenticated backend to the local signed JLCEDA client, without EDA Link."""
 import asyncio
+import base64
 from contextlib import suppress
 from functools import lru_cache
 import hashlib
@@ -14,7 +15,7 @@ import time
 from uuid import uuid4
 
 from . import __version__, jlc_cli
-from .jlc_stdio import PrivateClient, _require
+from .jlc_stdio import PrivateClient, _object, _require
 
 _CURRENT = jlc_cli._DOCUMENT_PROBE + """
 let doc, proof = false;
@@ -61,6 +62,24 @@ def _document(doc):
              and (doc.get('tab_id') is None or isinstance(doc['tab_id'], str))
              and (doc.get('project_id') is None or isinstance(doc['project_id'], str)))
     return {k: doc.get(k) for k in ('id', 'type', 'tab_id', 'project_id')}
+
+
+def _request_frame(args):
+    # Keep the original UTF-8 size limit. Only ASCII crosses the bridge.
+    text = json.dumps(args, ensure_ascii=False, allow_nan=False)
+    if len(text.encode('utf-8')) > 24 * 1024 * 1024:
+        raise ValueError('CLI 请求超过 24 MiB，未派发。')
+    if not text.isascii():
+        text = json.dumps(args, ensure_ascii=True, allow_nan=False)
+    return {'json': text, 'sha256': hashlib.sha256(text.encode('ascii')).hexdigest()}
+
+
+def _decode_reply(frame):
+    _require(isinstance(frame, dict) and set(frame) == {'base64', 'sha256'}
+             and isinstance(frame['base64'], str))
+    raw = base64.b64decode(frame['base64'], validate=True)
+    _require(hashlib.sha256(raw).hexdigest() == frame['sha256'])
+    return _object(raw.decode('utf-8'))
 
 
 class EditorClient(PrivateClient):
@@ -134,8 +153,7 @@ class EditorClient(PrivateClient):
         args = dict(request=request, project=project, tab=tab, scope=scope, version=__version__)
         if stalled_read:
             args['stalledRead'] = stalled_read
-        if len(json.dumps(args, ensure_ascii=False, allow_nan=False).encode()) > 24 * 1024 * 1024:
-            raise ValueError('CLI 请求超过 24 MiB，未派发。')
+        frame = _request_frame(args)
         code = adapter_source()
         self._check()
         ms = int(min(timeout, self.deadline - time.monotonic()) * 1000) - 250
@@ -143,7 +161,7 @@ class EditorClient(PrivateClient):
             raise ValueError('CLI 调用准备超时，未派发。')
         guard()
         try:
-            reply = self._call('invoke', dict(session=sid, code=code, args=args, timeout=ms))
+            reply = _decode_reply(self._call('invoke', dict(session=sid, code=code, args=frame, timeout=ms)))
             _require(isinstance(reply, dict) and reply.get('id') == request['id']
                      and reply.get('scope') == scope and reply.get('action') == request['action']
                      and type(reply.get('ok')) is bool and 'document' in reply

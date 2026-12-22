@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from dataclasses import replace
+import base64
 import hashlib
 import json
 import os
@@ -56,10 +57,14 @@ def _source(page="page", stamp=1):
                       '{"type":"WIRE"}||{}'])
 
 
+def _encoded(source):
+    return base64.b64encode(source.encode()).decode('ascii')
+
+
 def _inspection():
     return {"project": {"id": "project", "name": "Demo"}, "active_document_id": "page",
             "schematics": [{"id": "schema", "name": "Demo", "pages": [{"id": "page", "name": "P1"}]}],
-            "source": _source()}
+            "source_base64": _encoded(_source())}
 
 
 def _reply(command, **window):
@@ -225,24 +230,29 @@ def test_query_is_fixed_and_only_scoped_read_returns_evidence(monkeypatch):
     for unsafe in ("openDocument", "activateDocument", "getNetlist", "save", "eval("):
         assert unsafe not in cli._INSPECT
     listing = cli.inspect_session("s1")
-    assert "source" not in listing and "evidence" not in listing
+    assert not {"source", "source_base64", "evidence"}.intersection(listing)
     assert listing["schematics"] == data["schematics"]
     evidence = cli.inspect_session("s1", "project", "page")["evidence"]
     assert evidence["record_types"] == {"COMPONENT": 1, "WIRE": 1}
     assert evidence["records"] == 4
-    assert evidence["sha256"] == hashlib.sha256(data["source"].encode()).hexdigest()
+    assert evidence["sha256"] == hashlib.sha256(_source().encode()).hexdigest()
     assert "private" not in json.dumps(evidence).lower()
     assert calls == [{"project_id": None, "document_id": None}, {"project_id": "project", "document_id": "page"}]
-    data["source"] = _source(stamp=2)
+    data["source_base64"] = _encoded(_source(stamp=2))
     next_read = cli.inspect_session("s1", "project", "page")["evidence"]
     assert evidence["body_sha256"] == next_read["body_sha256"]
     assert evidence["sha256"] != next_read["sha256"]
+    text = _source().replace('private', '顶部 🧰' * 20000)
+    data['source_base64'] = _encoded(text)
+    assert cli.inspect_session('s1', 'project', 'page')['evidence']['sha256'] == hashlib.sha256(text.encode()).hexdigest()
 
 
 @pytest.mark.parametrize("patch", [
     {"active_document_id": "other"}, {"project": None}, {"project": {"id": "other"}}, {"schematics": []},
-    {"source": None}, {"source": _source("other")}, {"source": _source().replace("SCH_PAGE", "PCB")},
-    {"source": _source() + "|\n" + _source()}, {"source": "private malformed source"},
+    {"source_base64": None}, {"source_base64": _encoded(_source("other"))},
+    {"source_base64": _encoded(_source().replace("SCH_PAGE", "PCB"))},
+    {"source_base64": _encoded(_source() + "|\n" + _source())}, {"source_base64": _encoded("private malformed source")},
+    {"source_base64": "@"}, {"source_base64": "wA=="},
 ])
 def test_focus_or_source_mismatch_is_an_error(monkeypatch, patch):
     monkeypatch.setattr(cli, "_discover", lambda **kw: cli._Installation(Path("signed"), "4.1.126"))

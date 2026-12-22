@@ -1,5 +1,7 @@
 /* Command-space entry. No extension bootstrap, pairing, menu, socket or timers
  * that outlive a command. Each request is data supplied by the local service. */
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { dispatchAction, isReadOnlyRequest, SUPPORTED_ACTIONS } from './runtime/action-router';
 import { Data, Request } from './runtime/context';
 import { createCommandContext, newState, State } from './runtime/command-context';
@@ -13,7 +15,22 @@ type Input = {
   stalledRead?: string;
 };
 
-export async function run(input: Input) {
+// The official bridge can replace multibyte characters in a large JSON
+// message while leaving the JSON valid. Verify before dispatch and encode
+// the whole response here, including nested source strings and errors.
+export async function run(frame: { json: string; sha256: string }) {
+  if (typeof frame?.json !== 'string' || /[^\x00-\x7f]/.test(frame.json)
+      || bytesToHex(sha256(utf8ToBytes(frame.json))) !== frame.sha256)
+    throw Error('Invalid CLI request frame');
+  const outcome = await dispatch(JSON.parse(frame.json));
+  const bytes = utf8ToBytes(JSON.stringify(outcome));
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return { base64: btoa(binary), sha256: bytesToHex(sha256(bytes)) };
+}
+
+async function dispatch(input: Input) {
   const { request, version, scope, tab } = input;
   if (!SUPPORTED_ACTIONS.includes(request.action) || !/^[a-f0-9]{32}$/.test(request.id)
       || !/^[a-f0-9]{64}$/.test(scope)) throw Error('Invalid native action');

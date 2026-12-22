@@ -11,6 +11,7 @@ from exiaor_eda_mcp.config import Settings
 from exiaor_eda_mcp.service import Service
 from exiaor_eda_mcp import cli_host
 from exiaor_eda_mcp.transport import request
+from cli_frames import pack, unpack
 
 
 @pytest.mark.asyncio
@@ -40,7 +41,7 @@ async def test_stdio_service_cli(tmp_path, monkeypatch):
             if fields['code'] == cli_host._CURRENT:
                 return {'document': doc}
             assert fields['code'] == 'fixed'
-            args = fields['args']
+            args = unpack(fields['args'])
             message = args['request']
             assert message['parameters']['document_id'] == doc['id']
             if message['action'] == 'documents.ready':
@@ -51,7 +52,7 @@ async def test_stdio_service_cli(tmp_path, monkeypatch):
                     {'path': 'sch_Drc.check', 'available': True, 'implementation': 'native'}]}
             else:
                 result = '{"type":"COMPONENT","id":"R1"}||{"positionX":10,"positionY":20}|'
-            return dict(id=message['id'], action=message['action'], scope=args['scope'],
+            return pack(id=message['id'], action=message['action'], scope=args['scope'],
                         ok=True, result=result, document=doc)
 
     monkeypatch.setattr(cli_host, 'EditorClient', Editor)

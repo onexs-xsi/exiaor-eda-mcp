@@ -8,7 +8,7 @@ export async function cliBundle() {
     absWorkingDir: fileURLToPath(new URL('.', import.meta.url)),
     entryPoints: ['src/cli-host.ts'],
     bundle: true, write: false, platform: 'browser', format: 'iife',
-    globalName: 'ExiaorHost', target: 'es2022', minify: true, charset: 'utf8', metafile: true,
+    globalName: 'ExiaorHost', target: 'es2022', minify: true, charset: 'ascii', metafile: true,
     footer: {js: 'return await ExiaorHost.run(__CLI__.args);'},
   });
   const inputs = Object.keys(output.metafile.inputs).map(key => key.replaceAll('\\', '/'));

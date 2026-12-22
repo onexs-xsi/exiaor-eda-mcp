@@ -25,9 +25,10 @@ export async function replacementSource(ctx: RuntimeContext, p: Data, before: Da
   const properties = record(JSON.parse(firstLine.slice(separator + 2, -1)), 'DOCHEAD properties');
   const { client, updateTime, version, ...retained } = properties;
   if (header.type !== 'DOCHEAD' || properties.uuid !== p.document_id ||
-      bytesToHex(sha256(utf8ToBytes(source.slice(lineEnd + 1)))) !== p.source_body_sha256 ||
       stableValue({ header, properties: retained }, true) !== stableValue(p.source_head, true))
-    throw new Error('Replacement source differs from the backed-up page');
+    throw new Error('Replacement source differs from the backed-up page (DOCHEAD)');
+  if (bytesToHex(sha256(utf8ToBytes(source.slice(lineEnd + 1)))) !== p.source_body_sha256)
+    throw new Error('Replacement source differs from the backed-up page (body SHA-256)');
   const current = await ctx.currentDocument();
   if (!ctx.isRunning() || ctx.getGeneration() !== epoch || stableValue(current) !== stableValue(before))
     throw new Error('Replacement target changed before the native write');

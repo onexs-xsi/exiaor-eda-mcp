@@ -57,7 +57,7 @@ assert.match(stale.error,/backed-up page/);
 returnedSource=nativeSource({customField:'changed'});
 const staleHead = await execute('changed-head','schematic.component.replace',params);
 assert.equal(staleHead.ok,false);
-assert.match(staleHead.error,/backed-up page/);
+assert.match(staleHead.error,/backed-up page \(DOCHEAD\)/);
 returnedSource=source;
 switchOnRead=true;
 const switched = await execute('switched','schematic.component.replace',params);
@@ -76,4 +76,23 @@ const valid = await execute('valid','schematic.component.replace',params);
 assert.equal(valid.ok,true,valid.error);
 assert.equal(valid.result.value.primitiveId,'replacement');
 assert.deepEqual(changes,[{projectId:'project',schematicName:'Test Schematic',pageName:'Test Page',primitiveId:'instance',libraryUuid:'library',name:'part'}]);
-console.log('PASS: guarded native replacement requires the exact schematic, component identity and backup hash, and calls the official writer only once.');
+
+// Large native text containing literal escape sequences, non-BMP characters
+// and a genuine replacement character must round-trip without normalization.
+const text = 'a'.repeat(700000) + '顶部 Ω 🧰 \uFFFD \\u90e8';
+const largeBody = body + '{"type":"TEXT","id":"note"}||' + JSON.stringify({text});
+returnedSource = nativeSource({}, largeBody);
+const captured = await request('api.call', {document_id:'sheet',path:'sys_FileManager.getDocumentSource',args:[]});
+assert.equal(captured.result, returnedSource);
+const exact = {...params, new_device_name:'卧插 🧰',
+  source_body_sha256:createHash('sha256').update(captured.result.slice(captured.result.indexOf('\n') + 1)).digest('hex')};
+returnedSource = returnedSource.replace('部', '\uFFFD'.repeat(3));
+const damaged = await request('schematic.component.replace',exact);
+assert.match(damaged.error, /backed-up page \(body SHA-256\)/);
+assert.equal(changes.length, 1);
+returnedSource = captured.result;
+const accepted = await request('schematic.component.replace',exact);
+assert.equal(accepted.ok, true, accepted.error);
+assert.equal(changes.length, 2);
+assert.equal(changes[1].name, exact.new_device_name);
+console.log('PASS: exact large Unicode source and target name, stale backup rejected before native replacement.');

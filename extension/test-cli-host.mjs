@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
+import {frame, unframe} from './test-host.mjs';
 
 const js = execFileSync(process.execPath, [fileURLToPath(new URL('./build-cli.mjs', import.meta.url))], {encoding:'utf8'});
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-const run = new AsyncFunction('eda', '__CLI__', js);
+const invokeAdapter = new AsyncFunction('eda', '__CLI__', js);
+const run = async (eda, {args}) => unframe(await invokeAdapter(eda, {args:frame(args)}));
 let reads = 0;
 const current = {uuid:'page', tabId:'tab', documentType:1, parentProjectUuid:'project'};
 const eda = {
@@ -18,6 +20,10 @@ const input = () => ({args: {
     parameters:{document_id:'page', path:'sch_SelectControl.getAllSelectedPrimitives_PrimitiveId', args:[]} },
 }});
 const first = input();
+const corrupted = frame(first.args);
+corrupted.json += ' ';
+await assert.rejects(invokeAdapter(eda, {args:corrupted}), /Invalid CLI request frame/);
+assert.equal(reads, 0);
 const outcome = await run(eda, first);
 assert.equal(outcome.ok, true, outcome.error);
 assert.deepEqual(outcome.result, ['part']);

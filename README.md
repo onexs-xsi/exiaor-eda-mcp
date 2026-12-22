@@ -23,6 +23,8 @@
 
 工作台显示当前图纸、任务进度和操作结果。替换器件时，工具会从编辑器读回实际连接，逐项比对替换计划。
 
+若旧版在换料时提示 `Replacement source differs from the backed-up page`，先核对原任务的每项回执、当前器件和图页。旧版读取大图页时可能把中文字符读成多个替换字符，修正传输后同一页的快照指纹可能变化。确认图纸无误后，用新版重新获取 `schematic_snapshot(include_semantics=False)` 并调用 `schematic_component_replace_plan`。保留旧回执，不要重放原任务。
+
 > 本文说明当前源码的使用方法。使用已发布的安装包时，请查阅对应版本标签下的说明。
 
 ## 让 AI 安装
