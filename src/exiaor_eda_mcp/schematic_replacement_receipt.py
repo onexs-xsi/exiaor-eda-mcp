@@ -118,25 +118,46 @@ def validate(service, p, edited, native):
     return evidence, pairs
 
 
-async def check_switches(w, p, page, pairs):
-    from . import switch_replacement
+def _switch_pins(page, pairs, all_pins):
     from .schematic_replacement import _pin_positions, _verify_nc_records
     proofs = {key:row['switch'] for key,row in pairs.items() if 'switch' in row}
-    if not proofs:
-        return
-    context = await w.native_measurements(p, page, include_boxes=False)
     for key, proof in proofs.items():
-        pins = context['all_component_pins'][key]
+        pins = all_pins[key]
         if _pin_positions(pins, 'PinNumber', ('X','Y')) != pairs[key]['positions']:
             raise ValueError('Reviewed switch anchors changed before or after save')
         _verify_nc_records(page, pairs[key]['positions'], proof['target_nc'],
                            {row['PinNumber']:row['PrimitiveId'] for row in pins})
+    return proofs
+
+
+async def check_switches(w, p, page, pairs):
+    from . import switch_replacement
+    if not any('switch' in row for row in pairs.values()):
+        return
+    context = await w.native_measurements(p, page, include_boxes=False)
+    proofs = _switch_pins(page, pairs, context['all_component_pins'])
     await switch_replacement.check_networks(w, p, page, context, proofs, replaced=True)
+
+
+def check_reopened_switches(current, stored, pairs, parts, pins, wires):
+    """Use the exact independent sample already bound to the reviewed export."""
+    from . import marker_conversion, switch_replacement
+    _verify_stored(stored, parts, pairs)
+    proofs = _switch_pins(current, pairs, pins)
+    if not proofs or proofs.keys() != pairs.keys():
+        raise ValueError('Require an all-switch receipt')
+    model = marker_conversion.model(current, parts, pins, wires)
+    for key, proof in proofs.items():
+        switch_replacement.verify_model(model, key, proof, replaced=True)
 
 
 async def check_disk(w, p, group, parts, pairs):
     from . import schematic_project_evidence as evidence
     page = await evidence.page(w, p, group)
+    _verify_stored(page, parts, pairs)
+
+
+def _verify_stored(page, parts, pairs):
     gone = {row['original_id'] for row in pairs.values()} - pairs.keys()
     if (set(page.get('COMPONENT', {})) != {part['PrimitiveId'] for part in parts}
             or any(a.get('parentId') in gone for a in page.get('ATTR', {}).values())):

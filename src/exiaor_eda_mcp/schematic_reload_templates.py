@@ -18,6 +18,47 @@ _TEMPLATES = {
 }
 
 
+_SWITCH_FIELDS = (
+    'Add into BOM', 'Convert to PCB', 'Device', 'Footprint', 'PCB Layer', 'Symbol', 'Designator',
+    'Unique ID', 'LCSC Part Name', 'Supplier Part', 'Manufacturer', 'Manufacturer Part', 'Supplier Footprint',
+    'JLCPCB Part Class', 'Datasheet', 'Supplier', '3D Model', '3D Model Title', '3D Model Transform',
+    'Circuit', 'Actuator Style', 'Operating Force', 'Mounting Type', 'Length', 'Width', 'Switch Height',
+    'with Bracket', 'Contact Current', 'Voltage Rating', 'Actuator/Cap Color', 'With Lamp', 'IP Rating',
+    'Termination Style', 'Life', 'Operating Temperature', 'Name', 'Description', 'Reuse Block', 'Group ID', 'Channel ID',
+)
+_SWITCH_EMPTY_LAYERS = {
+    'Footprint': -1, '3D Model': 17, '3D Model Title': 18, '3D Model Transform': 19,
+    'Reuse Block': 38, 'Group ID': 39, 'Channel ID': 40,
+}
+
+
+def switch_layers(fields, exported, part, uid):
+    """Match the complete C2826937 template, including seven empty values in the archive."""
+    from .switch_replacement import TARGET
+    from .schematic_export_reload import _verified_uid
+    if (not uid or not _verified_uid(part, uid) or set(fields) != set(_SWITCH_FIELDS)
+            or (part.get('Component') or {}).get('name') != TARGET or part.get('ManufacturerId') != TARGET
+            or fields['Supplier Part'][0].get('value') != 'C2826937'
+            or fields['Manufacturer Part'][0].get('value') != TARGET):
+        raise ValueError('Unknown switch template or receipt')
+    for layer, key in enumerate(_SWITCH_FIELDS, 12):
+        a, b = fields[key]
+        stored = exported[key]
+        # V4 keeps layers 12..18 and reverses 19..51. Only the archive uses
+        # separate library layer indices for these seven empty, hidden fields.
+        after = layer if layer < 19 else 70 - layer
+        original = _SWITCH_EMPTY_LAYERS.get(key, layer)
+        if (a.get('zIndex') != layer or b.get('zIndex') != after or stored.get('zIndex') != original
+                or any(type(row.get('zIndex')) is not int for row in (a,b,stored))
+                or fingerprint(dict(a, zIndex=original)) != fingerprint(stored)
+                or fingerprint(dict(a, zIndex=after, **({'strikeout':False} if layer <= 19 else {}))) != fingerprint(b)):
+            raise ValueError('Switch source, reload and export do not match the complete layer template')
+        if key in _SWITCH_EMPTY_LAYERS and any(a.get(k, False) is not None for k in (
+                'value', 'x', 'y', 'rotation', 'keyVisible', 'valueVisible')):
+            raise ValueError('Expected a hidden empty switch attribute')
+    return _SWITCH_EMPTY_LAYERS.keys()
+
+
 def marker(owner, fields, old, new, page, part):
     ref, symbol = part.get('Component') or {}, part.get('Symbol') or {}
     name = ref.get('name')

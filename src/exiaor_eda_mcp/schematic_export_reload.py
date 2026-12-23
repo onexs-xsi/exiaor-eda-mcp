@@ -269,6 +269,7 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
     if added:
         links, display = templates.wire_changes(saved, current, page, components, sample, old, new, added)
     fields, nets = defaultdict(dict), defaultdict(list)
+    stored_fields, checked_layers = defaultdict(dict), {}
     markers = {k for k, c in native.items() if c.get('ComponentType') in ('netflag', 'netport')
                and ('COMPONENT', k) in old and old['COMPONENT', k] != new['COMPONENT', k]}
     for (kind, aid), a in old.items():
@@ -279,6 +280,8 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
             if not key or key in fields[owner]:
                 raise ValueError('Ambiguous placed attribute identity')
             fields[owner][key] = (a, new['ATTR', aid])
+            if owner in switch_uids:
+                stored_fields[owner][key] = page['ATTR'][aid]
         if key == 'NET':
             nets[owner].append(aid)
 
@@ -306,6 +309,12 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
         if 'strikeout' not in a and b.get('strikeout') is False:
             del base['strikeout']
         stored = page['ATTR'][aid]
+        if owner in switch_uids and not _stored_layer(a, stored, placement=True, switch_uid=switch_uids[owner]):
+            if owner not in checked_layers:
+                checked_layers[owner] = templates.switch_layers(
+                    fields[owner], stored_fields[owner], native[owner], switch_uids[owner])
+            if key in checked_layers[owner]:
+                stored = dict(stored, zIndex=before)
         if (owner in markers and key == 'Relevance' and before == 0
                 and 'zIndex' in stored and stored['zIndex'] is None):
             stored = dict(stored, zIndex=0)
@@ -336,6 +345,7 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
     if not changes or markers != checked_markers or content_fingerprint(clean) != saved['fingerprint']:
         raise ValueError('Reopened source differs from the saved source')
     return dict(saved_fingerprint=saved['fingerprint'], attributes=changes, verified_placements=sorted(checked),
+                **({'verified_switch_templates': sorted(checked_layers)} if checked_layers else {}),
                 **({'verified_marker_templates': sorted(checked_markers)} if checked_markers else {}),
                 **({'display_review': display, 'reopened_export': observed} if display else {}),
                 export_digest=expected['exported_page_digest'], objects=expected['objects'])

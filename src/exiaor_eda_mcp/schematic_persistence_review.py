@@ -30,18 +30,42 @@ def _legacy_wire_failure(job, parameters):
                     for k in ('saved_export_digest', 'saved_component_digest')))
 
 
+def _switch_reload_failure(job, parameters):
+    """Only a completed switch save/close/open with a retained pre-close export."""
+    progress = job.get('progress', {})
+    flags = {'save_acknowledged', 'saved_export_checked', 'close_acknowledged', 'closed',
+             'reopen_acknowledged', 'replacement_receipt_verified'}
+    fields = {'stage', 'backup_id', 'saved_export_digest', 'saved_component_digest', 'saved_wire_digest',
+              'replacement_job_id', 'edit_backup_id', 'replacement_ids', 'verified_switch_ids'}
+    if 'previous_switch_job_id' in progress:
+        fields.update({'previous_switch_job_id', 'previous_switch_backup_id'})
+        flags.add('previous_switch_verified')
+    return (parameters.get('exclusive_editor_control') is True
+            and set(parameters) == {'session', 'document_id', 'project_id', 'expected_fingerprint',
+                                    'verification', 'exclusive_editor_control', 'replacement_job_id'}
+            and job.get('error') == 'ValueError: Unconfirmed attribute change in project export'
+            and progress.get('stage') == 'reading_reopened_page' and set(progress) == fields | flags
+            and all(progress[k] is True for k in flags)
+            and progress['replacement_job_id'] == parameters['replacement_job_id']
+            and bool(progress['verified_switch_ids']) and progress['verified_switch_ids'] == progress['replacement_ids']
+            and all(isinstance(progress[k], str) and len(progress[k]) == 64
+                    for k in ('saved_export_digest', 'saved_component_digest', 'saved_wire_digest')))
+
+
 def _export_review_allowed(job, parameters):
     progress = job.get('progress', {})
     placement = parameters.get('placement_job_id')
     eligible = (job.get('operation') == 'schematic.save_reopen_verify' and job.get('state') == 'failed'
             and parameters.get('verification') == 'project_export'
-            and not any(parameters.get(k) for k in ('replacement_job_id', 'text_patch_job_id',
+            and not any(parameters.get(k) for k in ('text_patch_job_id',
                                                     'allow_schematic_save_all', 'scope_id', 'sibling_fingerprints'))
             and all(parameters.get(k) == job.get(k) for k in ('session', 'project_id', 'document_id'))
             and job.get('backup_id') and progress.get('backup_id') == job['backup_id']
             and progress.get('save_acknowledged') is True)
     if not eligible:
         return False
+    if parameters.get('replacement_job_id'):
+        return _switch_reload_failure(job, parameters)
     if progress.get('stage') == 'checking_readback':
         return _legacy_wire_failure(job, parameters)
     if progress.get('stage') == 'checking_saved_source':
@@ -75,13 +99,14 @@ async def _review_export(w, p, job, parameters, current, *, marker_sample=None):
 
     progress = job['progress']
     wire_order = progress['stage'] == 'checking_readback'
-    if wire_order and (not _export_review_allowed(job, parameters)
+    replacement = parameters.get('replacement_job_id')
+    if (wire_order or replacement) and (not _export_review_allowed(job, parameters)
                        or not job.get('save_window_digest')
                        or job['save_window_digest'] != window_key(w.service, p)
                        or not job.get('owner', {}).get('id')
                        or job['owner']['id'] != p.get('_client', {}).get('id')
                        or any(p[k] != job[k] for k in ('session', 'document_id', 'project_id'))):
-        raise ValueError('Wire review requires the original save receipt, caller and window')
+        raise ValueError('Review requires the original save receipt, caller and window')
     saved = w.store.get(job['backup_id'])
     if (saved['fingerprint'] != parameters['expected_fingerprint']
             or saved['fingerprint'] != content_fingerprint(saved) or saved['document'] != current['document']):
@@ -94,6 +119,18 @@ async def _review_export(w, p, job, parameters, current, *, marker_sample=None):
     if progress.get('saved_component_digest', digest) != digest:
         raise ValueError('Native model changed since save')
     placement = {}
+    switch_uids, replacement_proof = {}, {}
+    if replacement:
+        from . import schematic_replacement_receipt as receipt
+        replacement_proof, pairs = receipt.validate(
+            w.service, dict(target, replacement_job_id=replacement), saved, parts)
+        if (not replacement_proof.get('verified_switch_ids')
+                or any(progress.get(k) != v for k,v in replacement_proof.items())
+                or set(pairs) != set(progress['verified_switch_ids'])
+                or progress.get('previous_switch_job_id') != replacement_proof.get('previous_switch_job_id')
+                or current['fingerprint'] != content_fingerprint(current)):
+            raise ValueError('Switch replacement chain differs from the saved job')
+        switch_uids = {key:pair['attributes']['Unique ID'] for key,pair in pairs.items()}
     if parameters.get('placement_job_id'):
         placement = schematic_placement_receipt.validate(
             w.service, dict(target, placement_job_id=parameters['placement_job_id']), saved, parts)
@@ -143,8 +180,10 @@ async def _review_export(w, p, job, parameters, current, *, marker_sample=None):
                 raise ValueError('Saved source no longer matches the job')
             verify_save(baseline)
         ids = set(placement.get('placement_ids', ()))
-        ids.update(schematic_placement_receipt.pending_reload_ids(w.service, target, baseline, parts))
+        if not replacement:
+            ids.update(schematic_placement_receipt.pending_reload_ids(w.service, target, baseline, parts))
         proof = schematic_export_reload.verify(baseline, current, page, parts, ids, anchored=anchored,
+                                               **({'switch_uids':switch_uids} if replacement else {}),
                                                sample=(pins, wires))
     if progress.get('saved_export_digest', proof['export_digest']) != proof['export_digest']:
         raise ValueError('Project export no longer matches the recorded export')
@@ -154,7 +193,14 @@ async def _review_export(w, p, job, parameters, current, *, marker_sample=None):
                                                 track_all=True, export=True)
 
     checked = bindings(current)
-    if (placement or wire_order) and (checked != bindings(current, *await schematic_live_inventory.sample(w, target, parts))
+    if replacement:
+        if (proof.get('verified_switch_templates') != sorted(pairs)
+                or checked['wire_digest'] != progress['saved_wire_digest']
+                or proof.get('display_review')
+                or any(item['parent_id'] not in pairs for item in proof['attributes'])):
+            raise ValueError('Unexpected change outside the verified switch templates')
+        receipt.check_reopened_switches(current, page, pairs, parts, pins, wires)
+    if (placement or wire_order or replacement) and (checked != bindings(current, *await schematic_live_inventory.sample(w, target, parts))
                                      or index != await evidence.location(w, target)):
         raise ValueError('Unstable pins, wires or project during export review')
     if (checked != bindings(saved) or (baseline is not saved and checked != bindings(baseline))
@@ -169,6 +215,9 @@ async def _review_export(w, p, job, parameters, current, *, marker_sample=None):
                 exported_page_digest=proof['export_digest'], objects=proof['objects'],
                 verified_placements=len(proof.get('verified_placements', ())), attributes_checked=len(proof['attributes']),
                 verified_marker_templates=len(proof.get('verified_marker_templates', ())),
+                **({**replacement_proof, 'verified_switch_templates':proof['verified_switch_templates'],
+                    'switch_contacts_verified':True, 'replacement_in_export_verified':True,
+                    'saved_wire_digest_verified':True} if replacement else {}),
                 **({'wire_order_review': proof['wire_order_review']} if wire_order else {}),
                 **({'display_review': proof['display_review']} if proof.get('display_review') else {}),
                 placement_layout_review_required=placement.get('placement_layout_review_required', False),
