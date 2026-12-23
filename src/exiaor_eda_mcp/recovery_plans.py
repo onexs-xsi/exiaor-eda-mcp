@@ -243,7 +243,14 @@ async def recovery_plan(w, p):
             if acknowledged:
                 output['completed_steps'].append(_entry(name, 'Recorded at the original job boundary',
                                                        evidence_scope='persisted_receipt_only'))
-        if (review.get('export_review') or {}).get('current_export_verified'):
+        if (review.get('transform_review') or {}).get('state') == 'verified_unsaved':
+            output['current_state_verified'] = True
+            output['completed_steps'].append(_entry('schematic.transform',
+                'Original marker and lead match the active source, native contacts and current export. Do not replay.',
+                evidence_scope='read_only_unsaved_transform'))
+            output['unknown_steps'].append(_entry('schematic.persistence',
+                'No save or reopen acknowledged. Review the page before a separate save-only verification.'))
+        elif (review.get('export_review') or {}).get('current_export_verified'):
             output['completed_steps'].append(_entry('schematic.current_export',
                 'Fresh native model and project export agree with the reviewed and current page sources',
                 evidence_scope='read_only_current_export'))

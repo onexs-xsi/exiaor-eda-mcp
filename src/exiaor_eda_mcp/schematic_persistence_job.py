@@ -390,7 +390,7 @@ async def verify(service, p, *, mutation=None):
         if save_defaults:
             result.update(save_defaults=save_defaults, saved_fingerprint=progress['saved_fingerprint'],
                           saved_source_id=progress['saved_source_id'])
-        for key in ('verified_marker_caches', 'verified_frame_caches', 'net_visibility_differences'):
+        for key in ('verified_marker_caches', 'verified_frame_caches', 'net_visibility_differences', 'source_defaults'):
             if progress.get(key):
                 result[key] = progress[key]
         if export:

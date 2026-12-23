@@ -240,7 +240,8 @@ def _default_style(a, b, native, old, page):
         return (key in {'Device', 'Symbol', 'Designator', 'Name', 'Unique ID', 'Footprint',
                         'Convert to PCB', 'Add into BOM'}
                 and bool(re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', part.get('UniqueId') or '')))
-    if (kind, ref.get('name')) not in {('netflag', 'Ground-GND'), ('netport', 'Netport-IN')}:
+    if (kind, ref.get('name')) not in {('netflag', 'Ground-GND'), ('netport', 'Netport-IN'),
+                                      ('netport', 'Netport-OUT')}:
         return False
     values = {'Name': part.get('Net'), 'Symbol': (part.get('Symbol') or {}).get('uuid'), 'Relevance': '[]'}
     if kind == 'netflag' and part.get('Net') == 'GND':
@@ -272,6 +273,13 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
     stored_fields, checked_layers = defaultdict(dict), {}
     markers = {k for k, c in native.items() if c.get('ComponentType') in ('netflag', 'netport')
                and ('COMPONENT', k) in old and old['COMPONENT', k] != new['COMPONENT', k]}
+    # A source edit may have populated DeviceName *before* the first save.
+    # Even without a component delta require the entire known layer template.
+    for (kind, aid), a in old.items():
+        owner = a.get('parentId')
+        if (kind == 'ATTR' and native.get(owner, {}).get('ComponentType') in ('netflag','netport')
+                and a.get('zIndex') != new[kind, aid].get('zIndex')):
+            markers.add(owner)
     for (kind, aid), a in old.items():
         if kind != 'ATTR':
             continue

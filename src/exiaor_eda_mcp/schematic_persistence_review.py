@@ -289,7 +289,13 @@ async def observe(w, p, job, parameters):
             observed = current['fingerprint']
         if await inventory() != 'active':
             return dict(result, observation='target_changed')
-        if _export_review_allowed(job, parameters):
+        from . import schematic_transform_review
+        if schematic_transform_review.eligible(job, parameters):
+            proof = await schematic_transform_review.review(w, p, job, parameters, current)
+            if await inventory() != 'active':
+                return dict(result, observation='target_changed')
+            result['transform_review'] = proof
+        elif _export_review_allowed(job, parameters):
             proof = await _review_export(w, p, job, parameters, current)
             if await inventory() != 'active':
                 return dict(result, observation='target_changed')

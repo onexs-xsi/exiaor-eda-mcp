@@ -66,6 +66,7 @@ def marker(owner, fields, old, new, page, part):
     ground = name == 'Ground-GND'
     net = part.get('Net')
     prior, live = old['COMPONENT', owner], new['COMPONENT', owner]
+    cached = _device_cache(prior, ref)
     if (not template or set(template) != set(fields)
             or part.get('ComponentType') != ('netflag' if ground else 'netport')
             or not net or net != part.get('Name') or (ground and net != 'GND')
@@ -73,10 +74,11 @@ def marker(owner, fields, old, new, page, part):
             or not symbol.get('uuid') or not part.get('SubPartName')
             or prior.get('partId') != part['SubPartName'] or not _device_cache(live, ref)
             or fingerprint(prior) != fingerprint(page['COMPONENT'][owner])
-            or (prior.get('attrs') or {}).get('DeviceName') is not None
-            or fingerprint(dict(live, attrs={**live['attrs'], 'DeviceName': None})) != fingerprint(prior)):
+            or (cached and fingerprint(live) != fingerprint(prior))
+            or (not cached and ((prior.get('attrs') or {}).get('DeviceName') is not None
+                or fingerprint(dict(live, attrs={**live['attrs'], 'DeviceName': None})) != fingerprint(prior)))):
         raise ValueError('Reopened network template identity changed')
-    values = {'Name': net, 'Device': ref['uuid'], 'Symbol': symbol['uuid'],
+    values = {'Name': net, 'Device': '' if cached else ref['uuid'], 'Symbol': symbol['uuid'],
               'Global Net Name': 'GND', 'Relevance': '[]'}
     for key, (a, b) in fields.items():
         start, end = template[key]

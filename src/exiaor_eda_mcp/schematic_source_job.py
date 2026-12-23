@@ -3,7 +3,7 @@ import re
 
 from . import embedded_devices, schematic_persistence_job, schematic_project_evidence, source_handoff
 from .document_persistence import _current_save_scope
-from .document_source import content_fingerprint, parse_source
+from . import schematic_handoff_defaults
 from .schematic_persistence_review import window_key
 from .schematic_save_scope import approved_tabs
 
@@ -109,6 +109,7 @@ async def write(w, p, before, group, checkpoint, exact_scope, progress, source, 
     effective, defaults = source_handoff._wire_defaults(source, after['source'])
     references = [dict(primitive_id=c['PrimitiveId'], reference=c['Component']) for c in components
                   if c.get('ComponentType') in embedded_devices.MARKERS | {'sheet'}]
+    native = components
     if references:
         native = await w.api(p, 'sch_PrimitiveComponent.getAll')
         effective, caches = source_handoff.effective_device_source(effective, after['source'], references, native)
@@ -120,7 +121,8 @@ async def write(w, p, before, group, checkpoint, exact_scope, progress, source, 
             if owners & frames:
                 progress['verified_frame_caches'] = sorted(owners & frames)
             checkpoint('checked_marker_caches')
-    if (source_handoff.display_repairs(effective, after['source'])
-            or content_fingerprint(parse_source(effective, after['document'], 'sch')) != after['fingerprint']):
-        raise ValueError('Unexpected source change after edit')
+    evidence = await schematic_handoff_defaults.verify(w, p, effective, after, native)
+    if evidence:
+        progress['source_defaults'] = evidence
+        checkpoint('checked_source_defaults')
     return after, defaults, receipt
