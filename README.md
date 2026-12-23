@@ -80,6 +80,12 @@
 
 已有单个矩形板框的未布线 PCB 可以先用 `pcb_snapshot(include_pads=true)` 读板，再通过 `engineering_job_submit` 提交 `pcb.placement_optimize`。选择 `mode=preserve_fixed`，提供 `session`、`project_id`、`document_id`、`snapshot_id`、原板框 `outline_id`、以毫米为单位的 `board`（左下角 `x_mm,y_mm` 和 `width_mm,height_mm`）、`fixed_refs` 与其余器件的 `placements`（每项为 `ref,x_mm,y_mm`）。板内件默认固定。可用 `edge_refs` 指定已从左侧伸出的固定件，仅支持可核对的椭圆焊盘与圆孔。
 
+**先摆件再缩框**可使用独立的 `mode=compact_board`。适用于唯一矩形、未布线、已有左侧外伸件的板，保持上边不动，左右和底边向内收，宽高比为 1+√2。每一步均提供原会话、工程、PCB 文档和模式。写入须持有文档租约并确认 `exclusive_editor_control=true`。每份计划只执行一次，中断后保留备份和回执并只读复核。
+
+1. 向 `pcb.placement_optimize` 提交含焊盘快照、原轮廓 ID、目标 `board`、`fixed_refs`、`placements` 和全部移动位号 `on_board_refs`。用 `edge_refs` 列出左侧外伸件，`left_edge_refs` 列出外伸件和距左边不超过 0.30 mm 的器件，保持各自相对左边缘的距离。保留与保护填充重叠的原件。无孔贴片件需转 180° 时，在目标中填写绝对角度 `rotation` 并列入 `half_turn_refs`。显式传入 `allow_staging=true` 可将相互占位的器件临时移到旧板下方。检查返回的 `temporary_steps`、`step_refs`、`targets`（mil）和间距问题。
+2. 仅对 `ready` 计划使用 `pcb.placement_apply`，传 `stage=placement` 和对应 `plan_id`，重复确认移动清单、旋转清单、中转许可。此阶段不允许保存。核对 `verified`、`outline_unchanged`、`pad_nets_preserved` 以及每步的 `changed_ids`，中转件会出现两次。
+3. 向 `pcb.placement_optimize` 传入上一步回执中的 `snapshot_id` 和原摆放计划号 `placement_plan_id`，不再传摆放目标。仅在 `stage=shrink`、`state=ready`、`resize_allowed=true`、`changes=1` 时复核 `after` 的矩形路径。用 `pcb.placement_apply` 提交新计划号、原 `placement_plan_id`、`stage=shrink`、与 `after` 完全相同的 `confirm_outline`。经授权可显式传 `save=true`。核对 `outline_verified`、原生尺寸和回读快照。此流程不布线、不单独调整丝印，不替代 DRC 和装配检查。
+
 若要保持板框完全不变，可在上述参数中加 `keep_outline=true`，按当前快照填写原板框尺寸、全部固定位号和待移动位号，不传旧任务号。此选项仅支持唯一的矩形板框，要求原生轮廓、边界和 PCB 信息报告中的板子尺寸相符，可核对第 11 层的 `NORMAL` 或 `BOARD_OUTLINE`。只接受 `state=ready`、`stage=placement`、`outline_proof.state=verified`、`outline_proof.resize_allowed=false` 的计划。核对 `targets` 中的目标坐标（mil）和 `fixed_refs`。圆形或方形通孔焊盘须通过金属化圆孔与原生边界核验。执行后检查 `outline_unchanged=true`。不另行调整丝印，附属位号可随器件一起平移。
 
 要平移已在板内的器件，规划和执行时都要传入 `keep_outline=true` 和相同的 `on_board_refs` 位号列表，例如 `["J1","J2"]`。此列表须与 `placements` 中当前锚点在板内的器件完全一致。禁止锁定件、分组件、旋转、原地不动或更改板框。目标位置被另一待移动件占用时，先移开占用者。若互相占位而无法依次平移，规划会返回 `occupied_translation_cycle`，不会自行选择临时位置。

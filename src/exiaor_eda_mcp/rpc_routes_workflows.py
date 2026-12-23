@@ -39,7 +39,7 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute('pcb.visual_review', _wf('pcb.visual_review'), scope='document', job_capable=True,
                  skip_auto_activate=lambda p: p.get('mode') == 'saved_layout'),
         RpcRoute('pcb.placement_optimize', _wf('pcb.placement_optimize'), scope='document', job_capable=True,
-                 skip_auto_activate=lambda p: p.get('mode') == 'preserve_fixed'),
+                 skip_auto_activate=lambda p: p.get('mode') in ('preserve_fixed','compact_board')),
         RpcRoute('pcb.text_plan', _wf('pcb.text_plan'), scope='document', job_capable=True),
         RpcRoute('pcb.text_apply', _wf('pcb.text_apply'), scope='document', job_capable=True),
         RpcRoute('pcb.scene', _wf('pcb.scene'), scope='document', job_capable=True),
