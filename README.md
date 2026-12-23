@@ -80,6 +80,8 @@
 
 该模式只检查给定位置，按 0.25 mm 检查包围盒间距和边距。需要向下扩板时先返回 `outline` 阶段，改框后重新取快照和规划，通过后才有 `placement` 阶段。每次写入需独占编辑、持有当前页租约，使用 `pcb.placement_apply` 明确传入目标三项、`plan_id`、`stage` 和 `exclusive_editor_control=true`。仅第二阶段可显式请求 `save=true`。出现异常先读回核对，禁止重放。此模式不执行布线、独立丝印调整或机械审查。
 
+如果原生改框后把 `BOARD_OUTLINE` 写成 `NORMAL`，原调用方可以在上述只读规划中传入 `outline_job_id`，沿用原计划的板框和器件目标。仍须提供原会话、工程、文档和新的含焊盘快照。工具核对回执、备份、唯一板框层轮廓、原生 PCB 信息报告中的板子尺寸及全部器件。只有 `outline_proof.state=verified` 且新计划返回 `stage=placement` 和 `state=ready` 才能继续。当前识别中文毫米制报告。该证据不代表已验证制板文件。
+
 <a id="安装与连接"></a>
 
 ## 手动安装

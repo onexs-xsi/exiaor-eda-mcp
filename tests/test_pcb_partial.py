@@ -221,3 +221,124 @@ async def test_partial_stage_stops_without_save_or_replay(fault):
     host.lease = 'held'
     with pytest.raises(ValueError):
         await host.submit(result)
+
+
+def file_report(text):
+    import base64
+    return dict(kind='file', base64=base64.b64encode(text.encode('utf8')).decode('ascii'))
+
+
+class NormalizingHost(Host):
+    def __init__(self):
+        super().__init__()
+        self.scene['records'].insert(-1, row('LAYER', 'board', layerId=11, layerType='OUTLINE', use=True, locked=False))
+        self.scene['records'][2]['properties'].update(layerId=3, keyVisible=False, valueVisible=False)
+        self.data['snap'] = deepcopy(self.scene)
+        self.text = '板子尺寸:   25.4mm x 25.4mm'
+        self.layer_count = 1
+
+    def job(self, key):
+        return self.data[key]
+
+    async def api(self, p, path, args=None):
+        if path == 'pcb_PrimitivePolyline.getAll':
+            poly = await super().api(p, 'pcb_PrimitivePolyline.get', ['outline'])
+            return [dict(poly, PrimitiveType='Polyline')]*self.layer_count
+        if path == 'pcb_Primitive.getPrimitivesBBox':
+            return dict(minX=-5, minY=-505, maxX=1005, maxY=505)
+        if path == 'pcb_ManufactureData.getPcbInfoFile':
+            return file_report(self.text)
+        r = await super().api(p, path, args)
+        if path == 'pcb_PrimitivePolyline.modify':
+            self.scene['records'][0]['properties']['polyType'] = 'NORMAL'
+        if path == 'pcb_PrimitiveComponent.modify' and self.fault == 'unchanged_hidden':
+            self.scene['records'][2]['properties'].update(x=810, y=-630)
+        if path == 'pcb_Document.save':
+            if self.fault == 'restore_role':
+                self.scene['records'][0]['properties']['polyType'] = 'BOARD_OUTLINE'
+            if self.fault == 'shift_after_save':
+                self.scene['records'][2]['properties']['x'] += 2
+            if self.fault == 'stale_size':
+                self.text = '板子尺寸: 25.4mm x 12.7mm'
+        return r
+
+    async def old_job(self):
+        before = deepcopy(self.scene)
+        result = await self.pcb_placement_optimize(self.p)
+        receipt = await self.submit(result)
+        assert receipt['state'] == 'completed' and receipt['normalized_outline_verified']
+        self.data['backup'] = before
+        receipt.update(state='needs_review', error='Unverified PCB source change: POLY outline')
+        receipt.pop('verified')
+        self.data[receipt['receipt_id']] = self.data[receipt['artifact_id']] = {
+            k: v for k, v in receipt.items() if k not in ('artifact_id', 'receipt_id')}
+        params = dict(session='s', project_id='p', document_id='d')
+        self.data['original'] = dict(**params, id='original', state='finished', operation='pcb.placement_apply',
+                                     result=receipt, owner={'id': 'owner'}, input_artifact_id='args')
+        self.data['args'] = dict(operation='pcb.placement_apply', parameters={
+            **params, 'plan_id': result['plan_id'], 'stage': 'outline', 'exclusive_editor_control': True})
+        self.p = dict(**params, snapshot_id=self.save('snap', self.scene), mode='preserve_fixed', outline_job_id='original')
+        self.writes.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', [None, 'restore_role', 'unchanged_hidden', 'shift_after_save', 'stale_size'])
+async def test_read_only_old_outline_recovery_and_separate_placement(fault):
+    h = NormalizingHost()
+    await h.old_job()
+    prior = deepcopy(h.data['original'])
+    result = await h.pcb_placement_optimize(h.p)
+    assert result['stage'] == 'placement' and result['outline_proof']['native_size_mm'] == [25.4, 25.4]
+    assert h.writes == [] and h.data['original'] == prior
+    h.fault = fault
+    proof = await h.submit(result, save=True)
+    assert h.writes == ['pcb_PrimitiveComponent.modify', 'pcb_Document.save']
+    assert proof['saved'] and proof['saved_snapshot_id']
+    if fault in ('shift_after_save', 'stale_size'):
+        assert proof['state'] == 'needs_review'
+    else:
+        assert proof['verified']
+        assert proof['retained_hidden_designators'] == (['attr'] if fault == 'unchanged_hidden' else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', ['unproven', 'owner', 'pending', 'scope', 'revised', 'receipt', 'duplicate',
+                                   'size', 'malformed', 'multiple', 'backup', 'layer', 'cutout', 'pose'])
+async def test_recovery_requires_receipt_source_and_independent_native_board_size(fault):
+    h = NormalizingHost()
+    await h.old_job()
+    job = h.data['original']
+    if fault == 'unproven':
+        h.p.update(h.data[job['result']['plan_id']]['spec'])
+        h.p.pop('outline_job_id')
+    if fault == 'owner':
+        job['owner']['id'] = 'other'
+    if fault == 'pending':
+        job['result']['pending_id'] = 'outline'
+    if fault == 'scope':
+        job['project_id'] = 'other'
+    if fault == 'revised':
+        h.p['fixed_refs'] = ['B']
+    if fault == 'receipt':
+        job['result']['error'] = 'different'
+    if fault == 'duplicate':
+        h.layer_count = 2
+    if fault == 'size':
+        h.text = '板子尺寸: 25.4mm x 12.7mm'
+    if fault == 'malformed':
+        h.text = '板子尺寸: 25.4in x 25.4in'
+    if fault == 'multiple':
+        h.text += '\n'+h.text
+    if fault == 'backup':
+        h.data['backup']['records'][0]['properties']['width'] = 9
+    if fault in ('layer', 'cutout'):
+        for scene in [h.scene, h.data[h.p['snapshot_id']], h.data[job['result']['snapshot_id']]]:
+            if fault == 'layer':
+                scene['records'][-2]['properties']['layerType'] = 'OTHER'
+            else:
+                scene['records'][0]['properties']['polyType'] = 'BOARD_CUTOUT'
+    if fault == 'pose':
+        h.data[h.p['snapshot_id']]['devices'][0]['X'] += 1
+    with pytest.raises(ValueError):
+        await h.pcb_placement_optimize(h.p)
+    assert not h.writes

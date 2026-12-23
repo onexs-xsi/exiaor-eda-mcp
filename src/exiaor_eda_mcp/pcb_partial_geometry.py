@@ -83,11 +83,13 @@ def devices(scene):
     return result
 
 
-def evaluate(scene, spec):
+def evaluate(scene, spec, *, verified_outline=None):
     rows = inventory(scene)
     outline = rows.get(('POLY', spec['outline_id']))
+    normalized = (verified_outline and verified_outline == spec['outline_id']
+                  and outline and outline.get('polyType') == 'NORMAL')
     if (not outline or sum(k[0] == 'POLY' for k in rows) != 1
-            or outline.get('polyType') != 'BOARD_OUTLINE' or outline.get('layerId') != 11
+            or (outline.get('polyType') != 'BOARD_OUTLINE' and not normalized) or outline.get('layerId') != 11
             or outline.get('locked') is not False or outline.get('groupId') != 0
             or outline.get('netName') or g.number(outline['width']) <= 0):
         raise ValueError('Expected one unlocked standalone board outline')
@@ -98,6 +100,8 @@ def evaluate(scene, spec):
             or abs(g.mil(board['y_mm']+board['height_mm'])-top) > EPS or height < h-EPS):
         raise ValueError('Keep left, right and top edges fixed. Only downward extension is supported')
     resize = height > h+EPS
+    if normalized and resize:
+        raise ValueError('A verified outline receipt only authorizes planning the remaining placement')
     target = ['R', x, top, w, height if resize else h, 0, 0]
     board = g.rectangle(w*MM, target[4]*MM, x*MM, (top-target[4])*MM)
     parts = devices(scene)
