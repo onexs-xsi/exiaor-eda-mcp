@@ -342,3 +342,131 @@ async def test_recovery_requires_receipt_source_and_independent_native_board_siz
     with pytest.raises(ValueError):
         await h.pcb_placement_optimize(h.p)
     assert not h.writes
+
+
+class PadHost(NormalizingHost):
+    """Two rounded reads with a true center 0.04 mil from the part origin."""
+    def __init__(self):
+        super().__init__()
+        self.scene['record_counts'] = {'PAD_NET': 1}
+        self.scene['records'][2]['properties']['x'] += .04
+        self.scene['records'][-1]['properties']['x'] += .04
+        moved = self.scene['devices'][1]
+        moved['X'] += .04
+        for k in ('minX', 'maxX'):
+            moved['bbox'][k] += .04
+        moved['pad_geometry'][0].update(PrimitiveType='ComponentPad', ParentComponentPrimitiveId='B',
+                                        Pad=['RECT', 12, 12, 0], X=800.1, Rotation=0)
+        self.data['snap'] = deepcopy(self.scene)
+        self.offset = .04
+
+    async def backup(self, p):
+        return dict(backup_id=self.save('copy', self.scene), fingerprint=self.scene['fingerprint'])
+
+    async def api(self, p, path, args=None):
+        if path == 'pcb_Document.save' and self.fault == 'unconfirmed':
+            self.writes.append(path)
+            raise TimeoutError('No acknowledgement')
+        result = await super().api(p, path, args)
+        if path == 'pcb_PrimitiveComponent.modify':
+            self.scene['devices'][1]['pad_geometry'][0].update(PrimitiveType='ComponentPad',
+                ParentComponentPrimitiveId='B', Pad=['RECT', 12, 12, 0], Rotation=0)
+        return result
+
+    async def api_reads(self, p, calls):
+        assert calls == [('pcb_Primitive.getPrimitivesBBox', [['Bp']])]
+        return [dict(minX=494+self.offset, maxX=506+self.offset, minY=-206, maxY=-194)]
+
+    async def old_placement(self):
+        await self.old_job()
+        ready = await self.pcb_placement_optimize(self.p)
+        self.offset = .25
+        result = await self.submit(ready, save=True)
+        assert result['error'] == 'Unexpected pad_geometry change: Bp' and not result['save_attempted']
+        self.offset = .04
+        params = dict(session='s', project_id='p', document_id='d')
+        self.data['job'] = dict(**params, id='job', operation='pcb.placement_apply', state='finished',
+                                owner=dict(id='owner'), result=result, input_artifact_id='placement-input')
+        self.data['placement-input'] = dict(operation='pcb.placement_apply', parameters=dict(
+            **params, plan_id=ready['plan_id'], stage='placement', save=True, exclusive_editor_control=True))
+        self.p = dict(**params, mode='preserve_fixed', placement_job_id='job', snapshot_id=self.save('snap', self.scene))
+        self.writes.clear()
+
+    async def save_plan(self, plan, **kw):
+        args = dict(session='s', project_id='p', document_id='d', plan_id=plan['plan_id'],
+                    stage='save_only', save=True, exclusive_editor_control=True)
+        return await self.pcb_placement_apply({**args, **kw})
+
+
+@pytest.mark.asyncio
+async def test_new_placement_checks_native_centers_before_saving():
+    h = PadHost()
+    await h.old_job()
+    plan = await h.pcb_placement_optimize(h.p)
+    result = await h.submit(plan, save=True)
+    assert result['verified'] and result['rounded_pad_count'] == 1
+    assert h.writes == ['pcb_PrimitiveComponent.modify', 'pcb_Document.save']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', [None, 'unconfirmed', 'shift_after_save', 'stale_size', 'restore_role'])
+async def test_one_save_never_replays_a_translation_or_uncertain_save(fault):
+    h = PadHost()
+    await h.old_placement()
+    original = deepcopy(h.data['job'])
+    first = await h.pcb_placement_optimize(h.p)
+    second = await h.pcb_placement_optimize(h.p)
+    assert h.writes == [] and first['stage'] == 'save_only' and first['changes'] == 0
+    assert first['placement_proof']['rounded_pads'] == 1
+    for overrides in [dict(save=False), dict(stage='placement'), dict(exclusive_editor_control=False),
+                      dict(placements=[])]:
+        with pytest.raises(ValueError):
+            await h.save_plan(first, **overrides)
+    assert not h.writes
+    h.fault = fault
+    result = await h.save_plan(first)
+    assert result['save_attempted'] and result['changed_ids'] == []
+    assert result['saved'] is (fault != 'unconfirmed')
+    if fault in ('unconfirmed', 'shift_after_save', 'stale_size'):
+        assert result['state'] == 'needs_review'
+    else:
+        assert result['verified'] and result['pad_nets_preserved']
+    with pytest.raises(ValueError):
+        await h.save_plan(second)
+    assert h.writes == ['pcb_Document.save']
+    assert h.data['job'] == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', ['bbox', 'unexplained', 'changed_pad', 'wrong_owner', 'already_attempted',
+                                   'pending', 'partial', 'no_save_permission', 'fixed', 'board'])
+async def test_save_plan_refuses_incomplete_placement_evidence(fault):
+    h = PadHost()
+    await h.old_placement()
+    job = h.data['job']
+    result = job['result']
+    if fault == 'bbox':
+        h.offset = .06
+    if fault == 'unexplained':
+        h.offset = -.04
+    if fault == 'changed_pad':
+        h.data[h.p['snapshot_id']]['devices'][1]['pad_geometry'][0]['Net'] = 'other'
+    if fault == 'wrong_owner':
+        job['owner']['id'] = 'foreign'
+    if fault in ('already_attempted', 'pending', 'partial'):
+        for receipt in (result, h.data[result['receipt_id']], h.data[result['artifact_id']]):
+            if fault == 'already_attempted':
+                receipt['save_attempted'] = True
+            if fault == 'pending':
+                receipt['pending_id'] = 'B'
+            if fault == 'partial':
+                receipt['changed_ids'] = []
+    if fault == 'no_save_permission':
+        h.data['placement-input']['parameters']['save'] = False
+    if fault == 'fixed':
+        h.data[h.p['snapshot_id']]['devices'][0]['Y'] += .1
+    if fault == 'board':
+        h.text = '板子尺寸: 25.4mm x 12.7mm'
+    with pytest.raises(ValueError):
+        await h.pcb_placement_optimize(h.p)
+    assert not h.writes

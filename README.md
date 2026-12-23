@@ -82,6 +82,8 @@
 
 如果原生改框后把 `BOARD_OUTLINE` 写成 `NORMAL`，原调用方可以在上述只读规划中传入 `outline_job_id`，沿用原计划的板框和器件目标。仍须提供原会话、工程、文档和新的含焊盘快照。工具核对回执、备份、唯一板框层轮廓、原生 PCB 信息报告中的板子尺寸及全部器件。只有 `outline_proof.state=verified` 且新计划返回 `stage=placement` 和 `state=ready` 才能继续。当前识别中文毫米制报告。该证据不代表已验证制板文件。
 
+若上述两阶段布局已完成所有平移，原任务请求保存但在焊盘坐标核验时停止，且没有尝试保存，原调用方可在 `pcb.placement_optimize` 的 `preserve_fixed` 模式传入 `placement_job_id` 和新含焊盘快照进行只读补验。无需重复传入坐标或板框任务。工具用单个焊盘的原生包围盒核对移动前后的 0.1 mil 读数。只有 `placement_proof.state=verified`、`stage=save_only` 且 `changes=0` 时，才可在获授权并取得原文档租约后向 `pcb.placement_apply` 传入新计划、原目标、`stage=save_only`、`save=true` 和 `exclusive_editor_control=true`。每份布局回执只允许一次保存请求。未收到应答时先核查现场，禁止重放。
+
 <a id="安装与连接"></a>
 
 ## 手动安装

@@ -57,7 +57,7 @@ async def native_rectangle(w, p, uid, path, width):
     return dimensions
 
 
-async def recover_outline(w, p, scene, job_id):
+async def recover_outline(w, p, scene, job_id, *, current_placement=None):
     from .pcb_partial import verify_pose, verify_record_delta
     job = w.store.job(job_id) or {}
     result = job.get('result') or {}
@@ -113,7 +113,8 @@ async def recover_outline(w, p, scene, job_id):
         for ref, c in parts.items():
             verify_pose(c, observed[ref], dict(x=c['X'], y=c['Y']), measured=True)
     dimensions = await native_rectangle(w, p, uid, path, review['width'])
-    if inventory(await w.pcb_capture(p)) != inventory(scene):
+    expected = scene if current_placement is None else current_placement
+    if inventory(await w.pcb_capture(p)) != inventory(expected):
         raise ValueError('PCB changed during native board-size verification')
     return spec, dict(job_id=job_id, outline_id=uid, state='verified', original_state=receipt['state'],
                       native_size_mm=dimensions, source_role='NORMAL', only_height_and_role_changed=True,

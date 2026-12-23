@@ -4,6 +4,7 @@ from .pcb_geometry import component_identity, number
 from .pcb_partial_geometry import EPS, devices, evaluate, inventory
 from .workflow_helpers import plain
 from .pcb_outline_proof import check_normalization, native_rectangle, recover_outline
+from .pcb_pad_measurement import confirm_center, measure_translations
 
 
 def verify_record_delta(before, after, outline_id, path, moves, *, proven_normal=False):
@@ -46,7 +47,7 @@ def verify_record_delta(before, after, outline_id, path, moves, *, proven_normal
     return retained_hidden
 
 
-def verify_pose(old, new, pos, measured=False):
+def verify_pose(old, new, pos, measured=False, *, pad_bounds=None):
     if (component_identity(old) != component_identity(new) or old['PrimitiveLock'] != new['PrimitiveLock']
             or any(abs(number(new[a])-pos[a.lower()]) > EPS for a in 'XY')):
         raise ValueError(f'Unexpected identity, pad assignments or pose: {old["Designator"]}')
@@ -63,8 +64,10 @@ def verify_pose(old, new, pos, measured=False):
             raise ValueError(f'Unexpected {group} inventory')
         for key, a in previous.items():
             b = current[key]
-            if (any(abs(number(b[k])-number(a[k])-delta[k]) > EPS for k in 'XY')
-                    or {**a, 'X': b['X'], 'Y': b['Y']} != b):
+            aligned = all(abs(number(b[k])-number(a[k])-delta[k]) <= EPS for k in 'XY')
+            if not aligned and group == 'pad_geometry' and pad_bounds and key in pad_bounds:
+                aligned = confirm_center(a, b, old['PrimitiveId'], delta, pad_bounds[key])
+            if not aligned or {**a, 'X': b['X'], 'Y': b['Y']} != b:
                 raise ValueError(f'Unexpected {group} change: {key}')
 
 
@@ -88,6 +91,9 @@ async def plan_partial(w, p):
         raise ValueError('Use a fresh, matching PCB snapshot without additional obstacles')
     if p.get('critical_connections') or p.get('gap_mm', .25) != .25 or p.get('edge_margin_mm', .25) != .25:
         raise ValueError('preserve_fixed supports explicit positions with 0.25 mm clearances only')
+    if 'placement_job_id' in p:
+        from .pcb_placement_recovery import plan_save
+        return await plan_save(w, p, scene)
     proof = None
     if 'outline_job_id' in p:
         spec, proof = await recover_outline(w, p, scene, p['outline_job_id'])
@@ -193,11 +199,8 @@ async def apply_partial(w, p, plan, before):
                 raise ValueError('PCB changed during outline readback')
             journal(normalized_outline_verified=True, native_size_mm=dims)
         observed = devices(post)
-        if parts.keys() != observed.keys():
-            raise ValueError('Component inventory changed')
-        for ref, c in parts.items():
-            pos = moves.get(c['PrimitiveId'], dict(x=c['X'], y=c['Y']))
-            verify_pose(c, observed[ref], pos, measured=True)
+        measured = await measure_translations(w, p, parts, post, moves)
+        journal(rounded_pad_count=len(measured))
         if p.get('save'):
             await guard()
             if inventory(await w.pcb_capture(p)) != inventory(post):

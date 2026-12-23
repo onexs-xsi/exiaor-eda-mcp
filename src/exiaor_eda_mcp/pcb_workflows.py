@@ -215,6 +215,9 @@ class PCBWorkflows(PCBRoutingWorkflows):
 
     async def pcb_placement_apply(self, p):
         plan, before = await self.pcb_plan_target(p, 'pcb-placement-plan')
+        if plan.get('mode') == 'verified_placement_save':
+            from .pcb_placement_recovery import save_only
+            return await save_only(self, p, plan, before)
         if plan.get('mode') == 'preserve_fixed':
             from .pcb_partial import apply_partial
             return await apply_partial(self, p, plan, before)
