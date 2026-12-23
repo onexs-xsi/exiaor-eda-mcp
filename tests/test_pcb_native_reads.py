@@ -123,6 +123,23 @@ def test_partial_or_malformed_reference_is_not_an_absent_model(field, reference)
         component_references({field: reference})
 
 
+def test_empty_model_pair_needs_a_scoped_project_footprint_and_device():
+    row = dict(PrimitiveId='part', Component=dict(libraryUuid=P, uuid=F),
+               Footprint=dict(libraryUuid=P, uuid=D+'_part'),
+               Model3D=dict(libraryUuid=F, uuid='', name=''))
+    scope = dict(document_id=D, project_id=P)
+    assert component_references([row], **scope)[0] == dict(row, Model3D=None)
+    assert row['Model3D']['name'] == ''
+    for bad in (dict(row, Component=None), dict(row, Footprint=dict(libraryUuid=P, uuid=F)),
+                dict(row, Model3D=dict(libraryUuid=F, uuid='')),
+                *(dict(row, Model3D=dict(row['Model3D'], **k)) for k in
+                  [dict(name='expected'), dict(libraryUuid='invalid'), dict(extra=False)])):
+        with pytest.raises(ValueError):
+            component_references(bad, **scope)
+    with pytest.raises(ValueError):
+        component_references(row)
+
+
 def test_complete_target_selection_is_independent_of_array_order():
     target, other = netlist(), netlist('foreign-uid')
     for value in [target, [target, other], [other, target]]:

@@ -1,0 +1,223 @@
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from exiaor_eda_mcp.pcb_optimize import optimize
+from exiaor_eda_mcp.pcb_partial_geometry import evaluate
+from exiaor_eda_mcp.pcb_workflows import PCBWorkflows
+
+
+def part(ref, x, y):
+    return dict(Designator=ref, PrimitiveId=ref, X=x, Y=y, Layer=1, Rotation=0, PrimitiveLock=False,
+                bbox=dict(minX=x-20, maxX=x+20, minY=y-20, maxY=y+20),
+                Pads=[dict(primitiveId='p', net='N')], internal_vias=[],
+                pad_geometry=[dict(PrimitiveId=ref+'p', X=x, Y=y, Pad=['ELLIPSE', 12, 12], Net='N')])
+
+
+def row(kind, uid, **props):
+    return dict(type=kind, id=uid, properties=props)
+
+
+def fixture(height=500):
+    parts = [part('A', 100, 200), part('B', 800, -600)]
+    records = [row('POLY', 'outline', layerId=11, path=['R', 0, 500, 1000, height, 0, 0],
+                   groupId=0, width=10, polyType='BOARD_OUTLINE', locked=False),
+               row('FILL', 'fill', layerId=12, path=[['R', 300, 500, 200, 200, 0, 0]],
+                   width=1, fillStyle='SOLID'),
+               row('ATTR', 'attr', parentId='B', x=810, y=-630, key='Designator', value='B'),
+               row('PAD_NET', 'net', padNet='N')]
+    for c in parts:
+        records.append(row('COMPONENT', c['PrimitiveId'], x=c['X'], y=c['Y'],
+                           angle=0, layerId=1, groupId=0, locked=False))
+    scene = dict(kind='pcb', devices=parts, document=dict(id='d', project_id='p'),
+                 fingerprint='first', records=records)
+    params = dict(mode='preserve_fixed', session='s', project_id='p', document_id='d',
+                  outline_id='outline', snapshot_id='snap', fixed_refs=['A'], edge_refs=[],
+                  board=dict(x_mm=0, y_mm=-12.7, width_mm=25.4, height_mm=25.4),
+                  placements=[dict(ref='B', x_mm=12.7, y_mm=-5.08)])
+    return scene, params
+
+
+@pytest.mark.parametrize('locked', [False, True])
+def test_fixed_seed_cannot_override_real_pose(locked):
+    c = part('A', 100, 200)
+    c['PrimitiveLock'] = locked
+    for override in (dict(rotation=90), dict(x_mm=1), dict(y_mm=6)):
+        with pytest.raises(ValueError, match='Fixed'):
+            optimize([c], [{**dict(ref='A', x_mm=2.54, y_mm=5.08), **override}], {}, [], [] if locked else ['A'])
+
+
+@pytest.mark.parametrize('fault', ['locked', 'in_board', 'rotate', 'grouped', 'fixed', 'missing',
+                                   'routed', 'unknown_fill', 'second_outline', 'edge', 'top', 'shrink'])
+def test_strict_scope(fault):
+    scene, p = fixture()
+    c, src = scene['devices'][1], scene['records'][-1]['properties']
+    if fault == 'locked':
+        src['locked'] = c['PrimitiveLock'] = True
+    if fault == 'in_board':
+        src['y'] = c['Y'] = 100
+    if fault == 'rotate':
+        p['placements'][0]['rotation'] = 90
+    if fault == 'grouped':
+        src['groupId'] = 1
+    if fault == 'fixed':
+        p['fixed_refs'].append('B')
+    if fault == 'missing':
+        p['fixed_refs'] = []
+    if fault == 'routed':
+        scene['records'].append(row('VIA', 'via'))
+    if fault == 'unknown_fill':
+        scene['records'][1]['properties']['netName'] = 'N'
+    if fault == 'second_outline':
+        scene['records'].append(dict(scene['records'][0], id='other'))
+    if fault == 'edge':
+        p['edge_refs'].append('B')
+    if fault == 'top':
+        p['board']['y_mm'] = 0
+    if fault == 'shrink':
+        p['board'].update(height_mm=10, y_mm=2.7)
+    with pytest.raises(ValueError):
+        evaluate(scene, p)
+
+
+def test_body_overhang_is_not_a_pad_or_drill_exemption():
+    scene, p = fixture()
+    c = scene['devices'][0]
+    c['bbox']['minX'] = -40
+    assert evaluate(scene, p)['issues'][0]['rule'] == 'board_envelope'
+    p['edge_refs'] = ['A']
+    assert evaluate(scene, p)['overhang_mm'] == {'A': 1.016}
+    c['pad_geometry'][0].update(Hole=['ROUND', 100], HoleOffsetX=-60, HoleOffsetY=0)
+    with pytest.raises(ValueError, match='drill'):
+        evaluate(scene, p)
+
+
+class Host(PCBWorkflows):
+    def __init__(self, height=500):
+        self.scene, self.p = fixture(height)
+        self.data = {'snap': deepcopy(self.scene)}
+        self.store = self
+        self.writes = []
+        self.fault = None
+        self.lease = 'held'
+        self.service = SimpleNamespace(coordinator=self)
+
+    def current(self):
+        return dict(client=dict(id='owner'))
+
+    def snapshot(self):
+        return dict(leases=[dict(session='s', document_id='d', project_id='p', owner=dict(id='owner'),
+                                 lease_id=self.lease, expires_in_seconds=10)] if self.lease else [])
+
+    def save(self, kind, value):
+        key = kind+str(len(self.data))
+        self.data[key] = deepcopy(value)
+        return key
+
+    def get(self, key):
+        return deepcopy(self.data[key])
+
+    def operation_receipt(self, key, value=None):
+        if value is not None:
+            self.data[key] = deepcopy(value)
+        return self.data.get(key)
+
+    async def check_target(self, p):
+        assert p['session'] == 's'
+
+    async def pcb_capture(self, p):
+        return deepcopy(self.scene)
+
+    async def pcb_scene(self, p):
+        assert p['include_pads'] is True
+        return dict(snapshot_id=self.save('snap', self.scene))
+
+    async def backup(self, p):
+        return dict(backup_id='backup', fingerprint=self.scene['fingerprint'])
+
+    async def api(self, p, path, args=None):
+        poly = self.scene['records'][0]['properties']
+        if path == 'pcb_PrimitivePolyline.get':
+            return dict(PrimitiveId='outline', Layer=11, LineWidth=10, PrimitiveLock=False,
+                        Polygon=dict(source=poly['path']))
+        if path == 'pcb_MathPolygon.createPolygon':
+            self.polygon = args[0]
+            return {'$handle': 'shape', 'source': self.polygon}
+        if path == 'pcb_PrimitiveComponent.get':
+            assert args == ['B']
+            if self.fault == 'lost_lease':
+                self.lease = None
+            return self.scene['devices'][1]
+        self.writes.append(path)
+        if path == 'pcb_PrimitivePolyline.modify':
+            assert args == ['outline', {'polygon': {'$handle': 'shape'}}]
+            poly['path'] = self.polygon
+            self.scene['fingerprint'] = 'second'
+        elif path == 'pcb_PrimitiveComponent.modify':
+            assert args == ['B', {'x': 500, 'y': -200}]
+            self.scene['devices'][1] = part('B', 500, -200)
+            self.scene['records'][-1]['properties'].update(args[1])
+            self.scene['records'][2]['properties'].update(x=510, y=-230)
+            self.scene['fingerprint'] = 'last'
+            if self.fault == 'net':
+                self.scene['records'][3]['properties']['padNet'] = 'wrong'
+            if self.fault == 'silk':
+                self.scene['records'][2]['properties']['x'] += 1
+            if self.fault == 'pad':
+                self.scene['devices'][0]['pad_geometry'][0]['X'] += 1
+            if self.fault == 'fixed':
+                self.scene['devices'][0]['X'] += 1
+            if self.fault == 'timeout':
+                raise TimeoutError('unconfirmed')
+        elif path == 'pcb_Document.save':
+            return True
+        else:
+            raise AssertionError(path)
+
+    async def submit(self, plan, **kwargs):
+        return await self.pcb_placement_apply({**self.p, 'plan_id': plan['plan_id'], 'stage': plan['stage'],
+                                              'exclusive_editor_control': True, **kwargs})
+
+
+@pytest.mark.asyncio
+async def test_two_independent_stages_require_refresh_and_confirmed_lease():
+    host = Host()
+    result = await host.pcb_placement_optimize(host.p)
+    assert result['stage'] == 'outline' and not host.writes
+    for override in [dict(stage='placement'), dict(exclusive_editor_control=False), dict(save=True)]:
+        with pytest.raises(ValueError):
+            await host.submit(result, **override)
+    assert (await host.submit(result))['verified']
+    assert host.writes == ['pcb_PrimitivePolyline.modify']
+    with pytest.raises(ValueError):
+        await host.pcb_placement_optimize(host.p)
+    host.p['snapshot_id'] = host.save('snap', host.scene)
+    result = await host.pcb_placement_optimize(host.p)
+    assert result['stage'] == 'placement'
+    proof = await host.submit(result, save=True)
+    assert proof['verified'] and proof['saved'] and proof['changed_ids'] == ['B']
+    assert host.writes[1:] == ['pcb_PrimitiveComponent.modify', 'pcb_Document.save']
+
+
+@pytest.mark.asyncio
+async def test_protected_fill_blocks_plan():
+    host = Host()
+    host.p['placements'][0].update(x_mm=10.16, y_mm=10.16)
+    result = await host.pcb_placement_optimize(host.p)
+    assert result['state'] == 'blocked' and 'plan_id' not in result
+    assert result['issues'][0]['rule'] == 'protected_fill'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', ['lost_lease', 'timeout', 'net', 'silk', 'fixed', 'pad'])
+async def test_partial_stage_stops_without_save_or_replay(fault):
+    host = Host(1000)
+    result = await host.pcb_placement_optimize(host.p)
+    host.fault = fault
+    proof = await host.submit(result, save=True)
+    assert proof['state'] == ('failed' if fault == 'lost_lease' else 'needs_review')
+    assert host.writes == ([] if fault == 'lost_lease' else ['pcb_PrimitiveComponent.modify'])
+    host.lease = 'held'
+    with pytest.raises(ValueError):
+        await host.submit(result)

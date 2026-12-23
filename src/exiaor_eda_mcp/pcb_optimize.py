@@ -12,6 +12,12 @@ def optimize(devices, placements, board, constraints, fixed_refs, max_shift_mm=2
     if set(ps)!=set(cs) or len(ps)!=len(placements) or len(ps)>160:
         raise ValueError('Optimizer requires one placement per device, up to 160 devices')
     if not set(fixed_refs)<=set(cs):raise ValueError('Unknown fixed reference')
+    for ref,c in cs.items():
+        if ref in fixed_refs or c.get('PrimitiveLock'):
+            pos=ps[ref]
+            if (any(abs(number(pos[k.lower()+'_mm'])-number(c[k])*.0254)>1e-8 for k in ('X','Y'))
+                    or number(pos.get('rotation',c['Rotation']))%360 != number(c['Rotation'])%360):
+                raise ValueError(f'Fixed or locked initial pose changed: {ref}')
     electrical_metrics(devices,placements,constraints)
     base={ref:dict(p) for ref,p in ps.items()}
     boxes={ref:transformed_box(cs[ref],p) for ref,p in ps.items()}

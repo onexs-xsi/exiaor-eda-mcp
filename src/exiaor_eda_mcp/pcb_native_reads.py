@@ -35,6 +35,16 @@ def component_references(value, *, document_id=None, project_id=None):
                 and uid['isCurrent'] is True and uid['isPureText'] is True):
             result[field] = None
             continue
+        # 4.1.128 also returns a pair of empty strings for an unbound
+        # model on a project device with an instance-local footprint.
+        if (field == 'Model3D' and scoped_instance and set(ref) == {'libraryUuid', 'uuid', 'name'}
+                and uid == '' and ref['name'] == '' and isinstance(ref['libraryUuid'], str)
+                and IDENTITY.fullmatch(ref['libraryUuid'])
+                and (result.get('Component') or {}).get('libraryUuid') == project_id
+                and (result.get('Footprint') or {}).get('libraryUuid') == project_id
+                and result['Footprint']['uuid'] == f'{document_id}_{instance}'):
+            result[field] = None
+            continue
         # An unbound optional model keeps its library scope on host 4.1.105.
         if (field == 'Model3D' and {'libraryUuid', 'uuid'} <= ref.keys() <= {'libraryUuid', 'uuid', 'name'}
                 and ref.get('name') is None

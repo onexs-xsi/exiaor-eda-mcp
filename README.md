@@ -76,6 +76,10 @@
 
 **🧪 绘板实验**　基于 PCB 快照比较布局和布线方案，结果需人工复核。实验入口默认关闭，详见[自部署说明](experiments/board_lab/README.md)。
 
+已有单个矩形板框的未布线 PCB 可以先用 `pcb_snapshot(include_pads=true)` 读板，再通过 `engineering_job_submit` 提交 `pcb.placement_optimize`。选择 `mode=preserve_fixed`，提供 `session`、`project_id`、`document_id`、`snapshot_id`、原板框 `outline_id`、以毫米为单位的 `board`（左下角 `x_mm,y_mm` 和 `width_mm,height_mm`）、`fixed_refs` 与其余器件的 `placements`（每项为 `ref,x_mm,y_mm`）。板内件必须固定。可用 `edge_refs` 指定已从左侧伸出的固定件，仅支持可核对的椭圆焊盘与圆孔。
+
+该模式只检查给定位置，按 0.25 mm 检查包围盒间距和边距。需要向下扩板时先返回 `outline` 阶段，改框后重新取快照和规划，通过后才有 `placement` 阶段。每次写入需独占编辑、持有当前页租约，使用 `pcb.placement_apply` 明确传入目标三项、`plan_id`、`stage` 和 `exclusive_editor_control=true`。仅第二阶段可显式请求 `save=true`。出现异常先读回核对，禁止重放。此模式不执行布线、独立丝印调整或机械审查。
+
 <a id="安装与连接"></a>
 
 ## 手动安装

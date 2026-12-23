@@ -38,6 +38,11 @@ class PCBWorkflows(PCBRoutingWorkflows):
         return {'artifact_id':key,**result}
 
     async def pcb_placement_optimize(self,p):
+        if p.get('mode') == 'preserve_fixed':
+            from .pcb_partial import plan_partial
+            return await plan_partial(self, p)
+        if 'mode' in p:
+            raise ValueError('Unknown placement mode')
         scene=self.store.get(p['snapshot_id'])
         if scene.get('kind')!='pcb':raise ValueError('Use a PCB snapshot')
         board=geometry.rectangle(**p['board'])
@@ -45,7 +50,8 @@ class PCBWorkflows(PCBRoutingWorkflows):
                                          p.get('fixed_refs',[]),p.get('max_shift_mm',2.5),p.get('passes',4),
                                          p.get('gap_mm',.25),p.get('edge_margin_mm',.25))
         key=self.store.save('pcb-optimization',optimized)
-        result=await self.pcb_placement_plan({**p,'placements':optimized['placements']})
+        fixed=set(p.get('fixed_refs',[])) | {c['Designator'] for c in scene['devices'] if c.get('PrimitiveLock')}
+        result=await self.pcb_placement_plan({**p,'placements':[v for v in optimized['placements'] if v['ref'] not in fixed]})
         return {**result,'optimization_id':key,'method':optimized['method'],'evaluations':optimized['evaluations']}
 
     async def pcb_capture(self, p):
@@ -209,6 +215,9 @@ class PCBWorkflows(PCBRoutingWorkflows):
 
     async def pcb_placement_apply(self, p):
         plan, before = await self.pcb_plan_target(p, 'pcb-placement-plan')
+        if plan.get('mode') == 'preserve_fixed':
+            from .pcb_partial import apply_partial
+            return await apply_partial(self, p, plan, before)
         if plan['issues']:
             raise ValueError('Placement has unresolved envelope conflicts')
         backup = await self.backup({**p, 'kind': 'pcb'})
