@@ -14,22 +14,27 @@ def nearest(value, center):
 
 
 def _drilled_center(pad, owner, box):
-    """Require an independently measured circular plated pad and contained drill."""
+    """Require an independently measured round or square pad and contained plated drill."""
     shape, hole = pad.get('Pad'), pad.get('Hole')
     if (not isinstance(box, dict) or pad.get('PrimitiveType') != 'ComponentPad'
             or pad.get('ParentComponentPrimitiveId') != owner or pad.get('Layer') != 12
             or pad.get('Metallization') is not True or pad.get('SpecialPad')
-            or not isinstance(shape, list) or len(shape) != 3 or shape[0] != 'ELLIPSE'
+            or not isinstance(shape, list)
             or not isinstance(hole, list) or len(hole) != 2 or hole[0] != 'ROUND'
             or number(hole[1]) <= 0 or number(pad['Rotation']) % 90):
+        return False
+    circle = len(shape) == 3 and shape[0] == 'ELLIPSE'
+    square = len(shape) == 4 and shape[0] == 'RECT' and number(shape[3]) == 0
+    if not circle and not square:
         return False
     width = number(box['maxX'])-number(box['minX'])
     height = number(box['maxY'])-number(box['minY'])
     offset = hypot(number(pad['HoleOffsetX']), number(pad['HoleOffsetY']))
     # V4 can return the first diameter in mm and the second in decimil-rounded
     # mil. The native envelope must match both, never infer it from units alone.
-    if (width <= hole[1]+2*offset or abs(width-height) > EPS or not nearest(shape[2], height)
-            or not (nearest(shape[1], width) or abs(number(shape[1])/MM-width) <= .00051)):
+    if (min(width, height) <= hole[1]+2*offset or abs(width-height) > EPS or not nearest(shape[2], height)
+            or (square and number(shape[1]) != shape[2])
+            or not (nearest(shape[1], width) or (circle and abs(number(shape[1])/MM-width) <= .00051))):
         return False
     return all(nearest(pad[axis], (number(box['min'+axis])+number(box['max'+axis]))/2)
                for axis in 'XY')

@@ -1,7 +1,7 @@
 """Two independently reviewed, single-use PCB stages for preserve_fixed."""
 from .document_close_control import require_exclusive_editor_control
 from .pcb_geometry import component_identity, number
-from .pcb_partial_geometry import EPS, devices, evaluate, inventory
+from .pcb_partial_geometry import EPS, confirmed_refs, devices, evaluate, inventory
 from .workflow_helpers import plain
 from .pcb_outline_proof import check_normalization, fixed_outline, native_rectangle, recover_outline
 from .pcb_pad_measurement import confirm_center, measure_translations, measure_drilled_pads
@@ -93,6 +93,8 @@ async def plan_partial(w, p):
     if p.get('critical_connections') or p.get('gap_mm', .25) != .25 or p.get('edge_margin_mm', .25) != .25:
         raise ValueError('preserve_fixed supports explicit positions with 0.25 mm clearances only')
     keep = p.get('keep_outline', False)
+    if 'on_board_refs' in p and keep is not True:
+        raise ValueError('on_board_refs requires keep_outline=true')
     if type(keep) is not bool or (keep and ('placement_job_id' in p or 'outline_job_id' in p)):
         raise ValueError('Use keep_outline=true only with fresh placement coordinates and no recovery job')
     if 'placement_job_id' in p:
@@ -104,6 +106,8 @@ async def plan_partial(w, p):
     else:
         spec = {k: p[k] for k in ('outline_id', 'fixed_refs', 'board', 'placements')}
         spec['edge_refs'] = p.get('edge_refs', [])
+        if 'on_board_refs' in p:
+            spec['on_board_refs'] = confirmed_refs(p['on_board_refs'])
         if keep:
             proof = await fixed_outline(w, p, scene, spec)
     review = evaluate(scene, spec, verified_outline=(proof or {}).get('outline_id'))
@@ -113,6 +117,8 @@ async def plan_partial(w, p):
     result = {k: v for k, v in review.items() if k != 'changes'}
     if proof:
         result['outline_proof'] = proof
+    if 'on_board_refs' in spec:
+        result['on_board_refs'] = spec['on_board_refs']
     result.update(candidate_moves=len(review['changes']),
                   changes=1 if review['stage'] == 'outline' else len(review['changes']))
     if review['issues']:
@@ -169,6 +175,8 @@ async def apply_partial(w, p, plan, before):
             if fresh != proof:
                 raise ValueError('Current board or drilled pad evidence changed')
             journal(keep_outline=True)
+            if 'on_board_refs' in spec:
+                journal(on_board_refs=spec['on_board_refs'])
         elif proof:
             recovered = await recover_outline(w, p, live, proof['job_id'])
             if recovered != (spec, proof) or stage != 'placement':

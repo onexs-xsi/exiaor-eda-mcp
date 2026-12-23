@@ -78,9 +78,11 @@
 
 若原生画面仍显示旧布局，可用 `pcb_view_image(capture_mode="geometry")` 按当前板的器件包围盒和焊盘中心生成独立预览。它不缩放、不切页，不显示走线或丝印。对已完成的分步布局仅保存任务，原调用方也可通过 `engineering_job_submit` 提交 `pcb.visual_review`，传入 `mode=saved_layout`、原目标三项、`kind=pcb`、`save_job_id` 和可选的 `image_artifact_ids`。结果将工程导出核验与原生图像判读分开。可疑旧画面仅作提醒，不应据此重放编辑或保存。
 
-已有单个矩形板框的未布线 PCB 可以先用 `pcb_snapshot(include_pads=true)` 读板，再通过 `engineering_job_submit` 提交 `pcb.placement_optimize`。选择 `mode=preserve_fixed`，提供 `session`、`project_id`、`document_id`、`snapshot_id`、原板框 `outline_id`、以毫米为单位的 `board`（左下角 `x_mm,y_mm` 和 `width_mm,height_mm`）、`fixed_refs` 与其余器件的 `placements`（每项为 `ref,x_mm,y_mm`）。板内件必须固定。可用 `edge_refs` 指定已从左侧伸出的固定件，仅支持可核对的椭圆焊盘与圆孔。
+已有单个矩形板框的未布线 PCB 可以先用 `pcb_snapshot(include_pads=true)` 读板，再通过 `engineering_job_submit` 提交 `pcb.placement_optimize`。选择 `mode=preserve_fixed`，提供 `session`、`project_id`、`document_id`、`snapshot_id`、原板框 `outline_id`、以毫米为单位的 `board`（左下角 `x_mm,y_mm` 和 `width_mm,height_mm`）、`fixed_refs` 与其余器件的 `placements`（每项为 `ref,x_mm,y_mm`）。板内件默认固定。可用 `edge_refs` 指定已从左侧伸出的固定件，仅支持可核对的椭圆焊盘与圆孔。
 
-同步新器件后若要保持板框完全不变，可在上述参数中加 `keep_outline=true`，按当前快照填写原板框尺寸、全部固定位号和板外待移动位号，不传旧任务号。此选项仅支持唯一的矩形板框，要求原生轮廓、边界和 PCB 信息报告中的板子尺寸相符，可核对第 11 层的 `NORMAL` 或 `BOARD_OUTLINE`。只接受 `state=ready`、`stage=placement`、`outline_proof.state=verified`、`resize_allowed=false` 的计划。核对 `targets` 中的目标坐标（mil）和 `fixed_refs`。有孔焊盘须能通过圆形金属化通孔与原生边界核验。执行后检查 `outline_unchanged=true`。不另行调整丝印，附属位号可随器件一起平移。
+若要保持板框完全不变，可在上述参数中加 `keep_outline=true`，按当前快照填写原板框尺寸、全部固定位号和待移动位号，不传旧任务号。此选项仅支持唯一的矩形板框，要求原生轮廓、边界和 PCB 信息报告中的板子尺寸相符，可核对第 11 层的 `NORMAL` 或 `BOARD_OUTLINE`。只接受 `state=ready`、`stage=placement`、`outline_proof.state=verified`、`outline_proof.resize_allowed=false` 的计划。核对 `targets` 中的目标坐标（mil）和 `fixed_refs`。圆形或方形通孔焊盘须通过金属化圆孔与原生边界核验。执行后检查 `outline_unchanged=true`。不另行调整丝印，附属位号可随器件一起平移。
+
+要平移已在板内的器件，规划和执行时都要传入 `keep_outline=true` 和相同的 `on_board_refs` 位号列表，例如 `["J1","J2"]`。此列表须与 `placements` 中当前锚点在板内的器件完全一致。禁止锁定件、分组件、旋转、原地不动或更改板框。目标位置被另一待移动件占用时，先移开占用者。若互相占位而无法依次平移，规划会返回 `occupied_translation_cycle`，不会自行选择临时位置。
 
 该模式只检查给定位置，按 0.25 mm 检查包围盒间距和边距。需要向下扩板时先返回 `outline` 阶段，改框后重新取快照和规划，通过后才有 `placement` 阶段。每次写入需独占编辑、持有当前页租约，使用 `pcb.placement_apply` 明确传入目标三项、`plan_id`、`stage` 和 `exclusive_editor_control=true`。仅第二阶段可显式请求 `save=true`。出现异常先读回核对，禁止重放。此模式不执行布线、独立丝印调整或机械审查。
 

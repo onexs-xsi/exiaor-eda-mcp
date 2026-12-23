@@ -1,4 +1,4 @@
-"""Strict preflight for an existing rectangular outline and off-board parts."""
+"""Strict preflight for a rectangular outline and explicitly scoped translations."""
 from math import hypot
 from . import pcb_geometry as g
 
@@ -83,6 +83,32 @@ def devices(scene):
     return result
 
 
+def confirmed_refs(value):
+    if (not isinstance(value, list) or not value
+            or not all(isinstance(ref, str) and ref.strip() for ref in value)
+            or len(set(value)) != len(value)):
+        raise ValueError('on_board_refs requires an explicit nonempty list of unique references')
+    return sorted(value)
+
+
+def _ordered_translations(changes, parts, boxes, board):
+    """Vacate each destination before moving into it. Never infer staging positions."""
+    pending = {m['ref']: m for m in changes}
+    initial = {r: {k: v*MM for k, v in parts[r]['bbox'].items()} for r in pending}
+    blockers = {
+        r: {other for other, box in initial.items() if r != other and any(
+            issue['rule'] == 'footprint_envelope_spacing'
+            for issue in g.placement_issues({r: boxes[r], other: box}, board))}
+        for r in pending}
+    ordered = []
+    while pending:
+        ready = [r for r in pending if not blockers[r].intersection(pending)]
+        if not ready:
+            return changes, [dict(rule='occupied_translation_cycle', refs=sorted(pending))]
+        ordered.extend(pending.pop(r) for r in ready)
+    return ordered, []
+
+
 def evaluate(scene, spec, *, verified_outline=None):
     rows = inventory(scene)
     outline = rows.get(('POLY', spec['outline_id']))
@@ -113,6 +139,14 @@ def evaluate(scene, spec, *, verified_outline=None):
             or fixed | moves.keys() != set(parts) or len(moves) != len(spec['placements'])
             or len(fixed) != len(spec['fixed_refs']) or len(edge) != len(spec['edge_refs'])):
         raise ValueError('Explicitly partition all parts into unique fixed and moving references')
+    approved = []
+    if 'on_board_refs' in spec:
+        approved = confirmed_refs(spec['on_board_refs'])
+        if resize or not verified_outline or verified_outline != spec['outline_id']:
+            raise ValueError('On-board translations require a verified fixed outline')
+    inside = sorted(r for r in moves if x <= parts[r]['X'] <= x+w and top-h <= parts[r]['Y'] <= top)
+    if inside != approved:
+        raise ValueError('Explicit on_board_refs must match the on-board targets exactly: '+', '.join(inside))
     changes, boxes, overhangs = [], {}, {}
     for ref, c in parts.items():
         src = rows['COMPONENT', c['PrimitiveId']]
@@ -128,10 +162,11 @@ def evaluate(scene, spec, *, verified_outline=None):
             continue
         item = moves[ref]
         if (src.get('groupId') != 0 or c['PrimitiveLock'] is not False
-                or (x <= c['X'] <= x+w and top-h <= c['Y'] <= top)
                 or set(item) != {'ref', 'x_mm', 'y_mm'}):
-            raise ValueError(f'Only translate ungrouped, unlocked, off-board parts: {ref}')
+            raise ValueError(f'Only translate ungrouped, unlocked parts without rotation: {ref}')
         pos = {k: round(g.mil(item[k+'_mm']), 4) for k in 'xy'}
+        if ref in approved and all(abs(pos[k]-c[k.upper()]) <= EPS for k in 'xy'):
+            raise ValueError(f'Keep stationary parts in fixed_refs: {ref}')
         boxes[ref] = g.translated_box(c, c['bbox'], pos['x']*MM, pos['y']*MM)
         changes.append(dict(ref=ref, primitive_id=c['PrimitiveId'], after=pos))
     issues = [v for v in g.placement_issues(boxes, board)
@@ -142,6 +177,8 @@ def evaluate(scene, spec, *, verified_outline=None):
             if any(i['rule'] == 'footprint_envelope_spacing' for i in
                    g.placement_issues({'part': boxes[ref], 'fill': box}, board)):
                 issues.append(dict(rule='protected_fill', refs=[ref], fill_id=uid))
+    if approved and not issues:
+        changes, issues = _ordered_translations(changes, parts, boxes, board)
     return dict(stage='outline' if resize else 'placement', board=board, before=outline['path'],
                 after=target, width=outline['width'], changes=changes, issues=issues,
                 fixed_refs=sorted(fixed), overhang_mm=overhangs, protected_fills=sorted(fills),
