@@ -4,9 +4,10 @@ from shapely.geometry import LineString
 from exiaor_eda_mcp import marker_contacts as M
 
 
-def model():
+def model(rotation=0):
     line = [20,0,30,0]
     return dict(segments=[dict(wire='one', shape=LineString([line[:2], line[2:]]))],
+                pins={'a':[dict(PinNumber='1', X=0, Y=0, Rotation=rotation)]},
                 wires={'one':dict(PrimitiveId='one', Net='GND', Line=line)},
                 terms={'a1':dict(component_id='a', component_type='part', pin_number='1',
                                  point=[0,0], no_connect=False)})
@@ -18,7 +19,7 @@ def review(m, pos, net='GND', lead=None):
 
 def test_standalone_points_block_only_intersecting_marker_requests():
     from shapely.geometry import Point
-    m = model()
+    m = model(rotation=90)
     m['segments'].append(dict(wire='two', shape=Point(5,0)))
     m['wires']['two'] = dict(PrimitiveId='two', Net='GND', Line=[5,0,5,0])
     assert review(m, [0,10], lead=[0,0,0,10])

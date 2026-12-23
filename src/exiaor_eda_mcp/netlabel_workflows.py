@@ -1,8 +1,6 @@
 """Guarded schematic network port/flag placement and rename workflow mixin."""
 from __future__ import annotations
 
-import math
-
 from . import marker_contacts, marker_preflight
 from .workflow_helpers import finite, plain
 
@@ -44,14 +42,12 @@ class NetlabelWorkflows:
                 if matches[0].get('NoConnected'):
                     raise ValueError('The target pin is marked unconnected')
                 pin = matches[0]
-                start_x, start_y = finite(pin['X'], 'pin x'), finite(pin['Y'], 'pin y')
                 length = finite(item.get('lead_length', 60), 'lead_length')
                 if length <= 0:
                     raise ValueError('A pin marker requires a positive lead_length; overlapping pins are not electrically connected')
-                angle = math.radians(finite(pin['Rotation'], 'pin rotation'))
-                x = round(start_x + length * math.cos(angle), 8)
-                y = round(start_y - length * math.sin(angle), 8)
-                lead = [start_x, start_y, x, y]
+                bounds = await self.api(p, 'sch_Primitive.getPrimitivesBBox', [[item['component_id']]])
+                lead = marker_contacts.outward_lead(pin, length, bounds)
+                x, y = lead[2:]
             else:
                 x, y = finite(item.get('x'), 'x'), finite(item.get('y'), 'y')
                 lead = None

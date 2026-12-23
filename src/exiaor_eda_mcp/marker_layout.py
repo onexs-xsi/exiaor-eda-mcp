@@ -101,7 +101,10 @@ def move_leaf_anchors(scene, components, selected, moves):
         ends=[i for i,pt in enumerate(wire['points']) if math.dist(pt,a)<1e-6]
         if len(wire['points'])!=2 or len(ends)!=1:raise ValueError('Marker must terminate its wire, never sit on a junction')
         index=ends[0];other=wire['points'][1-index]
-        if abs((target[0]-other[0])*(a[1]-other[1])-(target[1]-other[1])*(a[0]-other[0]))>1e-5 or (target[0]-other[0])*(a[0]-other[0])+(target[1]-other[1])*(a[1]-other[1])<=0:raise ValueError('Move along the existing terminal axis without crossing the fixed endpoint')
+        if abs((target[0]-other[0])*(a[1]-other[1])-(target[1]-other[1])*(a[0]-other[0]))>1e-5 or (target[0]-other[0])*(a[0]-other[0])+(target[1]-other[1])*(a[1]-other[1])<=0:
+            raise ValueError('Move along the existing terminal axis without crossing the fixed endpoint. '
+                             'For an inverted lead, preview the marker alone with '
+                             'schematic_component_transform_plan and routing=tails')
         dx,dy=target[0]-a[0],target[1]-a[1]
         for obj in objects:
             if obj['id']==key or obj.get('parent_id')==key:

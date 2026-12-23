@@ -8,6 +8,30 @@ from .schematic_live_inventory import measured_names
 from .schematic_pose import _wire_model
 from .schematic_wires import terminals
 from .store import fingerprint
+from .workflow_helpers import finite
+
+
+def pin_axis(pin):
+    """Native pin rotations are counterclockwise in API coordinates (+Y up)."""
+    angle = finite(pin.get('Rotation'), 'pin rotation')
+    if angle % 90:
+        raise ValueError('A connecting lead requires a quarter-turn pin rotation')
+    return ((1, 0), (0, 1), (-1, 0), (0, -1))[int(angle % 360) // 90]
+
+
+def outward_lead(pin, length, bounds):
+    from .visual import valid_box
+    x, y = finite(pin['X'], 'pin x'), finite(pin['Y'], 'pin y')
+    dx, dy = pin_axis(pin)
+    if not valid_box(bounds):
+        raise ValueError('Cannot verify the source symbol bounds for a pin lead')
+    # Require the connection point on the outgoing side. Allow the outline
+    # stroke to straddle the anchor by half a drawing unit.
+    axis, pos, sign = ('X', x, dx) if dx else ('Y', y, dy)
+    edge = bounds[('max' if sign > 0 else 'min') + axis]
+    if (pos - edge) * sign < -0.5:
+        raise ValueError('Pin rotation conflicts with the measured symbol bounds. Inspect the pin before placement')
+    return [x, y, round(x + length * dx, 8), round(y + length * dy, 8)]
 
 
 async def read(w, p, source, rows, parts):
@@ -50,6 +74,9 @@ def check(model, prepared, placements):
                     or str(pin['pin_number']) != str(item['pin_number']) or pin['no_connect'] is not False
                     or pin['point'] != lead[:2]):
                 raise ValueError('The intended marker source pin changed or has an NC mark')
+            rows = [r for r in model['pins'][pin['component_id']] if str(r['PinNumber']) == str(pin['pin_number'])]
+            if len(rows) != 1 or sum(d * (b-a) for d, a, b in zip(pin_axis(rows[0]), lead[:2], lead[2:])) <= 0:
+                raise ValueError('The measured pin direction changed before marker placement')
         elif touched or len(wire_ids) > 1 or any(model['wires'][key].get('Net') != name for key in wire_ids):
             raise ValueError('Place on one matching named wire or use a free position, away from coincident pins')
         expected.append(dict(point=[x, y], wire_ids=sorted(wire_ids), pin_ids=sorted(touched)))

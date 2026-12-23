@@ -192,11 +192,16 @@ def build_connected_geometry(snapshot, components, pins, changes, *, routing='ta
     return route_pin_moves(snapshot, pins, moves, pin_moves, routing=routing, require_wires=True)
 
 
-def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires, path_penalty=None):
+def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires, path_penalty=None,
+                    preserve_points=False):
     """Route measured terminal moves. Supports changes that leave some pins stationary."""
     selected = {m['primitive_id'] for m in moves}
     locked = {r['id'] for r in snapshot['records'] if r['properties'].get('locked')}
-    source = _segments(snapshot)
+    measured = _segments(snapshot, allow_points=preserve_points)
+    # A standalone point has no routable edge. Only the source transform
+    # path checks its native owner and coordinates before AND after the edit.
+    fixed = STRtree([s['shape'] for s in measured if s['a'] == s['b']])
+    source = [s for s in measured if s['a'] != s['b']]
     anchors = defaultdict(list)
     for key, items in pins.items():
         for pin in items:
@@ -235,6 +240,8 @@ def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires,
         old,new=tuple(move['before']),tuple(move['after'])
         if old == new:
             continue
+        if any(fixed.query(Point(pt), predicate='intersects').size for pt in (old, new)):
+            raise ValueError('Cannot move a terminal from or onto a standalone wire point')
         owners=sorted(owners_at(old))
         if not owners:
             # Direct pin-to-pin contacts cannot be left behind by translation.
@@ -257,6 +264,8 @@ def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires,
     if affected & touching_groups:
         # Splitting a crossing into submitted endpoints may create a junction.
         raise ValueError('Existing cross-group wire contact has unsupported junction semantics')
+    if any(s['wire'] in affected and fixed.query(s['shape'], predicate='intersects').size for s in source):
+        raise ValueError('Affected wire touches a standalone wire point')
     for wire in affected:
         adjacency=defaultdict(set)
         for edge in edges:
@@ -282,6 +291,8 @@ def route_pin_moves(snapshot, pins, moves, pin_moves, *, routing, require_wires,
     shapes = [LineString(path['points']) for path in paths]
     paths_index = STRtree(shapes)
     for i, a in enumerate(paths):
+        if a['wire'] in affected and fixed.query(shapes[i], predicate='intersects').size:
+            raise ValueError('Local route touches a standalone wire point')
         for j in paths_index.query(shapes[i], predicate='intersects'):
             if j <= i:
                 continue

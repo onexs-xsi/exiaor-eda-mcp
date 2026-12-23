@@ -53,6 +53,7 @@ async def apply(w, p, before, components, group, checkpoint, exact_scope, progre
                    original_fingerprint=plan['fingerprint'], changed_components=[
                        m['primitive_id'] for m in geometry['changes']],
                    changed_wire_ids=[r['primitive_id'] for r in geometry['wires']],
+                   reversed_leads=geometry['reversed_leads'], device_cache_ids=geometry['device_cache_ids'],
                    empty_wire_attributes=defaults, terminal_digest=wanted['terminals'],
                    pin_anchors_verified=True, terminal_contacts_preserved=True)
     w.store.operation_receipt(receipt, dict(job_id=p['_job_id'], state='read_back', **details))

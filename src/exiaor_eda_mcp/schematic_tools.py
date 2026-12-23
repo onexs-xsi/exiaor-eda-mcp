@@ -166,7 +166,9 @@ def register(registrar, settings, request):
         Markers use outward horizontal centered Names. ports_only requires no
         flags or visible wire NET names. Explicit anchor_moves extend or shorten
         one straight leaf (max 200 units), preserving contacts under guarded
-        project-wide netlist verification. Otherwise anchors stay fixed.
+        project-wide netlist verification. For an inverted lead use
+        schematic_component_transform_plan on the marker alone with routing=tails.
+        Otherwise anchors stay fixed.
         Labels align explicit NET text and reject body_sides and anchor_moves.
         Font floor 10 units and full-page obstacles apply.
         """
