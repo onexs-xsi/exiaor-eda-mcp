@@ -14,11 +14,13 @@ def source(data):
                                for kind, rows in data.items() for key, value in rows.items()))
 
 
-@pytest.mark.parametrize('fault', [None, 'not_placed', 'wrong_uid', 'subpart', 'other_device', 'foreign_cache',
+@pytest.mark.parametrize('fault', [None, 'switch', 'wrong_switch_uid', 'not_placed', 'wrong_uid', 'subpart', 'other_device', 'foreign_cache',
                                     'value', 'strikeout', 'moved', 'reordered', 'tie', 'export', 'z', 'removed'])
 def test_exported_library_template_renumbering_requires_native_identity_and_label_order(fault):
     ref = dict(libraryUuid='public', uuid='a'*16, name='Capacitor')
     uid = 'exiaor_eda_mcp_' + 'c'*32
+    if fault in ('switch', 'wrong_switch_uid'):
+        uid = 'native-uid'
     component = dict(PrimitiveId='c', ComponentType='part', Component=ref, Designator='C1',
                      SubPartName='cap', UniqueId=uid, Symbol=dict(uuid='b'*16))
     fields = {
@@ -53,13 +55,18 @@ def test_exported_library_template_renumbering_requires_native_identity_and_labe
     if fault == 'export': exported['ATTR']['Name']['y'] = 40
     if fault == 'z': exported['ATTR']['Manufacturer']['zIndex'] = 99
     if fault == 'removed': del after['ATTR']['Group ID']
+    kwargs = {}
+    if fault in ('switch', 'wrong_switch_uid'):
+        component.update(SupplierId='C2826937', Rotation=180, Mirror=False)
+        ids = []
+        kwargs['switch_uids'] = {'c': uid if fault == 'switch' else 'other'}
     args = source(prior), source(after), exported, [component], ids
-    if fault:
+    if fault and fault != 'switch':
         with pytest.raises(ValueError):
-            reload.verify(*args)
+            reload.verify(*args, **kwargs)
     else:
         original = deepcopy(args)
-        result = reload.verify(*args)
+        result = reload.verify(*args, **kwargs)
         assert len(result['attributes']) == len(fields) and result['verified_placements'] == ['c']
         assert args == original
 

@@ -8,10 +8,21 @@ from .schematic_replacement import PLAN_KIND, PRESERVED
 from .text_patch import source_records
 
 
-def _original(before, ids):
+def _original(before, ids, switches=None):
     rows = source_records(before['source'])
     attrs = embedded_devices._attributes((r['properties'] for r in rows if r['key'][0] == 'ATTR'), ids)
     parts = {row['key'][1]: row['properties'].get('partId') for row in rows if row['key'][0] == 'COMPONENT'}
+    for key, proof in (switches or {}).items():
+        if key not in parts:
+            raise ValueError('Original switch is missing from backup')
+        source = next(row['properties'] for row in rows if row['key'] == ('COMPONENT', key))
+        device = proof['source_device']
+        if (parts[key] != proof['source_part'] or attrs[key].get('Symbol') != proof['source_symbol']
+                or attrs[key].get('Designator') != proof['request']['designator']
+                or attrs[key].get('Device') not in ('', device['uuid'])
+                or not embedded_devices._device_cache(source, device)):
+            raise ValueError('Original switch source and measured library identity differ')
+        attrs[key]['Device'] = device['uuid']
     if not ids <= parts.keys() or any(set(a) != {'Unique ID', 'Device', 'Symbol', 'Designator'}
                                      or not all(a.values()) for a in attrs.values()):
         raise ValueError('Original identities missing from replacement backup')
@@ -48,6 +59,7 @@ def validate(service, p, edited, native):
     current = {c['PrimitiveId']:c for c in native}
     expected = plan['fingerprint']
     pairs = {}
+    switches = {row['primitive_id']:row['switch'] for row in plan['items'] if 'switch' in row}
     for n, (item, reviewed) in enumerate(zip(items, plan['items'], strict=True)):
         before = service.store.get(item['backup_id'], kind='document-backup')
         old, new = reviewed['primitive_id'], item.get('primitive_id')
@@ -57,13 +69,22 @@ def validate(service, p, edited, native):
                 or before.get('document') != edited['document'] or not before.get('source')):
             raise ValueError('Replacement backup or edit chain is incomplete')
         if n == 0:
-            attrs, parts = _original(before, original_ids)
+            attrs, parts = _original(before, original_ids, switches)
             inventory = set(parts)
         if old not in inventory or old != new and new in inventory:
             raise ValueError('Replacement reused another instance ID')
         inventory.remove(old)
         inventory.add(new)
         original, part, target = reviewed['original'], current[new], reviewed['target']
+        if old in switches:
+            proof = switches[old]
+            if (item.get('method') != 'staged_switch_half_turn' or item.get('switch_contacts') != proof
+                    or item.get('effective_names_verified') is not True or item.get('target_rotation') != 180
+                    or proof['rotation'] != 180 or original['Rotation'] != 0 or original['Mirror'] is not False
+                    or item.get('no_connects') != proof['target_nc'] or new == old
+                    or item.get('pin_positions') != reviewed['target_pin_positions']):
+                raise ValueError('Incomplete half-turn switch readback or changed contact mapping')
+            original = dict(original, Rotation=proof['rotation'])
         if (part.get('ComponentType') != 'part' or not (part.get('Component') or {}).get('libraryUuid')
                 or part.get('Component') != item.get('device') or part.get('Footprint') != item.get('footprint')
                 or part['Component'].get('libraryUuid') != target['library_uuid']
@@ -74,12 +95,33 @@ def validate(service, p, edited, native):
                 or not parts[old]):
             raise ValueError('Native replacement no longer matches the reviewed identity')
         pairs[new] = dict(original_id=old, attributes=attrs[old], part_id=parts[old])
+        if old in switches:
+            pairs[new].update(source_device=switches[old]['source_device'], switch=switches[old],
+                              positions=reviewed['target_pin_positions'])
         expected = item.get('fingerprint')
     if inventory != current.keys() or expected != edited['fingerprint']:
         raise ValueError('Replacement changed another component or the edited page')
     evidence = dict(replacement_job_id=key, edit_backup_id=result['backup_id'],
                     replacement_ids=sorted(pairs), replacement_receipt_verified=True)
+    if switches:
+        evidence['verified_switch_ids'] = sorted(pairs)
     return evidence, pairs
+
+
+async def check_switches(w, p, page, pairs):
+    from . import switch_replacement
+    from .schematic_replacement import _pin_positions, _verify_nc_records
+    proofs = {key:row['switch'] for key,row in pairs.items() if 'switch' in row}
+    if not proofs:
+        return
+    context = await w.native_measurements(p, page, include_boxes=False)
+    for key, proof in proofs.items():
+        pins = context['all_component_pins'][key]
+        if _pin_positions(pins, 'PinNumber', ('X','Y')) != pairs[key]['positions']:
+            raise ValueError('Reviewed switch anchors changed before or after save')
+        _verify_nc_records(page, pairs[key]['positions'], proof['target_nc'],
+                           {row['PinNumber']:row['PrimitiveId'] for row in pins})
+    await switch_replacement.check_networks(w, p, page, context, proofs, replaced=True)
 
 
 async def check_disk(w, p, group, parts, pairs):

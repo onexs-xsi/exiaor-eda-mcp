@@ -93,6 +93,12 @@ export async function scopedReplacementStage(ctx: RuntimeContext, p: Data): Prom
     if (!original || original.getState_X() !== x || original.getState_Y() !== y ||
         original.getState_Rotation() !== rotation || original.getState_Mirror() !== mirror)
       throw new Error('Original schematic pose changed');
+    // Never change the original instance. Only a reviewed four-contact plan
+    // can request the half turn on the newly staged symbol.
+    const halfTurn = p.switch_half_turn;
+    if (halfTurn !== undefined && (halfTurn !== true || rotation !== 0 || mirror ||
+        original.getState_SupplierId() !== 'C87494' || new_device_name !== '1TS026A-1400-0550-CT'))
+      throw new Error('Unverified switch staging pose or identity');
     await replacementSource(ctx, p, before, epoch);
     return await eda.sch_SourcePrimitiveComponent.add({
       ...identity,
@@ -100,7 +106,7 @@ export async function scopedReplacementStage(ctx: RuntimeContext, p: Data): Prom
       name: new_device_name,
       x,
       y,
-      rotation,
+      rotation: halfTurn === true ? 180 : rotation,
       mirror,
     });
   }

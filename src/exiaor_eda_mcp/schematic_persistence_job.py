@@ -62,7 +62,7 @@ def _verified_patch(service, p):
     return result
 
 
-async def _read_saved_placement(w, p, group, edited, native, ids, embedded, capture_page):
+async def _read_saved_placement(w, p, group, edited, native, ids, embedded, capture_page, *, switch_uids=None):
     """Reconcile a delayed V4 layer update without ever repeating a save.
 
     A complete but transient native mismatch needs two subsequent matching
@@ -77,7 +77,8 @@ async def _read_saved_placement(w, p, group, edited, native, ids, embedded, capt
         if saved['fingerprint'] != edited['fingerprint']:
             page = await schematic_project_evidence.page(w, p, group)
             defaults = await asyncio.to_thread(
-                schematic_export_reload.verify_saved_placement, edited, saved, page, native, ids)
+                schematic_export_reload.verify_saved_placement, edited, saved, page, native, ids,
+                **({'switch_uids':switch_uids} if switch_uids else {}))
         try:
             await embedded_devices.recheck(w, p, saved['source'], embedded)
         except embedded_devices.ProofMismatch:
@@ -170,6 +171,7 @@ async def verify(service, p, *, mutation=None):
     if scope and receipts.intersection({'placement_job_id', 'replacement_job_id'}):
         raise ValueError('Placement or replacement verification requires the only editable page')
     replacement = None
+    switch_uids = {}
     placement = None
     edit = _verified_patch(service, p) if 'text_patch_job_id' in p else None
     group, opened = await exact_scope()
@@ -222,6 +224,9 @@ async def verify(service, p, *, mutation=None):
     elif 'replacement_job_id' in p:
         from . import schematic_replacement_receipt
         replacement, pairs = schematic_replacement_receipt.validate(service, p, edited, native)
+        if replacement.get('verified_switch_ids'):
+            switch_uids = {key:pairs[key]['attributes']['Unique ID'] for key in replacement['verified_switch_ids']}
+            await schematic_replacement_receipt.check_switches(w, p, edited, pairs)
         progress.update(replacement)
         checkpoint('checking_replacement')
         embedded = await embedded_devices.capture(w, p, edited['source'], native, track_all=True, replaced=pairs)
@@ -265,9 +270,10 @@ async def verify(service, p, *, mutation=None):
     checkpoint('checking_saved_source')
     reviewed_fingerprint = expected
     save_defaults = None
-    if export and placement and embedded and embedded.get('all_parts_verified') is True:
+    if export and (placement or switch_uids) and embedded and embedded.get('all_parts_verified') is True:
         saved, save_defaults = await _read_saved_placement(
-            w, p, group, edited, native, placement['placement_ids'], embedded, capture_page)
+            w, p, group, edited, native, sorted(switch_uids) if switch_uids else placement['placement_ids'],
+            embedded, capture_page, switch_uids=switch_uids)
     else:
         saved = await capture_page()
         if saved['fingerprint'] != expected:
@@ -328,6 +334,7 @@ async def verify(service, p, *, mutation=None):
                 sample = await measure_wires(w, p, native)
             verified = await asyncio.to_thread(
                 schematic_export_reload.verify, saved, current, page, native, ids,
+                **({'switch_uids':switch_uids} if switch_uids else {}),
                 **({'sample': sample} if sample is not None else {}),
                 anchored=(embedded or {}).get('anchored_hidden_net_ids', ()))
             if verified['export_digest'] != exported['exported_page_digest']:
@@ -354,6 +361,9 @@ async def verify(service, p, *, mutation=None):
                 w, p, reopened['source'], embedded, previous_source=saved['source'])
             if reordered:
                 readback['verified_wire_permutations'] = reordered
+            if switch_uids:
+                await schematic_replacement_receipt.check_switches(w, p, reopened, pairs)
+                readback['switch_contacts_verified'] = True
         if scope:
             await schematic_save_scope.visit(w, p, siblings, checkpoint)
         await verify_saved_objects()

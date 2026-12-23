@@ -17,11 +17,21 @@ class SchematicBlock(Contract):
     members: Annotated[list[Identifier], Field(max_length=19)]
 
 
+class SwitchContacts(Contract):
+    designator: Identifier
+    signal_net: Identifier
+    source_supplier_id: Literal['C87494']
+    target_supplier_id: Literal['C2826937']
+    equivalent_pairs: list[list[Identifier]]
+    pin_map: dict[str, Identifier]
+
+
 class ReplacementSelection(Contract):
     primitive_id: Identifier
     library_uuid: Identifier
     device_uuid: Identifier
     allow_staged_same_anchor: StrictBool = False
+    switch_contacts: SwitchContacts | None = None
 
 
 def register(registrar, settings, request):
@@ -121,18 +131,19 @@ def register(registrar, settings, request):
                                                items: Annotated[list[ReplacementSelection], Field(min_length=1, max_length=20)] | None = None,
                                                as_job: StrictBool = False,
                                                allow_staged_same_anchor: StrictBool = False) -> dict[str, Any]:
-        """Preflight one exact part selection or a batch on one schematic page. Review numbered pin functions and the target footprint before setting allow_staged_same_anchor on a single selection or individual batch item. It permits staged replacement after a confirmed native rejection only when all pin anchors match. A changed anchor can only reconnect a short unambiguous terminal line on its original axis. Set as_job=True for a job receipt."""
+        """Preflight exact part selections. allow_staged_same_anchor permits staging only after confirmed native rejection with all numbered anchors matched. Short tails can only move along their axis. For reviewed C87494 to C2826937 switches only, use items[].switch_contacts with designator, signal_net, source_supplier_id, target_supplier_id, equivalent_pairs=[["1","2"],["3","4"]] and pin_map={"1":"1","2":"2","3":"4","4":"3"}. Review the new footprint, 180 degree pose, GND on 1, signal on 4, NC on 2/3. Requires an exclusive lease and engineering_job_submit with exclusive_editor_control=true for apply. Set as_job=True for a job receipt."""
         return await request(settings, 'schematic.component_replace.plan', dict(session=session, project_id=project_id,
             document_id=document_id, primitive_id=primitive_id, library_uuid=library_uuid, device_uuid=device_uuid,
-            items=None if items is None else [item.model_dump() for item in items], as_job=as_job,
+            items=None if items is None else [item.model_dump(exclude_none=True) for item in items], as_job=as_job,
             **({'allow_staged_same_anchor': True} if allow_staged_same_anchor else {})))
 
     @registrar.tool(domain='schematic', annotations=write, structured_output=True)
     async def schematic_component_replace_apply(session: Identifier, project_id: Identifier, document_id: Identifier,
-                                                plan_id: Identifier) -> dict[str, Any]:
+                                                plan_id: Identifier, exclusive_editor_control: StrictBool = False) -> dict[str, Any]:
         """Queue a fresh single or batch replacement on the exact schematic page. Each item has its own pre-write backup and readback of identity, assembly flags, footprint and local electrical contacts. Stops the batch on the first unconfirmed item. Uses schematic verification without invoking Save All. For state=replaced, pass its job_id as replacement_job_id and result.after_fingerprint to schematic_save_reopen_verify under the same lease."""
         return await request(settings, 'job.submit', {'operation': 'schematic.component_replace.apply', 'parameters':
-            dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id)})
+            dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id,
+                 **({'exclusive_editor_control':True} if exclusive_editor_control else {}))})
 
     @registrar.tool(domain='layout', annotations=read, structured_output=True)
     async def schematic_cleanup_plan(session: str, project_id: str, document_id: str,

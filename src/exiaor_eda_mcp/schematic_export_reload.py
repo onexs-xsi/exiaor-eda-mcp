@@ -85,7 +85,15 @@ def _negative_template(old, owner, part, fields, page):
     return True
 
 
-def verify_saved_placement(edited, saved, page, components, placements):
+def _verified_uid(part, switch_uid):
+    uid = part.get('UniqueId')
+    if switch_uid is not None:
+        return (bool(switch_uid) and uid == switch_uid and part.get('SupplierId') == 'C2826937'
+                and part.get('Rotation') == 180 and part.get('Mirror') is False)
+    return isinstance(uid, str) and bool(re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', uid))
+
+
+def verify_saved_placement(edited, saved, page, components, placements, *, switch_uids=None):
     """V4 assigns layer 1 or the library template's -5 to hidden placement IDs.
 
     Callers also verify native bindings, pins and wires against the project export.
@@ -120,7 +128,7 @@ def verify_saved_placement(edited, saved, page, components, placements):
         if (kind != 'ATTR' or owner not in pending or b.get('key') != 'Unique ID'
                 or len(by_owner[owner]['Unique ID']) != 1
                 or part.get('ComponentType') != 'part' or not (part.get('Component') or {}).get('libraryUuid')
-                or not re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', part.get('UniqueId') or '')
+                or not _verified_uid(part, (switch_uids or {}).get(owner))
                 or b.get('value') != part['UniqueId'] or type(z) is not int
                 or not (z == 1 or z == -5 and _negative_template(old, owner, part, by_owner[owner], page))
                 or any(b.get(k, False) is not None for k in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible'))
@@ -130,7 +138,8 @@ def verify_saved_placement(edited, saved, page, components, placements):
         pending.remove(owner)
         record['properties'] = a
         changes.append(dict(primitive_id=aid, parent_id=owner, key='Unique ID', old_z=None, new_z=z))
-    if pending or content_fingerprint(clean) != edited['fingerprint']:
+    if (not changes or (pending and not switch_uids) or (switch_uids and set(switch_uids) != set(placements))
+            or content_fingerprint(clean) != edited['fingerprint']):
         raise ValueError('Incomplete placement layers or other source change during save')
     return dict(reviewed_fingerprint=edited['fingerprint'], saved_fingerprint=saved['fingerprint'],
                 attributes=changes, verified_placements=sorted(placements),
@@ -148,14 +157,14 @@ def _layers(fields, side):
     return [layers[z] for z in sorted(layers)]
 
 
-def _placed(fields, component, live, stored):
+def _placed(fields, component, live, stored, switch_uid=None):
     """Require a whole verified library instance, including both positioned labels."""
     device = component.get('Component') or {}
     uid = component.get('UniqueId')
     values = {'Unique ID': uid, 'Device': device.get('uuid'),
               'Symbol': (component.get('Symbol') or {}).get('uuid'), 'Designator': component.get('Designator')}
     if (component.get('ComponentType') != 'part' or not device.get('libraryUuid')
-            or not isinstance(uid, str) or not re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', uid)
+            or not _verified_uid(component, switch_uid)
             or not _device_cache(live, device) or 'Name' not in fields
             or any(not v or k not in fields or fields[k][0].get('value') != v for k, v in values.items())
             or not component.get('SubPartName') or stored.get('partId') != component['SubPartName']
@@ -172,13 +181,14 @@ def _placed(fields, component, live, stored):
         observed.add(z)
 
 
-def _stored_layer(a, saved, *, placement=False):
+def _stored_layer(a, saved, *, placement=False, switch_uid=None):
     if 'zIndex' not in saved:
         return False
     if saved['zIndex'] is None:
         # Only hidden placement IDs and NET labels use a null exported layer.
         uid = (a.get('key') == 'Unique ID' and (a.get('zIndex') == -5 or placement and a.get('zIndex') == 1)
-               and bool(re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', a.get('value') or ''))
+               and (bool(re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', a.get('value') or ''))
+                    or bool(switch_uid) and a.get('value') == switch_uid)
                and all(k in a and a[k] is None for k in ('x', 'y', 'rotation', 'keyVisible', 'valueVisible')))
         if not uid and a.get('key') != 'NET':
             return False
@@ -212,7 +222,7 @@ def _default_style(a, b, native, old, page):
     return bool(values.get(key)) and a.get('value') == values[key]
 
 
-def verify(saved, current, page, components, placements=(), *, anchored=(), sample=None):
+def verify(saved, current, page, components, placements=(), *, anchored=(), sample=None, switch_uids=None):
     """Compare both snapshots to one independent export. Never edit caller data."""
     expected = projection(saved['source'], page, components)
     from . import schematic_reload_templates as templates
@@ -225,7 +235,8 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
     if old.keys() != new.keys():
         raise ValueError('Reopened source has different record identities')
     native = {c['PrimitiveId']: c for c in components}
-    placed = set(placements)
+    switch_uids = switch_uids or {}
+    placed = set(placements) | set(switch_uids)
     if not placed <= native.keys():
         raise ValueError('Missing placement component on reload')
     links, display = set(), None
@@ -268,7 +279,7 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
             stored = dict(stored, zIndex=0)
         if (type(before) is not int or not -5 <= before <= 100000 or type(after) is not int
                 or not 1 <= after <= 100000 or fingerprint({**base, 'zIndex': before}) != fingerprint(a)
-                or not _stored_layer(a, stored, placement=owner in placed)):
+                or not _stored_layer(a, stored, placement=owner in placed, switch_uid=switch_uids.get(owner))):
             raise ValueError('Unconfirmed attribute change in project export')
         if key == 'NET':
             if (('WIRE', owner) not in old or owner not in page.get('WIRE', {})
@@ -279,7 +290,8 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
                 raise ValueError('Unverified network label layer on reload')
         elif owner in placed:
             if owner not in checked:
-                _placed(fields[owner], native[owner], new['COMPONENT', owner], page['COMPONENT'][owner])
+                _placed(fields[owner], native[owner], new['COMPONENT', owner], page['COMPONENT'][owner],
+                        switch_uids.get(owner))
                 checked.add(owner)
         elif owner in markers:
             if owner not in checked_markers:

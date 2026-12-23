@@ -5,6 +5,7 @@ from hashlib import sha256
 import math
 import re
 
+from . import switch_replacement as switches
 from .document_source import component_content, parse_source
 from .jobs import JobCancelled
 from .layout_workflows import normalize_wire_attribute_order
@@ -149,8 +150,14 @@ async def _preflight_item(w, p):
         return {'state': 'blocked', 'reason': 'Replacement requires the same numbered symbol pins and target pads',
                 'source_pin_count': len(actual_pins), 'target_pin_count': len(new_pins),
                 'target_pad_count': len(pads)}
+    switch = None
     try:
-        anchors = _new_anchors(component, old_pins, new_pins, actual_pins)
+        if 'switch_contacts' in p:
+            switch = switches.plan(p['switch_contacts'], component, replacement, old_geometry, new_geometry,
+                                   old_pins, new_pins, actual_pins, no_connects)
+            anchors = switches.pin_positions(actual_pins)
+        else:
+            anchors = _new_anchors(component, old_pins, new_pins, actual_pins)
     except ValueError as error:
         return {'state': 'blocked', 'reason': str(error)}
     allow_staged_same_anchor = p.get('allow_staged_same_anchor', False)
@@ -167,11 +174,12 @@ async def _preflight_item(w, p):
     target_family = str(props.get('designator', '')).upper().rstrip('?')
     passive_fallback = (family is not None and family[1].upper() == target_family
                         and set(new_pins) == {'1', '2'} and not any(no_connects.values()))
-    stage_supported = ((allow_staged_same_anchor or passive_fallback)
+    stage_supported = ((allow_staged_same_anchor or passive_fallback or switch is not None)
                        and all(type(component.get(key)) is bool for key in ('AddIntoBom', 'AddIntoPcb')))
     return {'state': 'planned', 'primitive_id': primitive, 'original': {key: component.get(key) for key in PRESERVED},
             'pin_positions': actual_pins, 'symbol_pins': new_pins, 'pads': pads,
             'target_pin_positions': anchors, 'no_connects': no_connects, 'stage_supported': stage_supported,
+            **({'switch': switch} if switch else {}),
             **({'allow_staged_same_anchor': True} if allow_staged_same_anchor else {}),
             **({'nc_pin_ids': pin_ids} if any(no_connects.values()) else {}),
             'footprint_signature': _footprint_signature(package_geometry),
@@ -180,8 +188,10 @@ async def _preflight_item(w, p):
                        'identity_properties': expected}}
 
 
-async def _terminal_inventory(w, p, snapshot, selected, aliases=None):
+async def _terminal_inventory(w, p, snapshot, selected, aliases=None, *, switches_by_id=None, replaced=False):
     context = await w.native_measurements(p, snapshot, include_boxes=False)
+    if switches_by_id:
+        await switches.check_networks(w, p, snapshot, context, switches_by_id, replaced=replaced)
     terminals = {}
     for primitive, rows in context['all_component_pins'].items():
         original = (aliases or {}).get(primitive, primitive)
@@ -214,13 +224,16 @@ async def _preflight(w, p, requests):
         items.append({**item, 'line_edits': []})
     if len({item['original']['UniqueId'] for item in items}) != len(items):
         raise ValueError('Replacement batch contains ambiguous Unique IDs')
+    reviewed = {item['primitive_id']:item['switch'] for item in items if 'switch' in item}
+    if reviewed and len(reviewed) != len(items):
+        raise ValueError('Use a separate batch for explicitly reviewed switches')
     moves = {(item['primitive_id'], number): tuple(target)
-             for item in items for number, target in item['target_pin_positions'].items()
+             for item in items if 'switch' not in item for number, target in item['target_pin_positions'].items()
              if target != item['pin_positions'][number]}
     nc = {(item['primitive_id'], number) for item in items for number, enabled in item['no_connects'].items() if enabled}
     if moves or nc:
         selected = {item['primitive_id'] for item in items}
-        terminals = await _terminal_inventory(w, p, before, selected)
+        terminals = await _terminal_inventory(w, p, before, selected, switches_by_id=reviewed)
         wires = source_wires(before)
         modified = set()
         try:
@@ -243,10 +256,18 @@ async def _preflight(w, p, requests):
             return {'state': 'blocked', 'reason': str(error), 'requires_attention': True}
     if (await w.capture(p))['fingerprint'] != before['fingerprint']:
         raise ValueError('Schematic changed during replacement preflight')
-    return {'state': 'planned', 'document': before['document'], 'fingerprint': before['fingerprint'], 'items': items}
+    result = {'state': 'planned', 'document': before['document'], 'fingerprint': before['fingerprint'], 'items': items}
+    if reviewed:
+        from .schematic_source_job import _identity
+        from .schematic_replacement_receipt import _original
+        _original(before, set(reviewed), reviewed)
+        result['identity'] = _identity(w.service, p)
+    return result
 
 
 def _selections(p):
+    if 'switch_contacts' in p:
+        raise ValueError('Supply switch_contacts on each item in the reviewed batch')
     items = p.get('items')
     single = {key: p.get(key) for key in SELECTOR}
     opt_in = p.get('allow_staged_same_anchor', False)
@@ -257,12 +278,18 @@ def _selections(p):
     elif opt_in or any(value is not None for value in single.values()):
         raise ValueError('Supply one replacement or a batch of replacements')
     required = set(SELECTOR)
-    allowed = required | {'allow_staged_same_anchor'}
+    allowed = required | {'allow_staged_same_anchor', 'switch_contacts'}
     if (not isinstance(items, list) or not 1 <= len(items) <= 20
             or any(not isinstance(item, dict) or not required <= item.keys() <= allowed
                    or type(item.get('allow_staged_same_anchor', False)) is not bool for item in items)):
         raise ValueError('Replacement requires 1–20 exact device selections')
+    for item in items:
+        if 'switch_contacts' in item:
+            switches.validate(item['switch_contacts'])
+            if item.get('allow_staged_same_anchor'):
+                raise ValueError('Switch contact review cannot be combined with generic staging')
     selections = [{**{key: _text(item[key], key) for key in SELECTOR},
+                   **({'switch_contacts':item['switch_contacts']} if 'switch_contacts' in item else {}),
                    **({'allow_staged_same_anchor': True} if item.get('allow_staged_same_anchor') else {})}
                   for item in items]
     if len({item['primitive_id'] for item in selections}) != len(selections):
@@ -277,7 +304,9 @@ async def replacement_plan(w, p):
     key = w.store.save(PLAN_KIND, evidence)
     items = [{'primitive_id': item['primitive_id'], 'designator': item['original']['Designator'],
               'target': item['target'], 'pin_count': len(item['pin_positions']), 'line_edits': item['line_edits'],
-              'nc_pins': sorted(number for number, enabled in item['no_connects'].items() if enabled),
+              'nc_pins': sorted(number for number, enabled in item.get('switch', {}).get('target_nc', item['no_connects']).items() if enabled),
+              **({'switch_contacts': item['switch'], 'target_pin_positions': item['target_pin_positions'],
+                  'method':'staged_switch_half_turn'} if 'switch' in item else {}),
               **({'allow_staged_same_anchor': True} if item.get('allow_staged_same_anchor') else {})}
              for item in evidence['items']]
     return {'state': 'planned', 'plan_id': key, 'fingerprint': evidence['fingerprint'],
@@ -411,7 +440,10 @@ async def _verify_readback(w, p, plan, primitive, *, identity=True, allow_lost_n
             raise ValueError('Replacement device did not materialize in native readback')
         await asyncio.sleep(.2)
     preserved = PRESERVED if identity else ('X', 'Y', 'Rotation', 'Mirror')
-    if any(component.get(key) != plan['original'][key] for key in preserved):
+    expected = dict(plan['original'])
+    if 'switch' in plan:
+        expected['Rotation'] = plan['switch']['rotation']
+    if any(component.get(key) != expected[key] for key in preserved):
         raise ValueError('Replacement changed the reference, unique ID, pose or assembly flags')
     if any(component.get(key) != value for key, value in target['identity_properties'].items()):
         raise ValueError('Replacement manufacturer or supplier identity differs')
@@ -429,8 +461,9 @@ async def _verify_readback(w, p, plan, primitive, *, identity=True, allow_lost_n
             or _footprint_signature(footprint_geometry) != plan['footprint_signature']
             or positions != plan['target_pin_positions']):
         raise ValueError('Replacement symbol, footprint or absolute pin anchors differ')
-    lost = sorted(n for n, enabled in plan['no_connects'].items() if enabled and not no_connects[n])
-    if any(enabled and not plan['no_connects'][n] for n, enabled in no_connects.items()):
+    expected_nc = plan.get('switch', {}).get('target_nc', plan['no_connects'])
+    lost = sorted(n for n, enabled in expected_nc.items() if enabled and not no_connects[n])
+    if any(enabled and not expected_nc[n] for n, enabled in no_connects.items()):
         raise ValueError('Replacement created an unexpected NC mark')
     if lost and not allow_lost_nc:
         raise ValueError('Replacement lost one or more original NC marks')
@@ -470,7 +503,7 @@ async def _stage_replacement(w, p, item, before, invoke):
 
     placed = await phase('add', 'sch_SourcePrimitiveComponent.add', before, new_library_uuid=target['library_uuid'],
                          new_device_name=target['name'], x=original['X'], y=original['Y'], rotation=original['Rotation'],
-                         mirror=original['Mirror'])
+                         mirror=original['Mirror'], **({'switch_half_turn': True} if 'switch' in item else {}))
     staged = _text(placed.get('primitiveId'), 'staged instance ID')
     reference = _text(placed.get('designator'), 'staged designator')
     if staged == source_id or reference == original['Designator']:
@@ -505,9 +538,18 @@ async def _replace_item(w, p, item, before, entry, write_receipt, stage_availabl
     verify_contacts = variant or 'nc_pin_ids' in item or item.get('allow_staged_same_anchor')
     if verify_contacts:
         old_terminals = await _terminal_inventory(w, p, before, {original})
+        if 'switch' in item:
+            old_terminals = switches.mapped_terminals(old_terminals, original)
         old_contacts = contact_signature(source_wires(before), old_terminals)
     target = item['target']
     async def invoke(action, snapshot, **args):
+        if 'switch' in item:
+            from .document_close_control import require_exclusive_editor_control
+            from .schematic_source_job import _identity
+            if (_identity(w.service, p) != p['_switch_identity']
+                    or require_exclusive_editor_control(w.service, p)['lease_id'] != p['_switch_lease']):
+                raise ValueError('Original switch owner, window or lease changed')
+            await w.check_target(p)
         step = {'action': action, 'path': args['path'], 'phase': args.get('phase'),
                 'state': 'attempted', 'before_fingerprint': snapshot['fingerprint']}
         entry.setdefault('steps', []).append(step)
@@ -518,11 +560,17 @@ async def _replace_item(w, p, item, before, entry, write_receipt, stage_availabl
         write_receipt()
         return outcome
 
-    reply = await invoke('schematic.component.replace', before, path=NATIVE_PATH,
-        primitive_id=original, unique_id=item['original']['UniqueId'], designator=item['original']['Designator'],
-        new_library_uuid=target['library_uuid'], new_device_name=target['name'])
-    route = 'source_replace'
-    if not isinstance(reply, dict) or reply.get('ok') is not True:
+    if 'switch' in item:
+        # Native replace would temporarily connect the wrong terminals. Add the
+        # rotated symbol first and verify every anchor before removing anything.
+        primitive = await _stage_replacement(w, p, item, before, invoke)
+        route = 'staged_switch_half_turn'
+    else:
+        reply = await invoke('schematic.component.replace', before, path=NATIVE_PATH,
+            primitive_id=original, unique_id=item['original']['UniqueId'], designator=item['original']['Designator'],
+            new_library_uuid=target['library_uuid'], new_device_name=target['name'])
+        route = 'source_replace'
+    if 'switch' not in item and (not isinstance(reply, dict) or reply.get('ok') is not True):
         error = reply.get('error') if isinstance(reply, dict) else None
         if not isinstance(error, dict) or error.get('code') != 'REPLACE_REJECTED':
             raise ValueError(f'Native replacement result is unconfirmed: {error}')
@@ -533,7 +581,7 @@ async def _replace_item(w, p, item, before, entry, write_receipt, stage_availabl
             return {'state': 'blocked', 'reason': 'Native replacement rejected without a source change', 'host_error': error}
         primitive = await _stage_replacement(w, p, item, unchanged, invoke)
         route = 'staged_same_anchor_replacement' if item.get('allow_staged_same_anchor') else 'staged_passive_replacement'
-    else:
+    elif 'switch' not in item:
         value = reply.get('value') or {}
         primitive = _text(value.get('primitiveId'), 'native replacement result ID')
         if value.get('designator') != item['original']['Designator']:
@@ -583,6 +631,10 @@ async def _replace_item(w, p, item, before, entry, write_receipt, stage_availabl
             raise ValueError('NC restoration changed page terminal contacts')
     if 'nc_pin_ids' in item:
         _verify_nc_records(after, observed['pin_positions'], observed['no_connects'], observed['pin_ids'])
+    if 'switch' in item:
+        context = await w.native_measurements(p, after, include_boxes=False)
+        await switches.check_networks(w, p, after, context, {primitive:item['switch']}, replaced=True)
+        observed.update(switch_contacts=item['switch'], target_rotation=180, effective_names_verified=True)
     observed.pop('pin_ids')
     observed.pop('lost_nc')
     return {**observed, 'state': 'replaced', 'primitive_id': primitive, 'fingerprint': after['fingerprint'],
@@ -605,6 +657,13 @@ async def replacement_apply(w, p):
     capability = await w.service.call(p['session'], 'api.capabilities', {'paths': [NATIVE_PATH]})
     if not isinstance(capability, dict) or capability.get('scoped_component_replacement') is not True:
         raise ValueError('Connected runtime does not expose the guarded native replacement action')
+    if any('switch' in item for item in plan['items']):
+        from .document_close_control import require_exclusive_editor_control
+        if (not p.get('_job_id') or capability.get('scoped_switch_half_turn') is not True
+                or capability.get('scoped_component_replacement_stage') is not True):
+            raise ValueError('Reviewed switches require the guarded half-turn adapter and a persistent job')
+        p = dict(p, _switch_identity=plan['identity'],
+                 _switch_lease=require_exclusive_editor_control(w.service, p)['lease_id'])
     if any(item['line_edits'] for item in plan['items']) and capability.get('scoped_component_replacement_tails') is not True:
         raise ValueError('Connected runtime does not expose the guarded terminal-line update')
     if (any(any(item['no_connects'].values()) for item in plan['items'])
@@ -612,6 +671,7 @@ async def replacement_apply(w, p):
         raise ValueError('Connected runtime does not expose guarded NC preservation')
     fresh = await _preflight(w, p, [{'primitive_id': item['primitive_id'], 'library_uuid': item['target']['library_uuid'],
                                     'device_uuid': item['target']['uuid'],
+                                    **({'switch_contacts':item['switch']['request']} if 'switch' in item else {}),
                                     **({'allow_staged_same_anchor': True} if item.get('allow_staged_same_anchor') else {})}
                                    for item in plan['items']])
     if fresh != plan:
@@ -627,6 +687,12 @@ async def replacement_apply(w, p):
         entry = {'state': 'checking', 'designator': item['original']['Designator'], 'original_primitive_id': item['primitive_id']}
         result['items'].append(entry)
         try:
+            if 'switch' in item:
+                from .document_persistence import _current_save_scope
+                require_exclusive_editor_control(w.service, p)
+                _, opened = await _current_save_scope(w, p)
+                if len(opened) != 1:
+                    raise ValueError('Switch replacement requires the only editable schematic page for subsequent save')
             backup = await w.backup(p)
             if backup['fingerprint'] != expected:
                 raise ValueError('Schematic changed before replacement backup')

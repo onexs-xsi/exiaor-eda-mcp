@@ -275,7 +275,22 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 **放置后的首次保存**　`component_place` 成功后读取新指纹。将原放置任务编号作为 `placement_job_id` 传给 `schematic_save_reopen_verify`。保持调用方、窗口、工程和图页一致，检查重开后的器件与引脚、网络校验结果，并单独复核图面告警。请分开使用放置回执和文字修改回执。
 
-**换料后的首次保存**　先用 `schematic_component_replace_plan` 复核料号、引脚功能、封装和导线变化。原生替换可能立即更新本地工程文件，请在执行前确认目标和备份。在同一租约内，核对 `schematic_component_replace_apply` 任务结果为 `replaced`，将任务编号作为 `replacement_job_id`、结果中的 `after_fingerprint` 作为 `expected_fingerprint` 传给 `schematic_save_reopen_verify`。核对 `replacement_receipt_verified`、`replacement_on_disk_verified` 和 `persistence_verified`。批量换料中途停止时检查各项回执，不要重放整批写入。
+**换料后的首次保存**　先用 `schematic_component_replace_plan` 复核料号、引脚功能、封装和导线变化。原生替换可能立即更新本地工程文件，请在执行前确认目标和备份。在同一租约内，核对 `schematic_component_replace_apply` 任务结果为 `replaced`，将任务编号作为 `replacement_job_id`、结果中的 `after_fingerprint` 作为 `expected_fingerprint` 传给 `schematic_save_reopen_verify`。核对 `replacement_receipt_verified`。文件夹工程还要核对 `replacement_on_disk_verified` 和 `persistence_verified`。非文件夹工程使用 `verification="project_export"`，核对 `replacement_in_export_verified`、`editor_roundtrip_verified` 和 `project_export_verified`，这些检查无法证明磁盘落盘或云端同步。批量换料中途停止时检查各项回执，不要重放整批写入。
+
+**四脚按键的显式同组换脚**　仅支持从未旋转、未镜像的 C87494 换成 C2826937。先核对两款器件手册的触点分组及新封装，确认原 1 脚接 GND、3 脚接信号、2 和 4 脚为 NC。规划时在每个 `items[]` 的 `primitive_id`、`library_uuid`、`device_uuid` 旁增加以下字段，按实际位号和信号名填写。不要与普通换料混批。
+
+```json
+{
+  "switch_contacts": {
+    "designator": "SW1", "signal_net": "RESET",
+    "source_supplier_id": "C87494", "target_supplier_id": "C2826937",
+    "equivalent_pairs": [["1", "2"], ["3", "4"]],
+    "pin_map": {"1": "1", "2": "2", "3": "4", "4": "3"}
+  }
+}
+```
+
+旧客户端可通过 `engineering_job_submit` 的 `schematic.component_replace.plan` 和 `schematic.component_replace.apply` 传参。确认 `schematic_save_scope` 为 `single_page` 且无冲突，再检查每项计划中旋转 180° 后的四个锚点、1 脚 GND、4 脚信号、2/3 脚 NC 和空的 `line_edits`。执行时须持有精确图页租约并确认 `exclusive_editor_control=true`，期间不得手动编辑。工具先放置并校验新件，再移除原件并转交原位号、唯一标识和装配标志。部分完成时可能留下临时件，应先核对图纸和回执。全部成功后按上节保存，另核对 `switch_contacts_verified`。此操作不更新 PCB，封装及布局需单独复核。
 
 **移除独立器件**　从 `schematic_wire_inventory` 的 `terminals` 读取 `component_id`。用原生器件编号数组 `primitive_ids` 和本次指纹预览 `schematic_component_remove_plan`，每次支持 1 至 32 个普通器件或网络标记。逐项核对位号、唯一标识、引脚、网络、物料和跨页影响。连线、重合引脚、NC 标记、锁定和多单元歧义会阻止移除。使用同一调用方和租约，向 `schematic_component_remove_apply` 传入 `plan_id`、`allow_remove=true`、`exclusive_editor_control=true`。仅移除图页实例和直接属性，保留器件库。核对 `removal_on_disk_verified`、`surviving_pins_and_wires_unchanged` 和 `persistence_verified`。
 

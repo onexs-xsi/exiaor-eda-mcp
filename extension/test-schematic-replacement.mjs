@@ -95,6 +95,25 @@ const accepted = await request('schematic.component.replace',exact);
 assert.equal(accepted.ok, true, accepted.error);
 assert.equal(changes.length, 2);
 assert.equal(changes[1].name, exact.new_device_name);
+const staged = [];
+const originalGet = eda.sch_PrimitiveComponent.get;
+eda.sch_PrimitiveComponent.get = async () => ({...await originalGet(),getState_Rotation:()=>0,
+  getState_Mirror:()=>false,getState_X:()=>5,getState_Y:()=>10,getState_SupplierId:()=>'C87494'});
+eda.sch_SourcePrimitiveComponent.add = async args => {staged.push(args);return {ok:true,value:{primitiveId:'temp',designator:'K5'}}};
+const turn={...exact,phase:'add',x:5,y:10,mirror:false,rotation:0,switch_half_turn:true,new_device_name:'1TS026A-1400-0550-CT'};
+for (const fault of [{x:4},{mirror:true},{rotation:180},{new_device_name:'other'},{switch_half_turn:1}]) {
+  const denied=await request('schematic.component.replace_stage',{...turn,...fault});
+  assert.equal(denied.ok,false);
+}
+assert.equal(staged.length,0);
+const turned=await request('schematic.component.replace_stage',turn);
+assert.equal(turned.ok,true,turned.error);
+assert.equal(staged.length,1);
+assert.equal(staged[0].rotation,180);
+assert.equal(staged[0].mirror,false);
+assert.equal(staged[0].x,5);
+assert.equal(staged[0].y,10);
+eda.sch_PrimitiveComponent.get=originalGet;
 let sourceWrites = 0;
 eda.sys_FileManager.setDocumentSource = async () => { sourceWrites++; return true; };
 const handoff = {project_id:'project', document_id:'sheet', marker_conversion:true,

@@ -475,12 +475,14 @@ def build_routes() -> tuple[RpcRoute, ...]:
         RpcRoute(
             'schematic.component_replace.plan', _sch_handler('schematic.component_replace.plan'),
             scope='document', job_capable=True, explicit_project=True, require_schematic=True,
+            skip_auto_activate=lambda p: any(isinstance(x, dict) and 'switch_contacts' in x for x in p.get('items') or []),
             bounded_plan_operation='schematic.component_replace.plan',
             prepare_job=_require_schematic_plan_target,
         ),
         RpcRoute(
             'schematic.component_replace.apply', _sch_handler('schematic.component_replace.apply'),
             scope='project', job_capable=True, explicit_project=True, require_schematic=True,
+            skip_auto_activate=lambda p: p.get('exclusive_editor_control') is True,
         ),
         RpcRoute(
             'schematic.cleanup.plan', _sch_handler('schematic.cleanup.plan'),

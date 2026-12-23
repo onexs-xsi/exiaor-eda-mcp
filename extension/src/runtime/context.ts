@@ -311,6 +311,7 @@ export function capabilities(ctx: RuntimeContext, p: Data): Data {
     scoped_component_replacement: typeof eda.sch_SourcePrimitiveComponent?.replace === 'function',
     scoped_component_replacement_tails: typeof eda.sch_PrimitiveWire?.modify === 'function',
     scoped_component_replacement_nc: typeof eda.sch_PrimitiveComponent?.getAllPinsByPrimitiveId === 'function',
+    scoped_switch_half_turn: typeof eda.sch_SourcePrimitiveComponent?.add === 'function',
     scoped_component_replacement_stage: typeof eda.sch_SourcePrimitiveComponent?.add === 'function'
       && typeof eda.sch_SourcePrimitiveComponent?.remove === 'function'
       && typeof eda.sch_PrimitiveComponent?.modify === 'function',

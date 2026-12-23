@@ -185,7 +185,8 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
                 and attrs[pid].get('Device') == '' and _device_cache(live[pid], device)
                 and _device_cache(disk['COMPONENT'].get(pid, {}), device)):
             saved[pid]['Device'] = device['uuid']
-        if (pid not in ids and attrs[pid].get('Device') == '' and saved[pid] == original
+        if (pid not in ids and attrs[pid].get('Device') == '' and (saved[pid] == original
+                or pid in replaced and 'switch' in replaced[pid] and device['libraryUuid'] == symbol['libraryUuid'])
                 and _device_cache(live[pid], device)):
             # V4 source replacement can update the folder before Save, with
             # the live Device UUID represented only in the verified cache.
@@ -197,6 +198,9 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
             # from this client's verified replacement and pre-write backup.
             prior = replaced[pid]
             old = prior['original_id']
+            if (export and 'source_device' in prior and saved[old].get('Device') == ''
+                    and _device_cache(disk['COMPONENT'].get(old, {}), prior['source_device'])):
+                saved[old]['Device'] = prior['source_device']['uuid']
             _require(saved[old] == prior['attributes']
                      and saved[old].get('Designator') == ref and saved[old].get('Unique ID') == uid
                      and disk['COMPONENT'].get(old, {}).get('partId') == prior['part_id']
