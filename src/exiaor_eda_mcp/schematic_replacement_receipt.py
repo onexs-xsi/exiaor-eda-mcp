@@ -53,17 +53,24 @@ def validate(service, p, edited, native):
             or plan['document'] != edited['document'] or items[0].get('backup_id') != result.get('backup_id')
             or not result.get('backup_id') or result['backup_id'] != status.get('backup', {}).get('backup_id')):
         raise ValueError('Incomplete replacement receipt or mismatched page')
-    original_ids = {item['primitive_id'] for item in plan['items']}
+    selections, expected = plan['items'], plan['fingerprint']
+    linked = plan.get('verified_previous')
+    if linked:
+        from .switch_recovery import join
+        if result.get('previous_switch_job_id') != linked['job_id']:
+            raise ValueError('Previous switch receipt is missing')
+        selections, items, expected = join(service, p, plan, items)
+    original_ids = {item['primitive_id'] for item in selections}
     if len(original_ids) != len(items):
         raise ValueError('Ambiguous replacement plan')
     current = {c['PrimitiveId']:c for c in native}
-    expected = plan['fingerprint']
     pairs = {}
-    switches = {row['primitive_id']:row['switch'] for row in plan['items'] if 'switch' in row}
-    for n, (item, reviewed) in enumerate(zip(items, plan['items'], strict=True)):
+    switches = {row['primitive_id']:row['switch'] for row in selections if 'switch' in row}
+    for n, (item, reviewed) in enumerate(zip(items, selections, strict=True)):
         before = service.store.get(item['backup_id'], kind='document-backup')
         old, new = reviewed['primitive_id'], item.get('primitive_id')
-        if (item.get('state') != 'replaced' or item.get('connectivity_verified') is not True
+        state = 'verified_read_only' if linked and n == 0 else 'replaced'
+        if (item.get('state') != state or item.get('connectivity_verified') is not True
                 or item.get('original_primitive_id') != old or not new or new not in current or new in pairs
                 or item.get('before_fingerprint') != expected or before.get('fingerprint') != expected
                 or before.get('document') != edited['document'] or not before.get('source')):
@@ -105,6 +112,9 @@ def validate(service, p, edited, native):
                     replacement_ids=sorted(pairs), replacement_receipt_verified=True)
     if switches:
         evidence['verified_switch_ids'] = sorted(pairs)
+    if linked:
+        evidence.update(previous_switch_job_id=linked['job_id'], previous_switch_verified=True,
+                        previous_switch_backup_id=linked['item']['backup_id'])
     return evidence, pairs
 
 

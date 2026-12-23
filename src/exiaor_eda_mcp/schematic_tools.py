@@ -130,11 +130,15 @@ def register(registrar, settings, request):
                                                device_uuid: Identifier | None = None,
                                                items: Annotated[list[ReplacementSelection], Field(min_length=1, max_length=20)] | None = None,
                                                as_job: StrictBool = False,
+                                               previous_switch_job_id: Identifier | None = None,
+                                               expected_fingerprint: Identifier | None = None,
                                                allow_staged_same_anchor: StrictBool = False) -> dict[str, Any]:
         """Preflight exact part selections. allow_staged_same_anchor permits staging only after confirmed native rejection with all numbered anchors matched. Short tails can only move along their axis. For reviewed C87494 to C2826937 switches only, use items[].switch_contacts with designator, signal_net, source_supplier_id, target_supplier_id, equivalent_pairs=[["1","2"],["3","4"]] and pin_map={"1":"1","2":"2","3":"4","4":"3"}. Review the new footprint, 180 degree pose, GND on 1, signal on 4, NC on 2/3. Requires an exclusive lease and engineering_job_submit with exclusive_editor_control=true for apply. Set as_job=True for a job receipt."""
         return await request(settings, 'schematic.component_replace.plan', dict(session=session, project_id=project_id,
             document_id=document_id, primitive_id=primitive_id, library_uuid=library_uuid, device_uuid=device_uuid,
             items=None if items is None else [item.model_dump(exclude_none=True) for item in items], as_job=as_job,
+            **({'previous_switch_job_id':previous_switch_job_id} if previous_switch_job_id is not None else {}),
+            **({'expected_fingerprint':expected_fingerprint} if expected_fingerprint is not None else {}),
             **({'allow_staged_same_anchor': True} if allow_staged_same_anchor else {})))
 
     @registrar.tool(domain='schematic', annotations=write, structured_output=True)

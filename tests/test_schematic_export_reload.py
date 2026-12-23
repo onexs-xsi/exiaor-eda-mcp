@@ -14,6 +14,48 @@ def source(data):
                                for kind, rows in data.items() for key, value in rows.items()))
 
 
+@pytest.mark.parametrize('fault', [None, 'retained_empty', 'uuid', 'name', 'other_supplier', 'source',
+                                   'layout', 'missing_uid', 'moved', 'wrong_symbol', 'export'])
+def test_switch_cache_name_needs_matching_source_native_and_export(fault):
+    from exiaor_eda_mcp.switch_replacement import TARGET
+    ref = dict(name=TARGET, libraryUuid='public', uuid='e'*16)
+    symbol = dict(ref, uuid='b'*16)
+    part = dict(PrimitiveId='s', ComponentType='part', Component=ref, Symbol=symbol,
+                SupplierId='C2826937', ManufacturerId=TARGET, SubPartName=TARGET+'.1',
+                UniqueId='native-uid', Designator='K1', Rotation=180, Mirror=False)
+    cache = dict(name='', uuid=ref['uuid'], source='')
+    if fault == 'uuid': cache['uuid'] = 'f'*16
+    if fault == 'name': cache['name'] = 'Other'
+    if fault == 'source': cache['source'] = 'other'
+    row = dict(partId=part['SubPartName'], x=30, y=40, attrs=dict(DeviceName=json.dumps(cache)))
+    attrs = {'Device':'','Symbol':symbol['uuid'],'Unique ID':part['UniqueId'],'Designator':'K1',
+             'Supplier Part':'C2826937','Manufacturer Part':TARGET,'Name':'={Manufacturer Part}'}
+    if fault == 'other_supplier': attrs['Supplier Part']='other'
+    if fault == 'wrong_symbol': attrs['Symbol']='other'
+    prior = dict(COMPONENT={'s':row}, ATTR={k:dict(key=k, parentId='s', value=v, zIndex=i+12)
+                                          for i,(k,v) in enumerate(attrs.items())})
+    after, exported = deepcopy(prior), deepcopy(prior)
+    if fault != 'retained_empty':
+        after['COMPONENT']['s']['attrs']['DeviceName'] = json.dumps(dict(cache, name=TARGET))
+    if fault == 'moved': after['COMPONENT']['s']['x'] = 31
+    if fault == 'export': exported['COMPONENT']['s']['attrs']['DeviceName'] = json.dumps(dict(cache, uuid='f'*16))
+    if fault == 'layout': after['ATTR']['Name']['x']=12
+    after['ATTR']['Name']['zIndex'] = 30
+    def run():
+        return reload.verify(source(prior), source(after), exported, [part],
+                             switch_uids={} if fault == 'missing_uid' else {'s':'native-uid'})
+    if fault in (None, 'retained_empty'):
+        assert run()['verified_placements'] == ['s']
+        if fault is None:
+            saved = deepcopy(after)
+            saved['ATTR'] = prior['ATTR']
+            assert reload.verify_saved_placement(source(prior),source(saved),exported,[part],['s'],
+                                                 switch_uids={'s':'native-uid'})['attributes'][0]['key']=='DeviceName'
+    else:
+        with pytest.raises(ValueError):
+            run()
+
+
 @pytest.mark.parametrize('fault', [None, 'switch', 'wrong_switch_uid', 'not_placed', 'wrong_uid', 'subpart', 'other_device', 'foreign_cache',
                                     'value', 'strikeout', 'moved', 'reordered', 'tie', 'export', 'z', 'removed'])
 def test_exported_library_template_renumbering_requires_native_identity_and_label_order(fault):

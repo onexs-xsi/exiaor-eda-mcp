@@ -61,6 +61,35 @@ def _device_cache(row, reference):
             == dict(uuid=reference['uuid'], source='', name=reference['name']))
 
 
+def _library_cache(row, part, attributes):
+    """V4 can stage a C2826937 with an exact UUID but an empty display name."""
+    device = part.get('Component') or {}
+    if _device_cache(row, device):
+        return True
+    from .switch_replacement import TARGET
+    symbol = part.get('Symbol') or {}
+    raw = (row.get('attrs') or {}).get('DeviceName')
+    if (part.get('ComponentType') != 'part' or part.get('SupplierId') != 'C2826937'
+            or part.get('ManufacturerId') != TARGET or device.get('name') != TARGET
+            or part.get('SubPartName') != TARGET + '.1' or row.get('partId') != part['SubPartName']
+            or not device.get('libraryUuid') or symbol.get('libraryUuid') != device['libraryUuid']
+            or symbol.get('name') != TARGET or not symbol.get('uuid')
+            or not re.fullmatch('[a-f0-9]{16}', str(device.get('uuid')))
+            or not isinstance(raw, str) or json.loads(raw, object_pairs_hook=_object) !=
+                dict(uuid=device['uuid'], source='', name='')):
+        return False
+    expected = {'Supplier Part': 'C2826937', 'Manufacturer Part': TARGET, 'Symbol': symbol['uuid'],
+                'Designator': part.get('Designator'), 'Unique ID': part.get('UniqueId'), 'Device': ''}
+    seen = {}
+    for field in attributes:
+        key = field.get('key')
+        if field.get('parentId') == part['PrimitiveId'] and key in expected:
+            if key in seen:
+                return False
+            seen[key] = field.get('value')
+    return seen == expected
+
+
 def _ground_default(fields, source, marker):
     """V4's Ground-GND template can inherit its label and global name."""
     device, symbol = marker.get('Component') or {}, marker.get('Symbol') or {}
@@ -180,14 +209,16 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
                 original = identity
         # A non-folder project export can retain the same blank Device field
         # as the editor. Require independent, exact caches on both sides.
+        cache_ok = pid not in ids and _library_cache(live[pid], c, (
+            r['properties'] for r in records if r['key'][0] == 'ATTR'))
         if (export and pid not in ids and saved[pid].get('Device') == ''
                 and device['libraryUuid'] == symbol['libraryUuid']
-                and attrs[pid].get('Device') == '' and _device_cache(live[pid], device)
-                and _device_cache(disk['COMPONENT'].get(pid, {}), device)):
+                and attrs[pid].get('Device') == '' and cache_ok
+                and _library_cache(disk['COMPONENT'].get(pid, {}), c, disk['ATTR'].values())):
             saved[pid]['Device'] = device['uuid']
         if (pid not in ids and attrs[pid].get('Device') == '' and (saved[pid] == original
                 or pid in replaced and 'switch' in replaced[pid] and device['libraryUuid'] == symbol['libraryUuid'])
-                and _device_cache(live[pid], device)):
+                and cache_ok):
             # V4 source replacement can update the folder before Save, with
             # the live Device UUID represented only in the verified cache.
             attrs[pid]['Device'] = device['uuid']
@@ -215,7 +246,7 @@ def verify_bindings(docs, doc, source, components, pin_rows, wires, *, renames=N
             _require(disk['COMPONENT'].get(pid, {}).get('partId') == part, 'component subpart mismatch')
         if pid not in ids:
             if (live[pid].get('attrs') or {}).get('DeviceName') is not None:
-                _require(_device_cache(live[pid], device), 'conflicting library device cache')
+                _require(cache_ok, 'conflicting library device cache')
             # Library parts still require full disk/source/native instance agreement.
             pins = _unique(pin_rows.get(pid), 'PrimitiveId', f'native pins on {pid}')
             _require(pins and all(pin.get('PinNumber') for pin in pins.values()), f'missing library pins on {pid}')

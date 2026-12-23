@@ -4,7 +4,7 @@ import math
 import re
 
 from .document_source import content_fingerprint, parse_source
-from .embedded_devices import _device_cache
+from .embedded_devices import _device_cache, _library_cache
 from .schematic_project_evidence import projection
 from .store import fingerprint
 from .text_patch import source_records
@@ -93,6 +93,23 @@ def _verified_uid(part, switch_uid):
     return isinstance(uid, str) and bool(re.fullmatch('exiaor_eda_mcp_[a-f0-9]{32}', uid))
 
 
+def _switch_cache(record, old, page, native, switch_uids):
+    """Reconstruct only a confirmed empty -> populated name on the same cache UUID."""
+    owner = record.get('id')
+    if record['type'] != 'COMPONENT' or owner not in (switch_uids or {}):
+        return False
+    before, current = old['COMPONENT', owner], record['properties']
+    part = native[owner]
+    ref = part.get('Component') or {}
+    if (not _verified_uid(part, switch_uids[owner]) or _device_cache(before, ref)
+            or not _device_cache(current, ref)
+            or not _library_cache(before, part, (a for (kind, _), a in old.items() if kind == 'ATTR'))
+            or not _library_cache(page['COMPONENT'][owner], part, page['ATTR'].values())):
+        return False
+    current['attrs']['DeviceName'] = before['attrs']['DeviceName']
+    return True
+
+
 def verify_saved_placement(edited, saved, page, components, placements, *, switch_uids=None):
     """V4 assigns layer 1 or the library template's -5 to hidden placement IDs.
 
@@ -121,6 +138,9 @@ def verify_saved_placement(edited, saved, page, components, placements, *, switc
             continue
         a, b = old.get((kind, aid)), record['properties']
         if fingerprint(a) == fingerprint(b):
+            continue
+        if _switch_cache(record, old, page, native, switch_uids):
+            changes.append(dict(primitive_id=aid, parent_id=aid, key='DeviceName'))
             continue
         owner = b.get('parentId')
         part = native.get(owner, {})
@@ -163,10 +183,16 @@ def _placed(fields, component, live, stored, switch_uid=None):
     uid = component.get('UniqueId')
     values = {'Unique ID': uid, 'Device': device.get('uuid'),
               'Symbol': (component.get('Symbol') or {}).get('uuid'), 'Designator': component.get('Designator')}
+    cached = _device_cache(live, device)
+    if switch_uid and 'Device' in fields and fields['Device'][0].get('value') == '':
+        values['Device'] = ''
+        cached = (_library_cache(live, component, (b for a, b in fields.values()))
+                  and _library_cache(stored, component, (a for a, b in fields.values())))
     if (component.get('ComponentType') != 'part' or not device.get('libraryUuid')
             or not _verified_uid(component, switch_uid)
-            or not _device_cache(live, device) or 'Name' not in fields
-            or any(not v or k not in fields or fields[k][0].get('value') != v for k, v in values.items())
+            or not cached or 'Name' not in fields
+            or any((not v and not (switch_uid and k == 'Device' and v == ''))
+                   or k not in fields or fields[k][0].get('value') != v for k, v in values.items())
             or not component.get('SubPartName') or stored.get('partId') != component['SubPartName']
             or live.get('partId') != component['SubPartName']
             or _layers(fields, 0) != _layers(fields, 1)):
@@ -259,6 +285,12 @@ def verify(saved, current, page, components, placements=(), *, anchored=(), samp
     clean = parse_source(current['source'], saved['document'], 'sch')
     changes, checked, checked_markers = [], set(), set()
     for record in clean['records']:
+        if _switch_cache(record, old, page, native, switch_uids):
+            changes.append(dict(primitive_id=record['id'], parent_id=record['id'], key='DeviceName'))
+            checked.add(record['id'])
+            _placed(fields[record['id']], native[record['id']], new['COMPONENT', record['id']],
+                    page['COMPONENT'][record['id']], switch_uids[record['id']])
+            continue
         if record['type'] != 'ATTR':
             continue
         aid = record['id']

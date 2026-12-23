@@ -128,7 +128,7 @@ async def test_switch_does_not_start_when_pcb_would_block_save(host):
     assert not host.backups and not host.calls
 
 
-async def test_two_buttons_and_save_receipt(host):
+async def test_two_buttons_require_exclusive_control(host):
     plan = await replacement_plan(host, dict(P, items=host.items))
     assert plan['state'] == 'planned', plan
     assert all(i['line_edits'] == [] and i['nc_pins'] == ['2','3'] for i in plan['items'])
@@ -136,6 +136,68 @@ async def test_two_buttons_and_save_receipt(host):
     with pytest.raises(ValueError):
         await replacement_apply(host, dict(p, exclusive_editor_control=False))
     assert not host.calls
+
+
+@pytest.mark.parametrize('fault', [None, 'owner', 'receipt', 'wrong_target', 'fingerprint', 'nc_ack'])
+async def test_verify_first_switch_then_write_only_remaining_and_bind_both(host, monkeypatch, fault):
+    batch = await replacement_plan(host, dict(P, items=host.items))
+    original = sw.check_networks
+
+    async def fail_readback(*args, **kwargs):
+        if kwargs.get('replaced'):
+            raise ValueError('An ordinary component differs from the current schematic source')
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(sw, 'check_networks', fail_readback)
+    result = await replacement_apply(host, dict(P, plan_id=batch['plan_id']))
+    assert result['state'] == 'needs_review' and len(host.calls) == 5
+    monkeypatch.setattr(sw, 'check_networks', original)
+    previous = deepcopy(dict(host.info, state='finished',result=result))
+    host.info = dict(PARAMS, owner=P['_client'], operation='schematic.component_replace.apply')
+    host.service.jobs.status = lambda key: previous if key == P['_job_id'] else host.info
+    page = await host.capture(P)
+    p = dict(P, _job_id='b'*32, items=host.items[1:], previous_switch_job_id=P['_job_id'],
+             expected_fingerprint=page['fingerprint'])
+    if fault == 'owner':
+        previous['owner']['id'] = 'other'
+    if fault == 'receipt':
+        previous['result']['items'][0]['steps'].pop()
+    if fault == 'wrong_target':
+        p['items'] = host.items[:1]
+    if fault == 'fingerprint':
+        p['expected_fingerprint'] = 'stale'
+    if fault == 'nc_ack':
+        previous['result']['items'][0]['steps'][-1]['response']['NoConnected'] = False
+        host.store.operation_receipt('schematic-component-replacement:'+batch['plan_id'], previous['result'])
+    if fault:
+        with pytest.raises(ValueError):
+            await replacement_plan(host, p)
+        assert len(host.calls) == 5
+        return
+    fresh = await replacement_plan(host, p)
+    assert fresh['verified_previous']['item']['state'] == 'verified_read_only'
+    assert fresh['designator'] == 'K2' and len(host.calls) == 5
+    current = dict(P, _job_id='c'*32, plan_id=fresh['plan_id'])
+    result = await replacement_apply(host, current)
+    assert result['state'] == 'replaced' and result['completed_count'] == 1
+    assert len(host.calls) == 10
+    assert all(call.get('primitive_id') == 'two' or call.get('component_id') == 'two-draft'
+               for _,call in host.calls[5:])
+    host.info.update(state='finished', result=result)
+    page = await host.capture(current)
+    args = host.service, dict(P, replacement_job_id=current['_job_id']), page, list(host.parts.values())
+    evidence, pairs = receipt.validate(*args)
+    assert evidence['previous_switch_verified'] and evidence['verified_switch_ids'] == ['one-draft','two-draft']
+    await receipt.check_switches(host, current, page, pairs)
+    assert previous['result']['state'] == 'needs_review'
+    previous['result']['items'][0]['steps'].clear()
+    with pytest.raises(ValueError):
+        receipt.validate(*args)
+
+
+async def test_two_buttons_and_save_receipt(host):
+    plan = await replacement_plan(host, dict(P, items=host.items))
+    p = dict(P, plan_id=plan['plan_id'])
     result = await replacement_apply(host, p)
     assert result['state'] == 'replaced', result['items']
     assert result['completed_count'] == 2

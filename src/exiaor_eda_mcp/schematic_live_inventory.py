@@ -106,7 +106,8 @@ def verify(source, document_id, components, pin_rows, wires):
         expected = {'Device':device.get('uuid'), 'Symbol':symbol.get('uuid'),
                     'Designator':c.get('Designator'), 'Unique ID':uid}
         if (attrs[key].get('Device') == '' and device.get('libraryUuid') == symbol.get('libraryUuid')
-                and embedded_devices._device_cache(live[key], device)):
+                and embedded_devices._library_cache(live[key], c, (
+                    r['properties'] for r in records if r['key'][0] == 'ATTR'))):
             attrs[key]['Device'] = device['uuid']
         if (not _pose(live[key], c) or uid in uids or not all(isinstance(v, str) and v for v in expected.values())
                 or attrs[key] != expected):

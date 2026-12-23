@@ -292,6 +292,10 @@ $eda = '.\.venv\Scripts\exiaor-eda-mcp.exe'
 
 旧客户端可通过 `engineering_job_submit` 的 `schematic.component_replace.plan` 和 `schematic.component_replace.apply` 传参。确认 `schematic_save_scope` 为 `single_page` 且无冲突，再检查每项计划中旋转 180° 后的四个锚点、1 脚 GND、4 脚信号、2/3 脚 NC 和空的 `line_edits`。执行时须持有精确图页租约并确认 `exclusive_editor_control=true`，期间不得手动编辑。工具先放置并校验新件，再移除原件并转交原位号、唯一标识和装配标志。部分完成时可能留下临时件，应先核对图纸和回执。全部成功后按上节保存，另核对 `switch_contacts_verified`。此操作不更新 PCB，封装及布局需单独复核。
 
+**两颗按键换型中断后的只读核验**　若 0.3.53 的第一颗已收到新增、移除、转交及两次 NC 应答，随后报 `An ordinary component differs from the current schematic source`，请保留原回执。用原调用方在原窗口取当前快照，只将未执行的第二项放入新规划的 `items`，同级传 `previous_switch_job_id`（原执行任务编号）和 `expected_fingerprint`（当前指纹）。确认 `verified_previous.item.state` 为 `verified_read_only`，第一颗的型号、封装、接线和 NC 均正确，新计划仅含第二颗。任何检查失败均需停下复核。
+
+经授权后只执行新计划，核对 `completed_count=1`。用第二次执行的任务编号作为 `replacement_job_id`，并使用这次的 `after_fingerprint` 保存重开。除上述结果外还需确认 `previous_switch_verified=true`，且 `verified_switch_ids` 同时覆盖两颗新实例。原始任务的历史状态保持不变。
+
 **移除独立器件**　从 `schematic_wire_inventory` 的 `terminals` 读取 `component_id`。用原生器件编号数组 `primitive_ids` 和本次指纹预览 `schematic_component_remove_plan`，每次支持 1 至 32 个普通器件或网络标记。逐项核对位号、唯一标识、引脚、网络、物料和跨页影响。连线、重合引脚、NC 标记、锁定和多单元歧义会阻止移除。使用同一调用方和租约，向 `schematic_component_remove_apply` 传入 `plan_id`、`allow_remove=true`、`exclusive_editor_control=true`。仅移除图页实例和直接属性，保留器件库。核对 `removal_on_disk_verified`、`surviving_pins_and_wires_unchanged` 和 `persistence_verified`。
 
 **网络端口和电源标记**　`netlabel_place` 用 `placements` 列出位置 `x/y` 或 `component_id/pin_number`。默认放置端口。信号需明确 `scope="boundary"`，只有 `style="flag"` 使用电源、地符号。放在已有导线上时，要求单条导线、网名完全一致且没有重合引脚。通过引脚引出新线时，起点必须是唯一空闲引脚。

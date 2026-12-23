@@ -188,8 +188,9 @@ async def _preflight_item(w, p):
                        'identity_properties': expected}}
 
 
-async def _terminal_inventory(w, p, snapshot, selected, aliases=None, *, switches_by_id=None, replaced=False):
-    context = await w.native_measurements(p, snapshot, include_boxes=False)
+async def _terminal_inventory(w, p, snapshot, selected, aliases=None, *, switches_by_id=None, replaced=False, context=None):
+    if context is None:
+        context = await w.native_measurements(p, snapshot, include_boxes=False)
     if switches_by_id:
         await switches.check_networks(w, p, snapshot, context, switches_by_id, replaced=replaced)
     terminals = {}
@@ -227,13 +228,21 @@ async def _preflight(w, p, requests):
     reviewed = {item['primitive_id']:item['switch'] for item in items if 'switch' in item}
     if reviewed and len(reviewed) != len(items):
         raise ValueError('Use a separate batch for explicitly reviewed switches')
+    prior = None
+    context = None
+    if 'previous_switch_job_id' in p:
+        if len(items) != 1 or not reviewed:
+            raise ValueError('Select only the remaining switch')
+        context = await w.native_measurements(p, before, include_boxes=False)
+    elif 'expected_fingerprint' in p and p['expected_fingerprint'] != before['fingerprint']:
+        raise ValueError('Stale replacement page')
     moves = {(item['primitive_id'], number): tuple(target)
              for item in items if 'switch' not in item for number, target in item['target_pin_positions'].items()
              if target != item['pin_positions'][number]}
     nc = {(item['primitive_id'], number) for item in items for number, enabled in item['no_connects'].items() if enabled}
     if moves or nc:
         selected = {item['primitive_id'] for item in items}
-        terminals = await _terminal_inventory(w, p, before, selected, switches_by_id=reviewed)
+        terminals = await _terminal_inventory(w, p, before, selected, switches_by_id=reviewed, context=context)
         wires = source_wires(before)
         modified = set()
         try:
@@ -254,9 +263,14 @@ async def _preflight(w, p, requests):
                     item['line_edits'] = edits
         except ValueError as error:
             return {'state': 'blocked', 'reason': str(error), 'requires_attention': True}
+    if context is not None:
+        from . import switch_recovery
+        prior = await switch_recovery.verify(w, p, before, items, context)
     if (await w.capture(p))['fingerprint'] != before['fingerprint']:
         raise ValueError('Schematic changed during replacement preflight')
     result = {'state': 'planned', 'document': before['document'], 'fingerprint': before['fingerprint'], 'items': items}
+    if prior:
+        result['verified_previous'] = prior
     if reviewed:
         from .schematic_source_job import _identity
         from .schematic_replacement_receipt import _original
@@ -310,6 +324,7 @@ async def replacement_plan(w, p):
               **({'allow_staged_same_anchor': True} if item.get('allow_staged_same_anchor') else {})}
              for item in evidence['items']]
     return {'state': 'planned', 'plan_id': key, 'fingerprint': evidence['fingerprint'],
+            **({'verified_previous':evidence['verified_previous']} if 'verified_previous' in evidence else {}),
             'items': items, **(items[0] if len(items) == 1 else {})}
 
 
@@ -669,6 +684,8 @@ async def replacement_apply(w, p):
     if (any(any(item['no_connects'].values()) for item in plan['items'])
             and capability.get('scoped_component_replacement_nc') is not True):
         raise ValueError('Connected runtime does not expose guarded NC preservation')
+    if 'verified_previous' in plan:
+        p = dict(p, previous_switch_job_id=plan['verified_previous']['job_id'], expected_fingerprint=plan['fingerprint'])
     fresh = await _preflight(w, p, [{'primitive_id': item['primitive_id'], 'library_uuid': item['target']['library_uuid'],
                                     'device_uuid': item['target']['uuid'],
                                     **({'switch_contacts':item['switch']['request']} if 'switch' in item else {}),
@@ -682,6 +699,8 @@ async def replacement_apply(w, p):
         w.service.jobs.update(job, replacement_window_digest=window_key(w.service, p),
                               replacement_plan_id=plan_id)
     result = {'state': 'attempted', 'plan_id': plan_id, 'items': [], 'replayed': False, 'save_all_used': False}
+    if 'verified_previous' in plan:
+        result['previous_switch_job_id'] = plan['verified_previous']['job_id']
     expected = plan['fingerprint']
     for item in plan['items']:
         entry = {'state': 'checking', 'designator': item['original']['Designator'], 'original_primitive_id': item['primitive_id']}
