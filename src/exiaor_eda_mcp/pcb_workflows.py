@@ -43,6 +43,8 @@ class PCBWorkflows(PCBRoutingWorkflows):
         return {'artifact_id':key,**result}
 
     async def pcb_placement_optimize(self,p):
+        if 'keep_outline' in p and p.get('mode') != 'preserve_fixed':
+            raise ValueError('keep_outline requires preserve_fixed')
         if p.get('mode') == 'preserve_fixed':
             from .pcb_partial import plan_partial
             return await plan_partial(self, p)
@@ -220,6 +222,9 @@ class PCBWorkflows(PCBRoutingWorkflows):
 
     async def pcb_placement_apply(self, p):
         plan, before = await self.pcb_plan_target(p, 'pcb-placement-plan')
+        if 'keep_outline' in p and (p['keep_outline'] is not True or
+                (plan.get('outline_proof') or {}).get('method') != 'fixed_native_rectangle'):
+            raise ValueError('Use a reviewed keep_outline placement plan')
         if plan.get('mode') == 'verified_placement_save':
             from .pcb_placement_recovery import save_only
             return await save_only(self, p, plan, before)

@@ -211,7 +211,7 @@ wheels = [
 
 [[package]]
 name = "exiaor-eda-mcp"
-version = "0.3.61"
+version = "0.3.62"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

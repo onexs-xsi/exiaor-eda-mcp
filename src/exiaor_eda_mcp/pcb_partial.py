@@ -3,8 +3,8 @@ from .document_close_control import require_exclusive_editor_control
 from .pcb_geometry import component_identity, number
 from .pcb_partial_geometry import EPS, devices, evaluate, inventory
 from .workflow_helpers import plain
-from .pcb_outline_proof import check_normalization, native_rectangle, recover_outline
-from .pcb_pad_measurement import confirm_center, measure_translations
+from .pcb_outline_proof import check_normalization, fixed_outline, native_rectangle, recover_outline
+from .pcb_pad_measurement import confirm_center, measure_translations, measure_drilled_pads
 
 
 def verify_record_delta(before, after, outline_id, path, moves, *, proven_normal=False):
@@ -47,7 +47,7 @@ def verify_record_delta(before, after, outline_id, path, moves, *, proven_normal
     return retained_hidden
 
 
-def verify_pose(old, new, pos, measured=False, *, pad_bounds=None):
+def verify_pose(old, new, pos, measured=False, *, pad_bounds=None, prior_bounds=None):
     if (component_identity(old) != component_identity(new) or old['PrimitiveLock'] != new['PrimitiveLock']
             or any(abs(number(new[a])-pos[a.lower()]) > EPS for a in 'XY')):
         raise ValueError(f'Unexpected identity, pad assignments or pose: {old["Designator"]}')
@@ -65,8 +65,9 @@ def verify_pose(old, new, pos, measured=False, *, pad_bounds=None):
         for key, a in previous.items():
             b = current[key]
             aligned = all(abs(number(b[k])-number(a[k])-delta[k]) <= EPS for k in 'XY')
-            if not aligned and group == 'pad_geometry' and pad_bounds and key in pad_bounds:
-                aligned = confirm_center(a, b, old['PrimitiveId'], delta, pad_bounds[key])
+            if (not aligned or key in (prior_bounds or {})) and group == 'pad_geometry' and pad_bounds and key in pad_bounds:
+                aligned = confirm_center(a, b, old['PrimitiveId'], delta, pad_bounds[key],
+                                         prior=(prior_bounds or {}).get(key))
             if not aligned or {**a, 'X': b['X'], 'Y': b['Y']} != b:
                 raise ValueError(f'Unexpected {group} change: {key}')
 
@@ -91,6 +92,9 @@ async def plan_partial(w, p):
         raise ValueError('Use a fresh, matching PCB snapshot without additional obstacles')
     if p.get('critical_connections') or p.get('gap_mm', .25) != .25 or p.get('edge_margin_mm', .25) != .25:
         raise ValueError('preserve_fixed supports explicit positions with 0.25 mm clearances only')
+    keep = p.get('keep_outline', False)
+    if type(keep) is not bool or (keep and ('placement_job_id' in p or 'outline_job_id' in p)):
+        raise ValueError('Use keep_outline=true only with fresh placement coordinates and no recovery job')
     if 'placement_job_id' in p:
         from .pcb_placement_recovery import plan_save
         return await plan_save(w, p, scene)
@@ -100,7 +104,11 @@ async def plan_partial(w, p):
     else:
         spec = {k: p[k] for k in ('outline_id', 'fixed_refs', 'board', 'placements')}
         spec['edge_refs'] = p.get('edge_refs', [])
+        if keep:
+            proof = await fixed_outline(w, p, scene, spec)
     review = evaluate(scene, spec, verified_outline=(proof or {}).get('outline_id'))
+    if keep and (review['stage'] != 'placement' or review['before'] != review['after']):
+        raise ValueError('A fixed board plan cannot alter the outline')
     await verify_outline(w, p, spec, review['before'], review['width'])
     result = {k: v for k, v in review.items() if k != 'changes'}
     if proof:
@@ -109,6 +117,9 @@ async def plan_partial(w, p):
                   changes=1 if review['stage'] == 'outline' else len(review['changes']))
     if review['issues']:
         return dict(result, state='blocked')
+    if keep:
+        proof['drilled_pad_bounds'] = await measure_drilled_pads(w, p, scene, review['changes'])
+        result.update(keep_outline=True, targets=review['changes'])
     plan = dict(kind='pcb-placement-plan', mode='preserve_fixed', session=p['session'],
                 document=current['document'], fingerprint=current['fingerprint'], spec=spec,
                 snapshot_id=p['snapshot_id'], review=review, outline_proof=proof)
@@ -149,7 +160,16 @@ async def apply_partial(w, p, plan, before):
     try:
         _, live = await read_scene()
         proof = plan.get('outline_proof')
-        if proof:
+        keep = (proof or {}).get('method') == 'fixed_native_rectangle'
+        if keep:
+            if stage != 'placement' or review['before'] != review['after']:
+                raise ValueError('Expected an unchanged board and placement stage')
+            fresh = await fixed_outline(w, p, live, spec)
+            fresh['drilled_pad_bounds'] = await measure_drilled_pads(w, p, live, review['changes'])
+            if fresh != proof:
+                raise ValueError('Current board or drilled pad evidence changed')
+            journal(keep_outline=True)
+        elif proof:
             recovered = await recover_outline(w, p, live, proof['job_id'])
             if recovered != (spec, proof) or stage != 'placement':
                 raise ValueError('Outline recovery evidence changed')
@@ -190,7 +210,7 @@ async def apply_partial(w, p, plan, before):
         key, post = await read_scene()
         journal(snapshot_id=key, after_fingerprint=post['fingerprint'])
         hidden = verify_record_delta(before, post, spec['outline_id'], review['after'], moves,
-                                     proven_normal=bool(proof))
+                                     proven_normal=bool(proof) and not keep)
         journal(retained_hidden_designators=hidden)
         await verify_outline(w, p, spec, review['after'], review['width'])
         if proof or inventory(post)['POLY', spec['outline_id']]['polyType'] == 'NORMAL':
@@ -199,7 +219,8 @@ async def apply_partial(w, p, plan, before):
                 raise ValueError('PCB changed during outline readback')
             journal(normalized_outline_verified=True, native_size_mm=dims)
         observed = devices(post)
-        measured = await measure_translations(w, p, parts, post, moves)
+        measured = await measure_translations(w, p, parts, post, moves,
+                                              prior_bounds=proof['drilled_pad_bounds'] if keep else None)
         journal(rounded_pad_count=len(measured))
         if p.get('save'):
             await guard()
@@ -213,7 +234,7 @@ async def apply_partial(w, p, plan, before):
             saved_key, saved = await read_scene()
             journal(saved_snapshot_id=saved_key, saved_fingerprint=saved['fingerprint'])
             saved_hidden = verify_record_delta(before, saved, spec['outline_id'], review['after'], moves,
-                                               proven_normal=bool(proof))
+                                               proven_normal=bool(proof) and not keep)
             if set(saved_hidden) != set(hidden):
                 raise ValueError('Hidden designator pose changed during save')
             await verify_outline(w, p, spec, review['after'], review['width'])
@@ -226,6 +247,8 @@ async def apply_partial(w, p, plan, before):
                 raise ValueError('Component inventory changed during save')
             for ref, c in observed.items():
                 verify_pose(c, persisted[ref], dict(x=c['X'], y=c['Y']), measured=True)
+        if keep:
+            journal(outline_unchanged=True)
         journal(state='completed', verified=True, fixed_count=len(review['fixed_refs']), pad_nets_preserved=True)
     except Exception as exc:
         journal(state='needs_review' if log['state'] == 'editing' else 'failed', error=str(exc),

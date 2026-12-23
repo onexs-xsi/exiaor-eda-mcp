@@ -57,6 +57,36 @@ async def native_rectangle(w, p, uid, path, width):
     return dimensions
 
 
+async def fixed_outline(w, p, scene, spec):
+    """Certify the current rectangle independently of any earlier resize job."""
+    rows = inventory(scene)
+    uid = spec['outline_id']
+    layers = [v for (kind, _), v in rows.items() if kind == 'LAYER'
+              and (v.get('layerId') == 11 or v.get('layerType') == 'OUTLINE')]
+    if (len(layers) != 1 or layers[0].get('layerId') != 11 or layers[0].get('layerType') != 'OUTLINE'
+            or layers[0].get('use') is not True or layers[0].get('locked') is not False):
+        raise ValueError('Require exactly one enabled unlocked native outline layer')
+    outline = rows.get(('POLY', uid), {})
+    if (sum(k[0] == 'POLY' for k in rows) != 1 or outline.get('layerId') != 11
+            or outline.get('polyType') not in ('NORMAL', 'BOARD_OUTLINE')
+            or outline.get('locked') is not False or outline.get('groupId') != 0
+            or outline.get('netName') or outline.get('partitionId') or number(outline['width']) <= 0):
+        raise ValueError('Require a unique ungrouped outline rectangle with no net')
+    path = outline['path']
+    x, top, width, height = rect(path)
+    actual = dict(x_mm=x*MM, y_mm=(top-height)*MM, width_mm=width*MM, height_mm=height*MM)
+    requested = spec['board']
+    if (not isinstance(requested, dict) or requested.keys() != actual.keys()
+            or any(abs(number(requested[k])-v) > EPS*MM for k, v in actual.items())):
+        raise ValueError('keep_outline requires the existing board dimensions and origin')
+    dimensions = await native_rectangle(w, p, uid, path, outline['width'])
+    if inventory(await w.pcb_capture(p)) != rows:
+        raise ValueError('PCB changed during native outline verification')
+    return dict(state='verified', method='fixed_native_rectangle', outline_id=uid,
+                native_size_mm=dimensions, source_role=outline['polyType'], resize_allowed=False,
+                manufacturing_verified=False)
+
+
 async def recover_outline(w, p, scene, job_id, *, current_placement=None):
     from .pcb_partial import verify_pose, verify_record_delta
     job = w.store.job(job_id) or {}

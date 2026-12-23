@@ -50,7 +50,7 @@ def _original(w, p, job_id):
     plan = w.store.get(plan_id)
     review = plan['review']
     if (plan.get('mode') != 'preserve_fixed' or plan['kind'] != 'pcb-placement-plan'
-            or plan['session'] != p['session'] or not plan.get('outline_proof')
+            or plan['session'] != p['session'] or not (plan.get('outline_proof') or {}).get('job_id')
             or review['stage'] != 'placement' or review['issues'] or not review['changes']
             or receipt['changed_ids'] != [x['primitive_id'] for x in review['changes']]):
         raise ValueError('Incomplete or unverified placement changes')
