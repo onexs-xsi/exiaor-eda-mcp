@@ -241,6 +241,11 @@ class VisualWorkflows:
         return self.save_visual(scene)
 
     async def visual_image(self, p, *, standalone=False):
+        if standalone and p.get('kind') == 'pcb' and p.get('capture_mode') == 'geometry':
+            from .pcb_geometry_preview import preview
+            if p.get('region') is not None:
+                image_region(p['region'])
+            return await preview(self, p)
         mode = p.get('capture_mode', 'auto') if standalone and p.get('kind','sch') == 'sch' else 'viewport'
         if mode not in ('auto', 'viewport', 'geometry'):
             raise ValueError('Choose auto, viewport or geometry capture')
@@ -367,6 +372,17 @@ class VisualWorkflows:
                       'invalid_image_attempts': invalid, **region_evidence}
             if kind == 'schematic-image':
                 result['capture_method'] = 'viewport'
+            else:
+                from .pcb_saved_view import frame_key
+                digest = hashlib.sha256(raw).hexdigest()
+                result.update(state='needs_review', capture_method='viewport', frame_verified=False, sha256=digest)
+                result.setdefault('review_reason', 'No native paint revision. Use capture_mode=geometry to check placement.')
+                result.setdefault('render_state', 'decoded_nontransparent')
+                lookup = getattr(self.store, 'operation_receipt', None)
+                warning = lookup(frame_key(before['document'], before['fingerprint'], digest)) if lookup else None
+                if warning:
+                    result.update(render_state='suspected_stale', frame_review=warning,
+                                  review_reason='Matches a previously flagged bitmap. Use capture_mode=geometry. Do not repeat edits.')
             key = self.store.save(kind, {'document': before['document'], **result})
             path = folder / (key + suffixes[blob['mime']])
             path.write_bytes(raw)

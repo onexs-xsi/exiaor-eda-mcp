@@ -20,6 +20,11 @@ def outline_records(snapshot):
 
 class PCBWorkflows(PCBRoutingWorkflows):
     async def pcb_visual_review(self,p):
+        if p.get('mode') == 'saved_layout':
+            from .pcb_saved_view import saved_layout
+            return await saved_layout(self, p)
+        if 'mode' in p:
+            raise ValueError('Unknown PCB review mode')
         summary=await self.pcb_scene(p)
         scene=self.store.get(summary['snapshot_id'])
         boxes={f'body:{c["Designator"]}':{k:v*.0254 for k,v in c['bbox'].items()} for c in scene['devices']}

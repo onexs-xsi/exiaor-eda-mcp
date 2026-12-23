@@ -1,6 +1,6 @@
 """Core PCB measurement, placement, routing, copper, outline, DRC and visual MCP tools."""
 import json
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from pydantic import Field
 from mcp.types import ToolAnnotations, TextContent, ImageContent
 
@@ -99,9 +99,11 @@ def register(registrar, settings, request):
         return await request(settings, 'job.submit', {'operation': 'pcb.placement_apply', 'parameters': dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id, kind='pcb')})
 
     @registrar.tool(domain='pcb', annotations=read, structured_output=False)
-    async def pcb_view_image(session: str, document_id: str, region: dict[str, float] | None = None):
-        """Return a native PCB image. Optional region={left,right,top,bottom} in mil positions the explicit tab; left<right, top>bottom. For a region inspect state=needs_review, positioning and render_state. The PNG and the reported camera bounds are separate evidence; review the PNG for requested coverage."""
-        result = await request(settings, 'visual.image', dict(session=session, document_id=document_id, kind='pcb', region=region))
+    async def pcb_view_image(session: str, document_id: str, region: dict[str, float] | None = None,
+                             capture_mode: Literal['viewport', 'geometry'] = 'viewport'):
+        """Native viewport pixels can be stale. Inspect state=needs_review, positioning and render_state. Use geometry for independent live footprint bounds and pad centers without zoom, activation or native refresh. Optional region={left,right,top,bottom} in mil with left<right, top>bottom. Only viewport moves the camera for a region. Neither image verifies persistence."""
+        result = await request(settings, 'visual.image', dict(session=session, document_id=document_id, kind='pcb',
+                                                               region=region, capture_mode=capture_mode))
         return [TextContent(type='text', text=json.dumps({k: v for k, v in result.items() if k != 'base64'}, ensure_ascii=False)),
                 ImageContent(type='image', data=result['base64'], mime_type=result['mime'])]
 

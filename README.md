@@ -76,6 +76,8 @@
 
 **🧪 绘板实验**　基于 PCB 快照比较布局和布线方案，结果需人工复核。实验入口默认关闭，详见[自部署说明](experiments/board_lab/README.md)。
 
+若原生画面仍显示旧布局，可用 `pcb_view_image(capture_mode="geometry")` 按当前板的器件包围盒和焊盘中心生成独立预览。它不缩放、不切页，不显示走线或丝印。对已完成的分步布局仅保存任务，原调用方也可通过 `engineering_job_submit` 提交 `pcb.visual_review`，传入 `mode=saved_layout`、原目标三项、`kind=pcb`、`save_job_id` 和可选的 `image_artifact_ids`。结果将工程导出核验与原生图像判读分开。可疑旧画面仅作提醒，不应据此重放编辑或保存。
+
 已有单个矩形板框的未布线 PCB 可以先用 `pcb_snapshot(include_pads=true)` 读板，再通过 `engineering_job_submit` 提交 `pcb.placement_optimize`。选择 `mode=preserve_fixed`，提供 `session`、`project_id`、`document_id`、`snapshot_id`、原板框 `outline_id`、以毫米为单位的 `board`（左下角 `x_mm,y_mm` 和 `width_mm,height_mm`）、`fixed_refs` 与其余器件的 `placements`（每项为 `ref,x_mm,y_mm`）。板内件必须固定。可用 `edge_refs` 指定已从左侧伸出的固定件，仅支持可核对的椭圆焊盘与圆孔。
 
 该模式只检查给定位置，按 0.25 mm 检查包围盒间距和边距。需要向下扩板时先返回 `outline` 阶段，改框后重新取快照和规划，通过后才有 `placement` 阶段。每次写入需独占编辑、持有当前页租约，使用 `pcb.placement_apply` 明确传入目标三项、`plan_id`、`stage` 和 `exclusive_editor_control=true`。仅第二阶段可显式请求 `save=true`。出现异常先读回核对，禁止重放。此模式不执行布线、独立丝印调整或机械审查。
