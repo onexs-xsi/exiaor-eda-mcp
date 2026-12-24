@@ -105,11 +105,16 @@ class PCBWorkflows(PCBRoutingWorkflows):
                     if via and via.get('PrimitiveType')=='Via' and via.get('Net')==entry['net']:
                         c['internal_vias'].append(via)
         if p.get('include_pads', False):
-            slots = [pad['PrimitiveId'] for c in components for pad in c['pad_geometry']
-                     if (pad.get('Hole') or [None])[0]=='SLOT']
-            if slots:
-                measured = await self.api_reads(p,[('pcb_Primitive.getPrimitivesBBox',[[key]]) for key in slots])
-                before['slot_bounds'] = dict(zip(slots,clean(measured),strict=True))
+            pads = [pad for c in components for pad in c['pad_geometry']
+                    if pad.get('Hole') or (pad.get('Pad') or [None])[0] in ('OVAL','ELLIPSE')]
+            if pads:
+                keys = [pad['PrimitiveId'] for pad in pads]
+                if len(keys)!=len(set(keys)):
+                    raise ValueError('Duplicate pad identity during independent measurement')
+                measured = await self.api_reads(p,[('pcb_Primitive.getPrimitivesBBox',[[key]]) for key in keys])
+                before['pad_bounds'] = boxes = dict(zip(keys,clean(measured),strict=True))
+                before['slot_bounds'] = {p['PrimitiveId']:boxes[p['PrimitiveId']] for p in pads
+                                         if (p.get('Hole') or [None])[0]=='SLOT'}
         if (await self.pcb_capture(p))['fingerprint'] != before['fingerprint']:
             raise ValueError('PCB changed during capture')
         before['mechanical_obstacles']=[]

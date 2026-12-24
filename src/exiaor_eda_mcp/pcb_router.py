@@ -13,6 +13,7 @@ from shapely.affinity import rotate, scale, translate
 from shapely.geometry import Point, Polygon, LineString, box
 
 from .routing_telemetry import backend as measured_backend
+from .pcb_routing_pads import check_assignments, routing_pad, LEGACY_GUARD_MM
 from .pcb_grid_search import native_available, search_indices, search as search_native_grid
 
 
@@ -32,7 +33,7 @@ def compact_path(path):
     return result
 
 
-def pad_shape(p):
+def _land_shape(p):
     data=p['Pad'];kind=data[0];x,y=p['X']*.0254,p['Y']*.0254
     if kind=='POLYGON':
         values=[v for v in data[1] if isinstance(v,(int,float))]
@@ -41,63 +42,67 @@ def pad_shape(p):
     else:
         w,h=float(data[1])*.0254,float(data[2])*.0254
         if kind=='RECT':result=box(-w/2,-h/2,w/2,h/2)
-        elif kind=='ELLIPSE':result=scale(Point(0,0).buffer(1,quad_segs=16),w/2,h/2)
+        elif kind=='ELLIPSE':result=scale(Point(0,0).buffer(1,quad_segs=128),w/2,h/2)
         elif kind=='OVAL':
-            if w>=h:result=LineString([(-(w-h)/2,0),((w-h)/2,0)]).buffer(h/2)
-            else:result=LineString([(0,-(h-w)/2),(0,(h-w)/2)]).buffer(w/2)
+            if w>=h:result=LineString([(-(w-h)/2,0),((w-h)/2,0)]).buffer(h/2,quad_segs=128)
+            else:result=LineString([(0,-(h-w)/2),(0,(h-w)/2)]).buffer(w/2,quad_segs=128)
         else:raise ValueError(f'Unsupported pad shape: {kind}')
         result=translate(rotate(result,p['Rotation'],origin=(0,0)),x,y)
     if not result.is_valid or result.is_empty:raise ValueError('Invalid pad geometry')
     return result
 
 
-def _slot_pad(snapshot, component, pad, selected_nets):
-    """A mixed-unit OVAL is usable only with independent native bounds."""
-    from .pcb_compact_proof import check_pad
-    from .pcb_geometry import number
-    measured = snapshot.get('slot_bounds',{}).get(pad['PrimitiveId'])
-    if measured is None:
-        if selected_nets is None or pad['Net'] in selected_nets:
-            raise ValueError('Re-capture with include_pads=true to measure slotted terminals')
-        return None
-    check_pad(pad,component,measured)
-    w,h = (measured['max'+axis]-measured['min'+axis] for axis in 'XY')
-    if round(number(pad['Rotation'])/90)%2:
-        w,h = h,w
-    return dict(pad, Pad=['OVAL',w,h], X=(measured['minX']+measured['maxX'])/2,
-                Y=(measured['minY']+measured['maxY'])/2)
+def pad_shape(p, *, snapshot=None, component=None):
+    normalized,_ = routing_pad(snapshot or {},component or {'PrimitiveId':p.get('ParentComponentPrimitiveId')},p)
+    return _land_shape(normalized)
 
 
 def scene_objects(snapshot,clearance=.1524,*,selected_nets=None):
+    check_assignments(snapshot)
     pads=[];obstacles=[];warnings=[]
+    unmeasured_rounds=0
     for c in snapshot['devices']:
         if not c.get('pad_geometry'):raise ValueError('Router requires include_pads=True snapshot')
         reserved=False
         for p in c['pad_geometry']:
             if p.get('SpecialPad'):raise ValueError('Special pad overrides require explicit geometry coverage')
-            if (p.get('Hole') or [None])[0]=='SLOT':
-                p=_slot_pad(snapshot,c,p,selected_nets)
-                if p is None:
-                    if not reserved:
-                        from .board_lab.adapters.jlceda_geometry import native_bounds
-                        bounds=native_bounds(c.get('bbox'))
-                        if not bounds:
-                            raise ValueError('No verified footprint envelope for unmeasured slots')
-                        obstacles.append(dict(id=c['PrimitiveId']+':slots',net=None,layer=12,shape=box(*bounds)))
-                        warnings.append(f'{c["Designator"]}: unmeasured slots, entire footprint reserved on every layer. Capture a new pad snapshot.')
-                        reserved=True
-                    continue
-            shape=pad_shape(p)
+            if ((p.get('Hole') or [None])[0]=='SLOT' and 'pad_bounds' not in snapshot
+                    and p['PrimitiveId'] not in snapshot.get('slot_bounds',{})):
+                if selected_nets is None or p['Net'] in selected_nets:
+                    raise ValueError('Re-capture with include_pads=true to measure slotted terminals')
+                if not reserved:
+                    from .board_lab.adapters.jlceda_geometry import native_bounds
+                    bounds=native_bounds(c.get('bbox'))
+                    if not bounds:
+                        raise ValueError('No verified footprint envelope for unmeasured slots')
+                    obstacles.append(dict(id=c['PrimitiveId']+':slots',net=None,layer=12,shape=box(*bounds)))
+                    warnings.append(f'{c["Designator"]}: unmeasured slots, entire footprint reserved on every layer. Capture a new pad snapshot.')
+                    reserved=True
+                continue
+            p,guard=routing_pad(snapshot,c,p)
+            shape=_land_shape(p)
             pad=dict(id=p['PrimitiveId'],ref=c['Designator'],number=str(p['PadNumber']),net=p['Net'],
-                     x=p['X']*.0254,y=p['Y']*.0254,layer=p['Layer'],shape=shape)
-            if p.get('Hole'):pad['hole_mm']=p['Hole'][1]*.0254
+                     x=p['X']*.0254,y=p['Y']*.0254,layer=p['Layer'],shape=shape,
+                     track_gap=clearance+guard,via_gap=clearance+guard,uncertainty=guard)
+            if p.get('Hole'):
+                pad.update(hole_mm=p['Hole'][1]*.0254,drill_keepout=True,drilled_pad=True)
+                if p['Pad'][0]=='ELLIPSE' and abs(p['Pad'][1]-p['Pad'][2])<=.00011:
+                    pad['round_mm']=max(p['Pad'][1:3])*.0254
+                    unmeasured_rounds+=int(p['PrimitiveId'] not in snapshot.get('pad_bounds',{}))
+                if p['Metallization'] is False:
+                    obstacles.append(dict(pad,net=None,npth=True))
+                    continue
             pads.append(pad);obstacles.append(pad)
         for via in c.get('internal_vias',[]):
             if via.get('ViaType',0)!=0 or via.get('DesignRuleBlindViaName'):
                 raise ValueError('Footprint blind/suture via needs explicit physical-layer geometry')
-            shape=Point(via['X']*.0254,via['Y']*.0254).buffer(via['Diameter']*.0254/2)
+            if not 0<via['HoleDiameter']<via['Diameter']:
+                raise ValueError('Invalid footprint via drill')
+            shape=Point(via['X']*.0254,via['Y']*.0254).buffer(via['Diameter']*.0254/2,quad_segs=128)
             item=dict(id=via['PrimitiveId'],ref=c['Designator'],number=via['PrimitiveId'][len(c['PrimitiveId']):],net=via['Net'],x=via['X']*.0254,y=via['Y']*.0254,layer=12,shape=shape)
-            if via.get('HoleDiameter') is not None:item['hole_mm']=via['HoleDiameter']*.0254
+            item.update(hole_mm=via['HoleDiameter']*.0254,round_mm=via['Diameter']*.0254,
+                        drill_keepout=True,uncertainty=LEGACY_GUARD_MM,
+                        track_gap=clearance+LEGACY_GUARD_MM,via_gap=clearance+LEGACY_GUARD_MM)
             pads.append(item);obstacles.append(item)
         if len(c.get('Pads',[]))!=len(c['pad_geometry'])+len(c.get('internal_vias',[])):
             if selected_nets is not None:
@@ -107,10 +112,13 @@ def scene_objects(snapshot,clearance=.1524,*,selected_nets=None):
             b=c['bbox'];obstacles.append(dict(id=c['PrimitiveId']+':internal',net='__reserved__',layer='inner',
                                             shape=box(b['minX']*.0254,b['minY']*.0254,b['maxX']*.0254,b['maxY']*.0254)))
             warnings.append(f'{c["Designator"]}: internal objects not returned as pads; footprint reserved on non-top route layers')
+    if unmeasured_rounds:
+        warnings.append(f'{unmeasured_rounds} round pads/drills inferred from paired dimensions and drill data. '
+                        'Use a fresh include_pads=true snapshot for independent native bounds.')
     for r in snapshot.get('line',[]):
         p=r['properties']
         if p['layerId']==11:continue
-        obstacles.append(dict(id=r['id'],net=p['netName'],layer=p['layerId'],
+        obstacles.append(dict(id=r['id'],net=p['netName'],layer=p['layerId'],stroke_mm=p['width']*.0254,
                               anchors=[(p['startX']*.0254,p['startY']*.0254),(p['endX']*.0254,p['endY']*.0254)],
                               shape=LineString([(p['startX']*.0254,p['startY']*.0254),(p['endX']*.0254,p['endY']*.0254)]).buffer(p['width']*.0254/2)))
     for r in snapshot.get('via',[]):
@@ -119,8 +127,12 @@ def scene_objects(snapshot,clearance=.1524,*,selected_nets=None):
             raise ValueError('Existing via native format needs explicit decoding before routing')
         if p.get('viaType','NORMAL')!='NORMAL' or p.get('unusedInnerLayers'):
             raise ValueError('Blind/suture via or removed inner annulus needs explicit physical-layer geometry')
+        if not 0<p['holeDiameter']<p['viaDiameter']:
+            raise ValueError('Invalid through via dimensions')
         obstacles.append(dict(id=r['id'],net=p['netName'],layer=12,x=p['centerX']*.0254,y=p['centerY']*.0254,
-                              shape=Point(p['centerX']*.0254,p['centerY']*.0254).buffer(p['viaDiameter']*.0254/2),hole_mm=p['holeDiameter']*.0254))
+                              round_mm=p['viaDiameter']*.0254,
+                              shape=Point(p['centerX']*.0254,p['centerY']*.0254).buffer(p['viaDiameter']*.0254/2,quad_segs=128),
+                              hole_mm=p['holeDiameter']*.0254,drill_keepout=True))
     for obstacle in snapshot.get('mechanical_obstacles',[]):
         b=obstacle['bbox'];shape=box(b['minX']*.0254,b['minY']*.0254,b['maxX']*.0254,b['maxY']*.0254)
         obstacles.append(dict(id=obstacle['id'],net='__mechanical__',layer=12,shape=shape.buffer(max(0,obstacle['clearance_mm']-clearance))))
@@ -538,7 +550,7 @@ class Router:
             self.lines.append(line);self.obstacles.append(dict(net=line['net'],layer=line['layer'],anchors=[line['start_mm'],line['end_mm']],shape=LineString([line['start_mm'],line['end_mm']]).buffer(line['width_mm']/2)))
         for via in vias:
             if any(v['net']==via['net'] and math.hypot(v['x_mm']-via['x_mm'],v['y_mm']-via['y_mm'])<1e-7 for v in self.vias):continue
-            self.vias.append(via);self.obstacles.append(dict(net=via['net'],layer=12,x=via['x_mm'],y=via['y_mm'],shape=Point(via['x_mm'],via['y_mm']).buffer(via['diameter_mm']/2),hole_mm=via['hole_mm']))
+            self.vias.append(via);self.obstacles.append(dict(net=via['net'],layer=12,x=via['x_mm'],y=via['y_mm'],shape=Point(via['x_mm'],via['y_mm']).buffer(via['diameter_mm']/2,quad_segs=128),hole_mm=via['hole_mm'],drill_keepout=True))
 
     def route_nets(self,nets,widths=None,top_only=()):
         groups=defaultdict(list)

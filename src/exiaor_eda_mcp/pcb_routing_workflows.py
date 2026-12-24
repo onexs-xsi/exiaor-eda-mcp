@@ -4,6 +4,7 @@ import asyncio
 from .pcb_router import scene_objects, Router
 from .pcb_geometry import rectangle, verify_rectangle
 from .pcb_routing_geometry import EDGE_MM, GUARD, routing_domain, validate_edges
+from .pcb_route_checks import audit_copper, review_plan, verify_measurements
 
 
 def host_mm(value):
@@ -56,9 +57,11 @@ class PCBRoutingWorkflows:
         if any(r['properties'].get('netName')=='GND' and r['properties'].get('layerId')!=11 for r in scene.get('line',[])):
             raise ValueError('Ground already has traces; incremental fanout needs a reviewed edit')
         result=await asyncio.to_thread(plan_ground,scene,board)
-        plan=dict(kind='pcb-routing-plan',document=scene['document'],fingerprint=scene['fingerprint'],board=board,nets=['GND'],**result)
+        plan=dict(kind='pcb-routing-plan',document=scene['document'],fingerprint=scene['fingerprint'],board=board,
+                  snapshot_id=p['snapshot_id'],clearance_mm=.1524,nets=['GND'],**result)
+        plan['copper_proof']=review_plan(scene,plan)
         key=self.store.save('pcb-routing-plan',plan)
-        return dict(plan_id=key,line_count=len(result['lines']),via_count=len(result['vias']),coverage=result['coverage'],failures=result['failures'],scope=result['scope'])
+        return dict(plan_id=key,line_count=len(result['lines']),via_count=len(result['vias']),coverage=result['coverage'],failures=result['failures'],scope=result['scope'],copper_proof=plan['copper_proof'])
 
     async def pcb_copper_plan(self,p):
         from shapely.geometry import Polygon, box
@@ -142,16 +145,24 @@ class PCBRoutingWorkflows:
             await asyncio.to_thread(router.fanout,p['fanouts'])
         routes=await asyncio.to_thread(router.route_nets,nets,p.get('widths_mm'),p.get('top_only',[]))
         validate_edges(face,routes['lines'],routes['vias'])
+        copper=audit_copper(obstacles,routes['lines'],routes['vias'],clearance)
         plan={'kind':'pcb-routing-plan','document':scene['document'],'fingerprint':scene['fingerprint'],
-              'outline_proof':proof,'clearance_mm':clearance,
+              'outline_proof':proof,'clearance_mm':clearance,'copper_proof':copper,
               'snapshot_id':p['snapshot_id'],'board':p['board'],'warnings':warnings,**routes}
         key=self.store.save('pcb-routing-plan',plan)
         return {'plan_id':key,'line_count':len(plan['lines']),'via_count':len(plan['vias']),
                 'nets':plan['nets'],'failures':plan['failures'],'warnings':warnings,'scope':plan['scope'],
-                'routing_stats':plan.get('routing_stats', {}),'outline_proof':proof,'clearance_mm':clearance}
+                'routing_stats':plan.get('routing_stats', {}),'outline_proof':proof,'clearance_mm':clearance,
+                'copper_proof':copper}
 
     async def pcb_routing_apply(self,p):
         plan,before=await self.pcb_plan_target(p,'pcb-routing-plan')
+        copper=plan.get('copper_proof')
+        if not copper or copper.get('schema')!=1 or not plan.get('snapshot_id'):
+            raise ValueError('Old routing plan lacks independent pad and drill clearance checks. Replan before apply.')
+        original=self.store.get(plan['snapshot_id'])
+        if review_plan(original,plan)!=copper:
+            raise ValueError('Routing clearance evidence changed. Replan before apply.')
         if 'outline_proof' in plan:
             face,proof=routing_domain(before,plan['board'])
             if proof!=plan['outline_proof']:raise ValueError('Physical routing boundary changed')
@@ -165,7 +176,15 @@ class PCBRoutingWorkflows:
             raise ValueError('Outer-layer routing currently supports two- and four-layer boards')
         if any(l['layer'] not in (1,2) for l in plan['lines']):
             raise ValueError('Inner-layer apply requires physical-stackup validation')
+        ids=[o['id'] for o in original.get('mechanical_obstacles',[])]
+        measured=await self.pcb_scene({**p,'include_pads':True,'mechanical_ids':ids})
+        live=self.store.get(measured['snapshot_id'])
+        verify_measurements(original,live)
+        if (copper['drilled_pads'] and 'pad_bounds' not in live) or review_plan(live,plan)!=copper:
+            raise ValueError('Fresh pad or drill evidence changed. Replan before apply.')
         backup=await self.backup({**p,'kind':'pcb'})
+        if not backup.get('backup_id') or backup.get('fingerprint')!=plan['fingerprint']:
+            raise ValueError('PCB changed before routing backup')
         created=[]
         try:
             for line in plan['lines']:

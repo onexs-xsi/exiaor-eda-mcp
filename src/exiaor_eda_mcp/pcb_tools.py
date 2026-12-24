@@ -55,12 +55,12 @@ def register(registrar, settings, request):
 
     @registrar.tool(domain='pcb', annotations=read, structured_output=True)
     async def pcb_routing_plan(session: str, document_id: str, snapshot_id: str, board: dict[str, float], nets: list[str], widths_mm: dict[str, float] | None = None, layers: list[int] | None = None, top_only: list[str] | None = None, fanouts: list[dict[str, Any]] | None = None, clearance_mm: float = 0.1524) -> dict[str, Any]:
-        """Plan missing connections on selected nets from measured pads, existing copper, obstacles and board in mm. Reuses existing copper for incremental connections; fully connected nets can need no additions. board contains width_mm, height_mm and optional x_mm, y_mm only. Its extent must match a closed native line rectangle or a single closed line/arc POLY. Pass clearance_mm separately (0.1 to 1, default 0.1524). Review outline_proof, failures and warnings. No automatic rule extraction. Not an impedance, differential-pair or return-path solver; review before apply."""
+        """Plan missing connections on selected nets from measured pads, existing copper, obstacles and board in mm. Reuses existing copper for incremental connections; fully connected nets can need no additions. board contains width_mm, height_mm and optional x_mm, y_mm only. Its extent must match a closed native line rectangle or a single closed line/arc POLY. Pass clearance_mm separately (0.1 to 1, default 0.1524). Use a fresh include_pads=true snapshot. Check outline_proof, copper_proof, drilled pad and NPTH counts, failures and warnings. No automatic rule extraction. Not an impedance, differential-pair or return-path solver; review before apply."""
         return await request(settings, 'job.submit', {'operation': 'pcb.routing_plan', 'parameters': dict(session=session, document_id=document_id, snapshot_id=snapshot_id, board=board, nets=nets, widths_mm=widths_mm or {}, layers=layers or [1, 2], top_only=top_only or [], fanouts=fanouts or [], clearance_mm=clearance_mm)})
 
     @registrar.tool(domain='pcb', annotations=write, structured_output=True)
     async def pcb_routing_apply(session: str, project_id: str, document_id: str, plan_id: str) -> dict[str, Any]:
-        """Draw a selected-net copper plan against unchanged PCB, back up, read back and run native DRC. Does not claim the whole board is routed or manufacturable."""
+        """Reject legacy plans lacking copper_proof. Recheck fresh pad and drill geometry and rounded clearances, then draw against unchanged PCB, back up, read back and run native DRC. Does not claim the whole board is routed or manufacturable."""
         return await request(settings, 'job.submit', {'operation': 'pcb.routing_apply', 'parameters': dict(session=session, project_id=project_id, document_id=document_id, plan_id=plan_id, kind='pcb')})
 
     @registrar.tool(domain='pcb', annotations=read, structured_output=True)
