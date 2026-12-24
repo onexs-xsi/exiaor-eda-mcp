@@ -3,6 +3,7 @@ import asyncio
 
 from .pcb_router import scene_objects, Router
 from .pcb_geometry import rectangle, verify_rectangle
+from .pcb_routing_geometry import EDGE_MM, GUARD, routing_domain, validate_edges
 
 
 def host_mm(value):
@@ -122,32 +123,39 @@ class PCBRoutingWorkflows:
     async def pcb_routing_plan(self,p):
         scene=self.store.get(p['snapshot_id'])
         if scene.get('kind')!='pcb' or scene['document']['id']!=p['document_id']:raise ValueError('Wrong PCB snapshot')
-        outline=[dict(Layer=11,StartX=r['properties']['startX'],StartY=r['properties']['startY'],
-                      EndX=r['properties']['endX'],EndY=r['properties']['endY'])
-                 for r in scene.get('line',[]) if r['properties'].get('layerId')==11]
-        verify_rectangle(outline,rectangle(**p['board']))
+        face,proof=routing_domain(scene,p['board'])
         nets=p['nets']
-        if not nets or len(nets)>100 or len(nets)!=len(set(nets)):raise ValueError('Provide 1..100 unique nets')
+        if (not nets or len(nets)>100 or any(not isinstance(n,str) or not n.strip() for n in nets)
+                or len(nets)!=len(set(nets))):raise ValueError('Provide 1..100 unique nets')
         # Connectivity-aware routing reuses exact existing same-net copper on its
         # physical layers, and only joins disconnected components.
-        pads,obstacles,warnings=scene_objects(scene)
+        from .pcb_geometry import number
+        clearance=number(p.get('clearance_mm',.1524))
+        pads,obstacles,warnings=scene_objects(scene,clearance,selected_nets=nets)
         router=Router(pads,obstacles,p['board'],layers=p.get('layers',[1,2]),step=p.get('grid_mm',.05),
-                      clearance=p.get('clearance_mm',.1524))
+                      clearance=clearance,outline=face,edge_clearance=EDGE_MM+2*GUARD,
+                      standard_pcb=True,escape_cells=2)
         if p.get('fanouts'):
             if len(router.layers)<2:raise ValueError('Fanout vias require two routing layers')
             if any(next((pad['net'] for pad in pads if pad['ref']==d['ref'] and pad['number']==str(d['pad'])),None) not in nets for d in p['fanouts']):
                 raise ValueError('Fanout pads must belong to requested nets')
             await asyncio.to_thread(router.fanout,p['fanouts'])
         routes=await asyncio.to_thread(router.route_nets,nets,p.get('widths_mm'),p.get('top_only',[]))
+        validate_edges(face,routes['lines'],routes['vias'])
         plan={'kind':'pcb-routing-plan','document':scene['document'],'fingerprint':scene['fingerprint'],
+              'outline_proof':proof,'clearance_mm':clearance,
               'snapshot_id':p['snapshot_id'],'board':p['board'],'warnings':warnings,**routes}
         key=self.store.save('pcb-routing-plan',plan)
         return {'plan_id':key,'line_count':len(plan['lines']),'via_count':len(plan['vias']),
                 'nets':plan['nets'],'failures':plan['failures'],'warnings':warnings,'scope':plan['scope'],
-                'routing_stats':plan.get('routing_stats', {})}
+                'routing_stats':plan.get('routing_stats', {}),'outline_proof':proof,'clearance_mm':clearance}
 
     async def pcb_routing_apply(self,p):
         plan,before=await self.pcb_plan_target(p,'pcb-routing-plan')
+        if 'outline_proof' in plan:
+            face,proof=routing_domain(before,plan['board'])
+            if proof!=plan['outline_proof']:raise ValueError('Physical routing boundary changed')
+            validate_edges(face,plan['lines'],plan['vias'])
         if plan['failures']:raise ValueError('Plan has unrouted terminals; regenerate a complete selected-net plan')
         if not plan['lines'] and not plan['vias']:
             return {'state':'already_connected','created':[],'fingerprint':before['fingerprint'],

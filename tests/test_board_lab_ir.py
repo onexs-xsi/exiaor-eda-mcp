@@ -93,3 +93,48 @@ def test_axes_and_commands_preserve_signed_arcs_and_cubic_controls():
     assert path.closed
     assert path.segments[0] == (2.54, 0, 180)
     assert path.segments[1] == (2.54, 1.27, 1.27, 2.54, 0, 2.54)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad', ['', 'id','type','net','owner','span','diameter','position','source'])
+async def test_probe_and_verify_only_unmatched_internal_via(bad):
+    from exiaor_eda_mcp.board_lab.mirror import _internal_vias
+    from exiaor_eda_mcp.board_lab.spatial import BoardGeometry
+    via = dict(PrimitiveId='xf',PrimitiveType='Via',Net='',ViaType=0,
+               Diameter=16,HoleDiameter=8,X=0,Y=0)
+    via.update({'id':dict(PrimitiveId='wrong'),'net':dict(Net='GND'),'type':dict(PrimitiveType='Pad'),
+                'owner':dict(ParentComponentPrimitiveId='other'),'span':dict(ViaType=1),
+                'diameter':dict(Diameter=6),'position':dict(X=90)}.get(bad,{}))
+    native = dict(components=[dict(PrimitiveId='x',Designator='IC9',Pads=[
+        dict(primitiveId='f',padNumber='f',net=''),dict(primitiveId='a',padNumber='1',net='')])])
+    geometry = {'x':dict(bbox=dict(minX=-40,minY=-30,maxX=40,maxY=30),pads=[
+        dict(PrimitiveId='xa',Layer=1,X=23,Y=0,PadNumber='1',Pad=['RECT',8,8,0],Net='')])}
+    audit = dict(total=0,confirmed=0,missing=[])
+    async def get(path,args):
+        assert path=='pcb_PrimitiveVia.get' and args==['xf']
+        return via
+    await _internal_vias(native,geometry,get,audit)
+    assert audit['total']==1
+    comp = ('COMPONENT','x',dict(x=0,y=0,layerId=1))
+    entry = ('PAD_NET',json.dumps(['PAD_NET','x','f','f']),dict(padNet='P' if bad=='source' else ''))
+    board=JlcedaProAdapter().decode(captured([comp,entry],native=native,geometry=geometry))
+    if bad:
+        assert board.coverage_audit['pads']['protected']==1
+        assert not any(f.kind=='via' for f in board.features)
+        return
+    feature, = [f for f in board.features if f.kind=='via']
+    assert feature.owner_id and feature.net=='' and feature.layers==('copper:0','copper:1')
+    assert feature.plated and feature.id in BoardGeometry(board).holes
+    assert board.coverage_audit['pads']['protected']==0 and board.coverage_audit['vias']['decoded']==1
+
+
+@pytest.mark.parametrize('angle', [0, 90, -90, 180])
+@pytest.mark.parametrize('relative', [90, 0])
+def test_milled_slot_follows_pad_rotation_and_real_breakout_stays_fatal(angle, relative):
+    from exiaor_eda_mcp.board_lab.drc import check_board
+    from exiaor_eda_mcp.board_lab.spatial import BoardGeometry
+    pad = dict(PrimitiveId='p',Layer=12,X=0,Y=0,Net='',PadNumber='2',Rotation=angle,
+               Pad=['OVAL',32,70],Hole=['SLOT',20,58],HoleRotation=relative,Metallization=True)
+    board=JlcedaProAdapter().decode(captured(native={'free_pads':[pad]}))
+    check=check_board(BoardGeometry(board))
+    assert any(f.code=='annular_ring' and f.severity=='fatal' for f in check.findings)==(relative==0)

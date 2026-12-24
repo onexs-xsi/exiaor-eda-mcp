@@ -349,8 +349,15 @@ class _Board:
             overrides = pad.get("SpecialPad") or []
             plated = pad.get("Metallization") if isinstance(pad.get("Metallization"), bool) else None
             orientation = number(pad.get("HoleRotation") or 0)
+            if child_units and pad.get("PrimitiveType") == "ComponentPad" and pad.get("ParentComponentPrimitiveId") == owner:
+                # The CLI's typed child getter already reports degrees and mil.
+                child_units = False
             if child_units:
                 orientation = degrees(orientation)
+            if (pad.get("Hole") or [None])[0] == "SLOT":
+                # Native HoleRotation describes the long axis relative to the
+                # pad. Our unrotated width-by-length Oval is long along +Y.
+                orientation += rotation - 90
             hole = drill(pad.get("Hole"), center, (pad.get("HoleOffsetX") or 0, pad.get("HoleOffsetY") or 0),
                          orientation, child_units=child_units)
             exact = self.official_land(pad, owner, center, layer_ids)
@@ -385,6 +392,36 @@ class _Board:
         except (KeyError, TypeError, ValueError) as error:
             self.protect("pads", key, str(error), self.copper, bounds)
 
+    def read_internal_via(self, key, owner, number_text, net):
+        values = self.geometry.get(owner, {})
+        component = self.native_components.get(owner, {})
+        part = self.component_ids.get(owner)
+        matches = [v for v in _rows(values.get('internal_vias'))
+                   if isinstance(v,dict) and v.get('PrimitiveId')==key]
+        entries = [v for v in _rows(component.get('Pads'))
+                   if isinstance(v,dict) and v.get('primitiveId')==key[len(owner):]]
+        if (not part or len(matches)!=1 or len(entries)!=1 or not isinstance(net,str)
+                or entries[0].get('net')!=net or str(entries[0].get('padNumber'))!=number_text
+                or any(r['id']==key for r in self.parsed.get('via', []))):
+            return False
+        v = matches[0]
+        if (v.get('PrimitiveType')!='Via' or v.get('Net')!=net or type(v.get('ViaType')) is not int or v['ViaType']!=0
+                or v.get('DesignRuleBlindViaName') or v.get('UnusedInnerLayers')
+                or v.get('ParentComponentPrimitiveId',owner)!=owner):
+            return False
+        try:
+            layers, land, hole = self.read_via(dict(centerX=v['X'],centerY=v['Y'],
+                                                   viaDiameter=v['Diameter'],holeDiameter=v['HoleDiameter']))
+            bounds = native_bounds(values.get('bbox'))
+            x,y = land.oval.center
+            if not bounds or not (bounds[0]<=x<=bounds[2] and bounds[1]<=y<=bounds[3]):
+                return False
+        except (KeyError, TypeError, ValueError):
+            return False
+        return self.add('vias','via',key,layers,(land,),net=net,hole=hole,plated=True,
+                        owner_id=part.id,ref=part.ref,number=number_text,anchor_mm=(x,y),
+                        locked=bool(v.get('PrimitiveLock')),provenance='native footprint via') is not None
+
     def read_pads(self):
         all_pads = {p["PrimitiveId"]: p for p in _rows(self.native.get("free_pads"))
                     if isinstance(p, dict) and isinstance(p.get("PrimitiveId"), str)}
@@ -403,8 +440,8 @@ class _Board:
             owner = expected[0] if expected else next((part for part in self.component_ids if key.startswith(part)), None)
             self.read_pad(pad, owner)
             seen.add(key)
-        for key, (owner, _, _) in self.expected_pads.items():
-            if key not in seen:
+        for key, (owner, number_text, net) in self.expected_pads.items():
+            if key not in seen and not self.read_internal_via(key, owner, number_text, net):
                 bbox = native_bounds(self.geometry.get(owner, {}).get("bbox"))
                 self.protect("pads", key, "源网表中的端点未返回物理焊盘形状", self.copper, bbox)
         return seen

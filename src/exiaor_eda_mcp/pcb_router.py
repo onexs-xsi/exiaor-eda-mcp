@@ -51,15 +51,46 @@ def pad_shape(p):
     return result
 
 
-def scene_objects(snapshot,clearance=.1524):
+def _slot_pad(snapshot, component, pad, selected_nets):
+    """A mixed-unit OVAL is usable only with independent native bounds."""
+    from .pcb_compact_proof import check_pad
+    from .pcb_geometry import number
+    measured = snapshot.get('slot_bounds',{}).get(pad['PrimitiveId'])
+    if measured is None:
+        if selected_nets is None or pad['Net'] in selected_nets:
+            raise ValueError('Re-capture with include_pads=true to measure slotted terminals')
+        return None
+    check_pad(pad,component,measured)
+    w,h = (measured['max'+axis]-measured['min'+axis] for axis in 'XY')
+    if round(number(pad['Rotation'])/90)%2:
+        w,h = h,w
+    return dict(pad, Pad=['OVAL',w,h], X=(measured['minX']+measured['maxX'])/2,
+                Y=(measured['minY']+measured['maxY'])/2)
+
+
+def scene_objects(snapshot,clearance=.1524,*,selected_nets=None):
     pads=[];obstacles=[];warnings=[]
     for c in snapshot['devices']:
         if not c.get('pad_geometry'):raise ValueError('Router requires include_pads=True snapshot')
+        reserved=False
         for p in c['pad_geometry']:
             if p.get('SpecialPad'):raise ValueError('Special pad overrides require explicit geometry coverage')
+            if (p.get('Hole') or [None])[0]=='SLOT':
+                p=_slot_pad(snapshot,c,p,selected_nets)
+                if p is None:
+                    if not reserved:
+                        from .board_lab.adapters.jlceda_geometry import native_bounds
+                        bounds=native_bounds(c.get('bbox'))
+                        if not bounds:
+                            raise ValueError('No verified footprint envelope for unmeasured slots')
+                        obstacles.append(dict(id=c['PrimitiveId']+':slots',net=None,layer=12,shape=box(*bounds)))
+                        warnings.append(f'{c["Designator"]}: unmeasured slots, entire footprint reserved on every layer. Capture a new pad snapshot.')
+                        reserved=True
+                    continue
             shape=pad_shape(p)
             pad=dict(id=p['PrimitiveId'],ref=c['Designator'],number=str(p['PadNumber']),net=p['Net'],
                      x=p['X']*.0254,y=p['Y']*.0254,layer=p['Layer'],shape=shape)
+            if p.get('Hole'):pad['hole_mm']=p['Hole'][1]*.0254
             pads.append(pad);obstacles.append(pad)
         for via in c.get('internal_vias',[]):
             if via.get('ViaType',0)!=0 or via.get('DesignRuleBlindViaName'):
@@ -69,6 +100,8 @@ def scene_objects(snapshot,clearance=.1524):
             if via.get('HoleDiameter') is not None:item['hole_mm']=via['HoleDiameter']*.0254
             pads.append(item);obstacles.append(item)
         if len(c.get('Pads',[]))!=len(c['pad_geometry'])+len(c.get('internal_vias',[])):
+            if selected_nets is not None:
+                raise ValueError(f'{c["Designator"]}: incomplete component pad/via inventory')
             # V3 omits footprint-internal vias from component-pad geometry. Reserve the
             # complete footprint on non-top routing layers until its library geometry is decoded.
             b=c['bbox'];obstacles.append(dict(id=c['PrimitiveId']+':internal',net='__reserved__',layer='inner',
@@ -91,7 +124,12 @@ def scene_objects(snapshot,clearance=.1524):
     for obstacle in snapshot.get('mechanical_obstacles',[]):
         b=obstacle['bbox'];shape=box(b['minX']*.0254,b['minY']*.0254,b['maxX']*.0254,b['maxY']*.0254)
         obstacles.append(dict(id=obstacle['id'],net='__mechanical__',layer=12,shape=shape.buffer(max(0,obstacle['clearance_mm']-clearance))))
-    for kind in ('arc','pour','region','fill'):
+    if snapshot.get('fill'):
+        if selected_nets is None:
+            raise ValueError('Existing fill objects require routing geometry coverage')
+        from .pcb_routing_geometry import protected_fill
+        obstacles.extend(protected_fill(row) for row in snapshot['fill'])
+    for kind in ('arc','pour','region'):
         if snapshot.get(kind):raise ValueError(f'Existing {kind} objects require routing geometry coverage')
     if snapshot.get('pad'):raise ValueError('Free pads require explicit copper/hole geometry coverage')
     return pads,obstacles,warnings
@@ -101,11 +139,12 @@ class Router:
     def __init__(self,pads,obstacles,board,layers=(1,2),step=.1,clearance=.1524,via_diameter=.6,via_hole=.3,
                  *, outline=None, edge_clearance=.25, via_edge_clearance=None, corners=45,
                  guide=None, width_limits=(.127,2), escape_cells=0, via_cost_mm=3., layer_costs=None,
-                 grid_margin=.72, via_hole_gap_mm=0., free_angles=False):
+                 grid_margin=.72, via_hole_gap_mm=0., free_angles=False, standard_pcb=False):
+        self.standard_pcb = standard_pcb or outline is None
         if step <= 0 or not .1<=clearance<=1:raise ValueError('Unsupported router grid/clearance')
-        if not (0<via_hole<via_diameter) or (outline is None and not .2<=via_hole<via_diameter<=1.5):
+        if not (0<via_hole<via_diameter) or (self.standard_pcb and not .2<=via_hole<via_diameter<=1.5):
             raise ValueError('Invalid via geometry')
-        supported = (1,2,15,16) if outline is None else (1, 2, *range(15, 45))
+        supported = (1,2,15,16) if self.standard_pcb else (1, 2, *range(15, 45))
         if not layers or len(set(layers))!=len(layers) or any(l not in supported for l in layers):raise ValueError('Unsupported routing layers')
         self.pads=pads;self.obstacles=list(obstacles);self.board=board;self.layers=list(layers)
         self.step=step;self.clearance=clearance;self.via_diameter=via_diameter;self.via_hole=via_hole
@@ -157,7 +196,10 @@ class Router:
         copper = center.buffer(self.via_diameter / 2, quad_segs=16)
         if self.outline is not None and not self.via_area.covers(copper):
             return False
-        if self.outline is None and any(o.get('ref') and o['layer'] in (1,2) and copper.distance(o['shape'])<.1-1e-7 for o in self.obstacles):
+        if self.standard_pcb and any(o.get('ref') and o['layer'] in (1,2) and copper.distance(o['shape'])<.1-1e-7 for o in self.obstacles):
+            return False
+        if self.standard_pcb and any(o.get('hole_mm') and center.distance(o['shape'])<self.via_diameter/2
+                                     for o in self.obstacles):
             return False
         return not any(center.distance(o['shape']) < radius - 1e-7 for o in self.obstacles
                        if (radius := self.via_exclusion_radius(o, net)) is not None)
@@ -191,9 +233,9 @@ class Router:
         for o in self.obstacles:
             # Standard through vias must not drill into SMT solder lands.
             # Filled/capped via-in-pad is a separate manufacturing process.
-            if include_vias and self.outline is None and o.get('ref') and o['layer'] in (1,2):
+            if include_vias and self.standard_pcb and o.get('ref') and o['layer'] in (1,2):
                 self.paint(via,o['shape'].buffer(self.via_diameter/2+.1+self.step*.72))
-            if include_vias and self.outline is None and o['net']==net and o.get('hole_mm') is not None:
+            if include_vias and self.standard_pcb and o['net']==net and o.get('hole_mm') is not None:
                 self.paint(via,o['shape'].buffer(.3+self.step*.72))
             if o['net']!=net and not o.get('via_only'):
                 grown=o['shape'].buffer(trace_radius+o.get('track_gap',self.clearance))
@@ -527,7 +569,9 @@ class Router:
                         x1=min(self.x0+self.board['width_mm'],max(a['x'],b['x'])+4)
                         y1=min(self.y0+self.board['height_mm'],max(a['y'],b['y'])+4)
                         local=Router(self.pads,self.obstacles,dict(x_mm=x0,y_mm=y0,width_mm=x1-x0,height_mm=y1-y0),
-                                     self.layers,.025,self.clearance,self.via_diameter,self.via_hole)
+                                     self.layers,.025,self.clearance,self.via_diameter,self.via_hole,
+                                     outline=self.outline,edge_clearance=self.edge_clearance,
+                                     standard_pcb=self.standard_pcb,escape_cells=self.escape_cells)
                         result,error=local.route_pair(a,b,net,width,allowed,net not in top_only)
                         for key,value in local.stats.items():self.stats[key]+=value
                     if result is not None:
@@ -556,6 +600,8 @@ class Router:
             used.add(pad['id']);x,y=d['x_mm'],d['y_mm']
             if not all(math.isfinite(v) for v in (x,y)):raise ValueError('Nonfinite fanout position')
             shape=Point(x,y).buffer(self.via_diameter/2)
+            if not self.via_clear(x,y,pad['net']):
+                raise ValueError('Fanout via violates board edge or drill clearance')
             if any(o.get('ref') and o['layer'] in (1,2) and shape.distance(o['shape'])<.1-1e-7 for o in self.obstacles):
                 raise ValueError(f'Fanout via would drill an SMT land: {d}')
             if any(o['net']!=pad['net'] and shape.distance(o['shape'])<self.clearance-1e-7 for o in self.obstacles):

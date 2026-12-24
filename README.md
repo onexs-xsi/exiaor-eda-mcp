@@ -96,6 +96,14 @@
 
 若上述两阶段布局已完成所有平移，原任务请求保存但在焊盘坐标核验时停止，且没有尝试保存，原调用方可在 `pcb.placement_optimize` 的 `preserve_fixed` 模式传入 `placement_job_id` 和新含焊盘快照进行只读补验。无需重复传入坐标或板框任务。工具用单个焊盘的原生包围盒核对移动前后的 0.1 mil 读数。只有 `placement_proof.state=verified`、`stage=save_only` 且 `changes=0` 时，才可在获授权并取得原文档租约后向 `pcb.placement_apply` 传入新计划、原目标、`stage=save_only`、`save=true` 和 `exclusive_editor_control=true`。每份布局回执只允许一次保存请求。未收到应答时先核查现场，禁止重放。
 
+### 按实际板框规划走线
+
+`pcb_routing_plan` 读取 `pcb_snapshot(include_pads=true)` 快照。支持四条直线组成的矩形，或第 11 层唯一的闭合 `POLY`（含直线和圆弧）。`board` 只填外接框的 `width_mm,height_mm` 和可选的左下角 `x_mm,y_mm`。规划按实际轮廓避让凹边，要求铜到板边至少 0.25 mm。开口、自交、重复轮廓和未建模的内孔会阻止规划。
+
+把 `clearance_mm` 与 `board`、`nets` 放在同一层。默认 0.1524 mm，可设 0.1 至 1 mm。已运行的旧 MCP 客户端可以用 `engineering_job_submit`，指定 `operation="pcb.routing_plan"` 并将相同参数放入 `parameters`。核对任务结果中的 `outline_proof`、`clearance_mm`、`warnings` 和 `failures`。规划不自动提取工程规则，也不写板。执行工具 `pcb_routing_apply` 会写入并尝试保存，须另行审阅和授权。
+
+旧快照缺少长槽焊盘的独立边界时，工具将整个相关封装保留为全层障碍。如果待布网络包含该焊盘，请重新采集含焊盘的快照。Board Lab 的已有镜像保留原始结果。要按封装内置过孔和相对槽孔角度重新检查，请采集新镜像。无法确认的子图元仍保留保护区。
+
 <a id="安装与连接"></a>
 
 ## 手动安装

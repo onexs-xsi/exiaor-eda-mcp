@@ -157,6 +157,7 @@ async def _capture(service, p, target, target_id, start):
     measurements = {}
     measure_start = perf_counter()
     geometry, bounds = await _measure(service, expected_scope, job, parsed["records"], issues, measurements)
+    await _internal_vias(native, geometry, optional, measurements)
     measurements['elapsed_ms'] = round(1000 * (perf_counter() - measure_start), 2)
     after = await read("sys_FileManager.getDocumentSource")
     await require_identity()
@@ -174,6 +175,33 @@ async def _capture(service, p, target, target_id, start):
         "native": native, "component_geometry": geometry, "primitive_bounds": bounds,
         "rules_export": rules, "netlist_export": netlist, "unavailable_reads": sorted(set(issues)),
     }
+
+
+async def _internal_vias(native, geometry, optional, audit):
+    """Probe unmatched component children, within the same pinned source capture."""
+    direct = {p.get('PrimitiveId') for p in native.get('free_pads') or [] if isinstance(p, dict)}
+    for component in native.get('components') or []:
+        owner = component.get('PrimitiveId') if isinstance(component, dict) else None
+        if not isinstance(owner, str) or owner not in geometry:
+            continue
+        item = geometry[owner]
+        if not isinstance(item.get('pads'),list):
+            continue
+        known = direct.union(p.get('PrimitiveId') for p in item['pads'])
+        for entry in component.get('Pads') or []:
+            suffix = entry.get('primitiveId') if isinstance(entry,dict) else None
+            if not isinstance(suffix,str) or not suffix or owner+suffix in known:
+                continue
+            key = owner+suffix
+            known.add(key)
+            audit['total'] += 1
+            via = await optional('pcb_PrimitiveVia.get', [key])
+            if (not isinstance(via,dict) or via.get('PrimitiveType')!='Via'
+                    or via.get('PrimitiveId')!=key or via.get('Net')!=entry.get('net')):
+                audit['missing'].append(dict(id=key, field='internal_via'))
+                continue
+            audit['confirmed'] += 1
+            item.setdefault('internal_vias',[]).append(via)
 
 
 async def _ratlines(optional):

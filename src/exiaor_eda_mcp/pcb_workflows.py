@@ -104,6 +104,12 @@ class PCBWorkflows(PCBRoutingWorkflows):
                     via=clean(await self.api(p,'pcb_PrimitiveVia.get',[key]))
                     if via and via.get('PrimitiveType')=='Via' and via.get('Net')==entry['net']:
                         c['internal_vias'].append(via)
+        if p.get('include_pads', False):
+            slots = [pad['PrimitiveId'] for c in components for pad in c['pad_geometry']
+                     if (pad.get('Hole') or [None])[0]=='SLOT']
+            if slots:
+                measured = await self.api_reads(p,[('pcb_Primitive.getPrimitivesBBox',[[key]]) for key in slots])
+                before['slot_bounds'] = dict(zip(slots,clean(measured),strict=True))
         if (await self.pcb_capture(p))['fingerprint'] != before['fingerprint']:
             raise ValueError('PCB changed during capture')
         before['mechanical_obstacles']=[]
