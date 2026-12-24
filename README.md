@@ -96,6 +96,8 @@
 
 若上述两阶段布局已完成所有平移，原任务请求保存但在焊盘坐标核验时停止，且没有尝试保存，原调用方可在 `pcb.placement_optimize` 的 `preserve_fixed` 模式传入 `placement_job_id` 和新含焊盘快照进行只读补验。无需重复传入坐标或板框任务。工具用单个焊盘的原生包围盒核对移动前后的 0.1 mil 读数。只有 `placement_proof.state=verified`、`stage=save_only` 且 `changes=0` 时，才可在获授权并取得原文档租约后向 `pcb.placement_apply` 传入新计划、原目标、`stage=save_only`、`save=true` 和 `exclusive_editor_control=true`。每份布局回执只允许一次保存请求。未收到应答时先核查现场，禁止重放。
 
+通过 `eda_api_call` 读取 `pcb_Net.getNetlist` 时，可用空参数列表和当前 PCB 的文档 ID。工具逐个核对无编号、无网络的非金属化圆孔和对应的 `PAD_NET`，保留原生网表中该器件的空编号占位项。统计电气引脚时请排除该占位项。多份候选必须有且仅有一份与工程、器件身份及引脚网络匹配。
+
 ### 按实际板框规划走线
 
 `pcb_routing_plan` 读取 `pcb_snapshot(include_pads=true)` 快照。支持四条直线组成的矩形，或第 11 层唯一的闭合 `POLY`（含直线和圆弧）。`board` 只填外接框的 `width_mm,height_mm` 和可选的左下角 `x_mm,y_mm`。规划按实际轮廓避让凹边，要求铜到板边至少 0.25 mm。开口、自交、重复轮廓和未建模的内孔会阻止规划。

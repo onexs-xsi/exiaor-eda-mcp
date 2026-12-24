@@ -148,6 +148,92 @@ def test_complete_target_selection_is_independent_of_array_order():
     assert select_scoped_netlist([other, target], source(True), P, pads()) == target
 
 
+def mounting_hole_fixture():
+    # The host groups multiple physical pads under one logical number. Its
+    # empty key groups unconnected mounting holes on this component only.
+    rows = [source(extra_via=True)]
+    inventory = pads()
+    for suffix, number, net in [('pad2', '1', 'GND'), ('hole1', '', ''), ('hole2', '', '')]:
+        ident = json.dumps(['PAD_NET', D, number, suffix])
+        rows.append(json.dumps({'type': 'PAD_NET', 'id': ident}) + '||' + json.dumps({'padNet': net}))
+        inventory[D].append(dict(PrimitiveType='ComponentPad', ParentComponentPrimitiveId=D,
+                                 PrimitiveId=D + suffix, PadNumber=number, Net=net, Layer=12,
+                                 Metallization=bool(number), Hole=['ROUND', 50]))
+    value = json.loads(netlist())
+    value['components']['uid']['pinInfoMap'][''] = dict(number='', name='', net='', pinClass='',
+                                                       pinDifferentialPairClass='')
+    return rows, inventory, value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('args', [[], ['JLCEDA']])
+async def test_netlist_verifies_each_hole_and_keeps_the_native_blank_placeholder(args):
+    rows, inventory, value = mounting_hole_fixture()
+    text = json.dumps(value, indent=2)
+    calls = []
+
+    async def invoke(path, params):
+        calls.append(path)
+        if path == 'dmt_SelectControl.getCurrentDocumentInfo':
+            return dict(uuid=D, parentProjectUuid=P, documentType=3)
+        if path == 'sys_FileManager.getDocumentSource':
+            return '\n'.join(rows)
+        if path == 'pcb_PrimitiveComponent.getAllPinsByPrimitiveId':
+            assert params == [D]
+            return inventory[D]
+        assert path == 'pcb_Net.getNetlist' and params == args
+        return [netlist(), text]
+
+    assert await scoped_netlist(invoke, dict(document_id=D, project_id=P), args) == text
+    assert calls.count('pcb_Net.getNetlist') == 1
+    with pytest.raises(ValueError, match='not unique'):
+        select_scoped_netlist([text, text], '\n'.join(rows), P, inventory)
+    with pytest.raises(ValueError, match='independent native pad'):
+        select_scoped_netlist(text, '\n'.join(rows), P)
+
+
+@pytest.mark.parametrize('change', [
+    dict(Metallization=True), dict(Metallization=0), dict(Net='GND'), dict(Net=None),
+    dict(Layer=1), dict(Hole=None), dict(Hole=['ROUND', False]), dict(Hole=['ROUND', 0]),
+    dict(Hole=['ROUND', float('nan')]), dict(Hole=['SLOT', 50, 80]), dict(PrimitiveType='Via'),
+    dict(PadNumber=None), dict(PadNumber=' '), dict(ParentComponentPrimitiveId=F),
+    dict(PrimitiveId=D), dict(PrimitiveId=F+'hole2'), dict(PrimitiveId=D+'hole1'),
+    dict(PrimitiveId=D+'pad1'),
+])
+def test_blank_pad_number_is_not_a_general_ownership_exemption(change):
+    rows, inventory, value = mounting_hole_fixture()
+    inventory[D][-1].update(change)
+    with pytest.raises(ValueError):
+        select_scoped_netlist(json.dumps(value), '\n'.join(rows), P, inventory)
+
+
+@pytest.mark.parametrize('failure', [
+    'missing_source', 'missing_native', 'duplicate_source', 'source_net', 'alias', 'pin_number',
+    'placeholder_net', 'missing_placeholder', 'bad_placeholder', 'conflicting_repeat', 'only_holes',
+])
+def test_mounting_holes_cannot_hide_missing_or_conflicting_electrical_evidence(failure):
+    rows, inventory, value = mounting_hole_fixture()
+    pins = value['components']['uid']['pinInfoMap']
+    if failure == 'missing_source': rows.pop()
+    if failure == 'missing_native': inventory[D].pop()
+    if failure == 'duplicate_source': rows.append(rows[-1])
+    if failure == 'source_net': rows[-1] = rows[-1].replace('"padNet": ""', '"padNet": "GND"')
+    if failure == 'alias': rows.append(rows[-1].replace('hole2', 'unobserved'))
+    if failure == 'pin_number': pins['']['number'] = '2'
+    if failure == 'placeholder_net': pins['']['net'] = 'GND'
+    if failure == 'missing_placeholder': del pins['']
+    if failure == 'bad_placeholder': pins[''] = None
+    if failure == 'conflicting_repeat':
+        rows[1] = rows[1].replace('GND', '3V3')
+        inventory[D][1]['Net'] = '3V3'
+    if failure == 'only_holes':
+        rows = [source().rsplit('\n', 1)[0], *rows[2:]]
+        inventory[D] = inventory[D][2:]
+        del pins['1']
+    with pytest.raises(ValueError):
+        select_scoped_netlist(json.dumps(value), '\n'.join(rows), P, inventory)
+
+
 @pytest.mark.parametrize('change', ['uid', 'project', 'footprint', 'net', 'extra-pin', 'duplicate'])
 def test_scope_mismatch_is_never_selected(change):
     value = json.loads(netlist())

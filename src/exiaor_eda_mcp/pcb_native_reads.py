@@ -1,6 +1,7 @@
 """Strict adapters for native PCB reference and netlist reads."""
 from copy import deepcopy
 import json
+import math
 import re
 
 from .document_source import parse_source, content_fingerprint
@@ -76,8 +77,17 @@ def component_references(value, *, document_id=None, project_id=None):
     return result
 
 
+def _unassigned_mounting_hole(pad):
+    """Only a non-electrical round drill may contribute a blank pin key."""
+    hole = pad.get('Hole')
+    return (pad.get('PrimitiveType') == 'ComponentPad' and pad.get('Layer') == 12
+            and pad.get('Metallization') is False and pad.get('PadNumber') == '' and pad.get('Net') == ''
+            and isinstance(hole, list) and len(hole) == 2 and hole[0] == 'ROUND'
+            and type(hole[1]) in (int, float) and math.isfinite(hole[1]) and hole[1] > 0)
+
+
 def source_netlist_identity(source, native_pads=None):
-    snapshot = parse_source(source, 'pcb', {})
+    snapshot = parse_source(source, {}, 'pcb')
     if snapshot['warnings']:
         raise ValueError('PCB source cannot be completely interpreted for netlist scope')
     parts = {}
@@ -85,6 +95,8 @@ def source_netlist_identity(source, native_pads=None):
     for row in snapshot['records']:
         if row['type'] != 'COMPONENT':
             continue
+        if not isinstance(row.get('id'), str) or not row['id'] or row['id'] in by_id:
+            raise ValueError('PCB source has absent or duplicate component primitive ID')
         props = row['properties']; attrs = {**props.get('attrs', {}), **row.get('attributes', {})}
         uid = attrs.get('Unique ID')
         if not isinstance(uid, str) or not uid or uid in parts:
@@ -97,6 +109,7 @@ def source_netlist_identity(source, native_pads=None):
     if not parts:
         raise ValueError('Cannot identify an empty PCB netlist scope')
     pad_inventory = {}
+    physical_ids = set()
     if native_pads is not None:
         if native_pads.keys() != by_id.keys():
             raise ValueError('Native PCB pad inventory has incomplete component coverage')
@@ -104,36 +117,51 @@ def source_netlist_identity(source, native_pads=None):
             if not isinstance(pads, list) or not pads:
                 raise ValueError('Native PCB pad inventory is empty')
             for pad in pads:
+                if not isinstance(pad, dict):
+                    raise ValueError('Invalid native PCB pad')
                 pid = pad.get('PrimitiveId'); number = pad.get('PadNumber')
                 if (pad.get('ParentComponentPrimitiveId') != component_id or not isinstance(pid, str)
-                        or not pid.startswith(component_id) or not isinstance(number, str) or not number):
+                        or not pid.startswith(component_id) or not pid[len(component_id):].strip()
+                        or not isinstance(number, str)):
                     raise ValueError('Native PCB pad ownership is incomplete')
+                if not number.strip() and not _unassigned_mounting_hole(pad):
+                    raise ValueError('An unnumbered PCB pad must be an unconnected non-plated mounting hole')
                 key = (component_id, number, pid[len(component_id):])
-                if key in pad_inventory:
+                if pid in physical_ids:
                     raise ValueError('Native PCB pad inventory contains duplicate physical IDs')
+                physical_ids.add(pid)
                 pad_inventory[key] = pad.get('Net')
     observed_pads = set()
     for row in snapshot['records']:
         if row['type'] != 'PAD_NET':
             continue
-        header = json.loads(row['id'])
-        if not isinstance(header, list) or len(header) != 4 or header[0] != 'PAD_NET' or header[1] not in by_id:
+        header = json.loads(row['id']) if isinstance(row.get('id'), str) else None
+        if (not isinstance(header, list) or len(header) != 4 or header[0] != 'PAD_NET'
+                or not all(isinstance(item, str) for item in header[1:])
+                or header[1] not in by_id or not header[3].strip()):
             raise ValueError('Unknown PCB pad ownership')
         pad_key = tuple(header[1:])
-        # Source PAD_NET can also contain thermal-via entries. Only independent
-        # native child-pad enumeration can establish the active logical pad set.
+        owner, number, suffix = pad_key
+        # Thermal vias repeat their child ID as a nonempty pad number.
+        # An unmatched hole or a renumbered native pad is never a via.
         if native_pads is not None and pad_key not in pad_inventory:
+            if number != suffix or owner + suffix in physical_ids:
+                raise ValueError('PCB source has an unmatched physical pad')
             continue
-        pins = by_id[header[1]]['pins']; number = str(header[2]); net = row['properties'].get('padNet')
+        if pad_key in observed_pads:
+            raise ValueError('Duplicate PCB source pad assignment')
+        pins = by_id[owner]['pins']; net = row['properties'].get('padNet')
         if not isinstance(net, str) or number in pins and pins[number] != net:
             raise ValueError('PCB physical pads have conflicting logical net assignments')
         if native_pads is not None and pad_inventory[pad_key] != net:
             raise ValueError('Native PCB pad network differs from independent source')
+        # Keep the physical ID for coverage. JLCEDA combines all verified
+        # unnumbered holes on one component into a single empty pinInfoMap key.
         observed_pads.add(pad_key)
         pins[number] = net
     if native_pads is not None and observed_pads != pad_inventory.keys():
         raise ValueError('PCB source does not cover every native physical pad')
-    if any(not part['pins'] for part in parts.values()):
+    if any(not (part['pins'].keys() - {''}) for part in parts.values()):
         raise ValueError('PCB component has no independently captured logical pads')
     return parts, content_fingerprint(snapshot)
 
@@ -141,6 +169,8 @@ def source_netlist_identity(source, native_pads=None):
 def select_scoped_netlist(value, source, project_id, native_pads=None):
     """Select exactly one candidate by all native UIDs, refs and pad networks."""
     expected, _ = source_netlist_identity(source, native_pads)
+    if native_pads is None and any('' in part['pins'] for part in expected.values()):
+        raise ValueError('Unnumbered PCB holes require independent native pad evidence')
     candidates = value if isinstance(value, list) else [value]
     matches = []
     for candidate in candidates:
@@ -160,7 +190,12 @@ def select_scoped_netlist(value, source, project_id, native_pads=None):
             if any(part['props'].get(k) != v for k, v in intent['props'].items()):
                 valid = False; break
             pins = part['pinInfoMap']
-            if pins.keys() != intent['pins'].keys() or any(pins[n].get('net') != net for n, net in intent['pins'].items()):
+            if pins.keys() != intent['pins'].keys() or any(
+                    not isinstance(pins[n], dict) or pins[n].get('net') != net
+                    for n, net in intent['pins'].items()):
+                valid = False; break
+            if '' in pins and any(pins[''].get(k, '') != '' for k in
+                                  ('number', 'name', 'pinClass', 'pinDifferentialPairClass')):
                 valid = False; break
         if valid:
             matches.append(candidate)
@@ -181,7 +216,7 @@ async def scoped_netlist(invoke, parameters, args):
     before_target = await target()
     source = await invoke('sys_FileManager.getDocumentSource', [])
     _, fingerprint = source_netlist_identity(source)
-    snapshot = parse_source(source, 'pcb', {})
+    snapshot = parse_source(source, {}, 'pcb')
     pads = {}
     for row in snapshot['records']:
         if row['type'] == 'COMPONENT':
