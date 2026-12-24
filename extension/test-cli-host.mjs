@@ -278,3 +278,69 @@ for (const change of ['stable','wrongTab','wrongType','during']) {
   assert.equal(saves, ['stable','during'].includes(change) ? 1 : 0, change);
 }
 console.log('PCB save OK: validate pinned tab and type before and after a single native call.');
+
+{
+  // A getter and even a successful PCB save can reflect canvas-only changes.
+  // Exercise the actual CLI boundary with both handles and literal IDs.
+  const doc = {uuid:'board', tabId:'tab', documentType:3, parentProjectUuid:'project'};
+  const row = (type,id,p) => JSON.stringify({type,id})+'||'+(p ? JSON.stringify(p) : '')+'|\n';
+  const geometry = {centerX:10,centerY:20,holeDiameter:12,viaDiameter:24};
+  const head = row('DOCHEAD',undefined,{docType:'PCB',uuid:'board'});
+  const base = head + row('COMPONENT','part',{}) +
+    row('PAD_NET',JSON.stringify(['PAD_NET','part','pin','v1']),{padNet:'GND'}) +
+    row('VIA','partStandalone',geometry) + row('VIA','v2',geometry);
+  let source = base, drift = false, reads = 0;
+  const writes = [];
+  const mock = {
+    dmt_SelectControl:{getCurrentDocumentInfo:async () => ({...doc})},
+    sys_FileManager:{getDocumentSource:async () => {
+      reads++;
+      if (drift) doc.tabId = 'other';
+      return source;
+    }},
+    pcb_PrimitiveVia:{
+      get:async id => ({getState_PrimitiveId:() => id,getState_PrimitiveType:() => 'Via'}),
+      modify:async (id,change) => { writes.push(['modify',id,change]); return {PrimitiveId:id}; },
+      delete:async ids => { writes.push(['delete',ids]); return true; },
+      create:async () => ({PrimitiveId:'new'}),
+    },
+  };
+  const call = async (method,...args) => {
+    const item = input();
+    item.args.request.parameters = {document_id:'board',project_id:'project',
+      path:'pcb_PrimitiveVia.'+method,args,document_write_only:method!=='get'};
+    return run(mock,item);
+  };
+  const child = (await call('get','partv1')).result, root = (await call('get','partStandalone')).result;
+  assert.ok(child.$handle && root.$handle);
+  assert.equal((await call('create','GND',1,2,12,24)).ok,true);
+  assert.equal(reads,0);
+  for (const target of ['partv1',{$handle:child.$handle,PrimitiveId:'v2'}]) {
+    for (const result of [await call('modify',target,{x:123,diameter:18}),
+        await call('delete',target),await call('delete',['v2',target])]) {
+      assert.equal(result.ok,false);
+      assert.match(result.error,/Footprint via.*PAD_NET/);
+    }
+  }
+  for (source of [base + row('VIA','partv1',geometry), head,
+      head + row('VIA','partv1',{...geometry,parentId:'part'}),
+      head + row('VIA','partv1',geometry) + row('VIA','partv1',null),
+      base.replace('"board"','"other"'), base + head, '', 'unreadable']) {
+    assert.equal((await call('modify','partv1',{x:1})).ok,false);
+  }
+  source = base.replace('"board"','"other"');
+  assert.equal((await call('delete','v2')).ok,false);
+  source = base;
+  assert.equal((await call('delete',['v2','missing'])).ok,false);
+  assert.equal((await call('delete',[])).ok,false);
+  assert.equal((await call('modify',['v2'],{x:20})).ok,false);
+  assert.equal((await call('modify',{PrimitiveId:'v2'},{x:20})).ok,false);
+  drift = true;
+  assert.equal((await call('delete','v2')).ok,false);
+  assert.deepEqual(writes,[]);
+  drift = false; doc.tabId = 'tab';
+  assert.equal((await call('modify',root,{x:12})).result.PrimitiveId,'partStandalone');
+  assert.equal((await call('delete',['v2',root])).result,true);
+  assert.deepEqual(writes,[['modify','partStandalone',{x:12}],['delete',['v2','partStandalone']]]);
+}
+console.log('PCB via ownership OK: refused child IDs, handles, mixed deletes, stale or absent source and tab drift before dispatch. Standalone vias remain writable.');

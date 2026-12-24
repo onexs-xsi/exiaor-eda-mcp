@@ -554,6 +554,47 @@ export async function addLocalNpth(ctx: RuntimeContext, p: Data): Promise<Data> 
   };
 }
 
+// A footprint via can acknowledge modify, read back the new geometry and
+// survive a canvas save while only PAD_NET is stored in the board. Resolve
+// handles once and dispatch only identities owned by this board's VIA table.
+export async function boardViaTarget(ctx: RuntimeContext, documentId: unknown, target: unknown, batch: boolean) {
+  const current = await ctx.assertDocument(documentId);
+  if (typeof documentId !== 'string' || !documentId || current?.type !== 3 || !current.tab_id || !current.project_id)
+    throw new Error('Via writes require the exact active PCB document');
+  const decoded = ctx.decode(target);
+  if (Array.isArray(decoded) && !batch) throw new Error('Via modify requires one primitive');
+  const ids = (Array.isArray(decoded) ? decoded : [decoded]).map(value => {
+    const id = typeof value === 'string' ? value : value?.getState_PrimitiveId?.();
+    if (typeof id !== 'string' || !id.trim()) throw new Error('Via writes require actual primitive identities');
+    return id;
+  });
+  if (!ids.length || new Set(ids).size !== ids.length) throw new Error('Expected distinct via identities');
+  const records = nativeObjectRecords(await eda.sys_FileManager.getDocumentSource());
+  const heads = records.filter(row => row.header.type === 'DOCHEAD');
+  if (heads.length !== 1 || heads[0].props?.docType !== 'PCB' || heads[0].props.uuid !== documentId)
+    throw new Error('Via write refused before dispatch: PCB source identity is unverified');
+  const requested = new Set(ids), standalone = new Set<string>();
+  for (const {header, props} of records) {
+    if (header.type === 'PAD_NET' && props && typeof header.id === 'string' && header.id.startsWith('[')) {
+      const key = JSON.parse(header.id);
+      if (Array.isArray(key) && key[0] === 'PAD_NET' && requested.has(key[1] + key[3]))
+        throw new Error('Footprint via write refused before dispatch. PAD_NET binds the net only. Canvas readback and PCB save cannot verify footprint VIA geometry.');
+    }
+    if (header.type !== 'VIA' || typeof header.id !== 'string' || !requested.has(header.id)) continue;
+    if (!props) standalone.delete(header.id);
+    else if (!props.parentId && !props.parentComponentPrimitiveId && Number.isFinite(props.centerX)
+        && Number.isFinite(props.centerY) && Number.isFinite(props.holeDiameter) && Number.isFinite(props.viaDiameter))
+      standalone.add(header.id);
+    else throw new Error('Via write refused before dispatch: unverified board VIA geometry or ownership');
+  }
+  if (standalone.size !== requested.size)
+    throw new Error('Via write refused before dispatch: every target must be a standalone VIA in the active PCB source. Footprint vias cannot be edited here.');
+  const active = await ctx.assertDocument(documentId);
+  if (active?.type !== 3 || active.tab_id !== current.tab_id || active.project_id !== current.project_id)
+    throw new Error('PCB changed during via ownership check. No via write was dispatched.');
+  return Array.isArray(decoded) ? ids : ids[0];
+}
+
 export async function rejectPcbChildArtworkWrite(ctx: RuntimeContext, path: string, args: unknown[]): Promise<void> {
   const match = /^pcb_Primitive(Polyline|String)\.(modify|delete)$/.exec(path);
   if (!match) return;

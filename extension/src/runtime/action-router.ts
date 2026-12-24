@@ -23,6 +23,7 @@ import { selection } from './selection';
 import { libraryOperation } from './library-ops';
 import {
   addLocalNpth,
+  boardViaTarget,
   inspectLocalNpth,
   preservingPcbLocalGraphicSource,
   rejectPcbChildArtworkWrite,
@@ -108,6 +109,8 @@ async function handleApiCall(ctx: RuntimeContext, request: Request): Promise<unk
       throw new Error(`Native schematic automation is unsupported: ${String((report.methods as Data[])[0].support)}`);
   }
   const apiArgs = [...((p.args ?? []) as unknown[])];
+  if (p.path === 'pcb_PrimitiveVia.modify' || p.path === 'pcb_PrimitiveVia.delete')
+    apiArgs[0] = await boardViaTarget(ctx, p.document_id, apiArgs[0], p.path === 'pcb_PrimitiveVia.delete');
   let exportScope: Data | undefined;
   if (p.path === 'sch_ManufactureData.getExportDocumentFile'
       && /^3\.2\.149(?:\.|$)/.test(String(eda.sys_Environment.getEditorCurrentVersion()))) {
